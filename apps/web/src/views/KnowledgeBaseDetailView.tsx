@@ -1,4 +1,4 @@
-import { useUnsavedChanges } from "@/lib/unsaved";
+import { useQueryClient } from "@tanstack/react-query";
 import * as L from "lucide-react";
 import {
   type ComponentType,
@@ -7,6 +7,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import * as api from "@/api";
@@ -22,11 +23,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { usePermissions } from "@/lib/auth-context";
+import { invalidateKbData, qk } from "@/lib/queries";
 import {
   KB_VIEW_LABELS,
   type KbSubView,
   type SearchOptions,
 } from "@/lib/router";
+import { useUnsavedChanges } from "@/lib/unsaved";
 import { cn } from "@/lib/utils";
 import type * as T from "@/types";
 
@@ -104,6 +107,14 @@ const toDraft = (kb: T.KnowledgeBase) => ({
   customInstructions: kb.qaConfig?.customInstructions ?? "",
 });
 type KbDraft = ReturnType<typeof toDraft>;
+
+const isDraftEqual = (a: KbDraft, b: KbDraft) =>
+  a.name.trim() === b.name.trim() &&
+  a.desc.trim() === b.desc.trim() &&
+  a.mode === b.mode &&
+  a.lang === b.lang &&
+  a.protectStablePages === b.protectStablePages &&
+  JSON.stringify(toQaConfig(a)) === JSON.stringify(toQaConfig(b));
 
 function toQaConfig(d: KbDraft): T.KbQaConfig {
   const pinned = nonEmpty(d.pinnedText).slice(0, MAX_PINNED);
@@ -205,6 +216,16 @@ interface KnowledgeBaseDetailViewProps {
   openProvenance?: boolean;
   connectionId?: string;
   jobId?: string;
+  activeJobId?: string | null;
+  completedJob?: { jobIds: string[]; seq: number } | null;
+  completedJobIds?: ReadonlySet<string>;
+  onJobCompleted?: (jobId: string) => void;
+  blockedJobs?: ReadonlyMap<string, "denied" | "not_found">;
+  onBlockJob?: (jobId: string, reason: "denied" | "not_found") => void;
+  onClearBlockedJobs?: (jobIds?: readonly string[]) => void;
+  kbAccessDenied?: boolean;
+  onRetryKbAccess?: () => void;
+  onKbAccessDenied?: () => void;
   proposalId?: string;
   auditId?: string;
   onSelectProposalId?: (proposalId?: string, replace?: boolean) => void;
@@ -301,12 +322,17 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
     onKbUpdated,
     onNotify,
   } = props;
+  const queryClient = useQueryClient();
   const { hasPermission } = usePermissions(kb.workspaceId);
   const canUpdate = hasPermission("kb:update");
   const canDelete = hasPermission("kb:delete");
   const canWrite = hasPermission("page:write");
 
   const [draft, setDraft] = useState(() => toDraft(kb));
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const syncedKbIdRef = useRef(kb.id);
+  const syncedBaseRef = useRef<KbDraft>(toDraft(kb));
   const [ui, setUi] = useState({
     advOpen: false,
     saving: false,
@@ -315,8 +341,18 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
     copiedId: false,
   });
   const setU = (p: Partial<typeof ui>) => setUi((s) => ({ ...s, ...p }));
-  const patch = (p: Partial<KbDraft>) => setDraft((d) => ({ ...d, ...p }));
-  const resetDraft = useCallback(() => setDraft(toDraft(kb)), [kb]);
+  const patch = (p: Partial<KbDraft>) =>
+    setDraft((d) => {
+      const next = { ...d, ...p };
+      draftRef.current = next;
+      return next;
+    });
+  const resetDraft = useCallback(() => {
+    const next = toDraft(kb);
+    syncedBaseRef.current = next;
+    draftRef.current = next;
+    setDraft(next);
+  }, [kb]);
 
   const guard = useCallback(
     async (fn: () => Promise<void>, fb: string) => {
@@ -330,23 +366,29 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
   );
 
   useEffect(() => {
-    setDraft(toDraft(kb));
-    setUi((s) => ({
-      ...s,
-      reindexMsg: null,
-    }));
+    const next = toDraft(kb);
+    if (kb.id !== syncedKbIdRef.current) {
+      syncedKbIdRef.current = kb.id;
+      syncedBaseRef.current = next;
+      draftRef.current = next;
+      setDraft(next);
+      setUi((s) => ({
+        ...s,
+        reindexMsg: null,
+      }));
+      return;
+    }
+    const prevBase = syncedBaseRef.current;
+    syncedBaseRef.current = next;
+    setDraft((cur) => {
+      const merged = isDraftEqual(cur, prevBase) ? next : cur;
+      draftRef.current = merged;
+      return merged;
+    });
   }, [kb]);
 
-  const draftQa = toQaConfig(draft);
   const base = toDraft(kb);
-  const isDirty =
-    canUpdate &&
-    (draft.name.trim() !== base.name.trim() ||
-      draft.desc.trim() !== base.desc.trim() ||
-      draft.mode !== base.mode ||
-      draft.lang !== base.lang ||
-      draft.protectStablePages !== base.protectStablePages ||
-      JSON.stringify(draftQa) !== JSON.stringify(toQaConfig(base)));
+  const isDirty = canUpdate && !isDraftEqual(draft, base);
 
   useUnsavedChanges(
     activeView === "settings" && isDirty ? `「${kb.name}」的知识库设置` : null,
@@ -356,31 +398,87 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
   }, [activeView, resetDraft]);
 
   const saveSettings = useCallback(async () => {
-    if (!canUpdate || !draft.name.trim() || !isDirty || ui.saving) return;
+    const submitted = draftRef.current;
+    if (!canUpdate || !submitted.name.trim() || !isDirty || ui.saving) return;
     setUi((s) => ({ ...s, saving: true }));
     await guard(async () => {
-      await api.updateKb(config, kb.id, {
-        name: draft.name.trim(),
-        description: draft.desc.trim(),
-        mode: draft.mode,
-        language: draft.lang.trim() || "zh-CN",
-        protectStablePages: draft.protectStablePages,
-        qaConfig: draftQa,
+      const updated = await api.updateKb(config, kb.id, {
+        name: submitted.name.trim(),
+        description: submitted.desc.trim(),
+        mode: submitted.mode,
+        language: submitted.lang.trim() || "zh-CN",
+        protectStablePages: submitted.protectStablePages,
+        qaConfig: toQaConfig(submitted),
       });
-      await onKbUpdated();
+      const next = toDraft(updated);
+      syncedBaseRef.current = next;
+      setDraft((cur) => {
+        const merged: KbDraft = {
+          name: cur.name === submitted.name ? next.name : cur.name,
+          desc: cur.desc === submitted.desc ? next.desc : cur.desc,
+          mode: cur.mode === submitted.mode ? next.mode : cur.mode,
+          lang: cur.lang === submitted.lang ? next.lang : cur.lang,
+          protectStablePages:
+            cur.protectStablePages === submitted.protectStablePages
+              ? next.protectStablePages
+              : cur.protectStablePages,
+          profileMode:
+            cur.profileMode === submitted.profileMode
+              ? next.profileMode
+              : cur.profileMode,
+          welcomeTitle:
+            cur.welcomeTitle === submitted.welcomeTitle
+              ? next.welcomeTitle
+              : cur.welcomeTitle,
+          welcomeSubtitle:
+            cur.welcomeSubtitle === submitted.welcomeSubtitle
+              ? next.welcomeSubtitle
+              : cur.welcomeSubtitle,
+          pinnedText:
+            cur.pinnedText === submitted.pinnedText
+              ? next.pinnedText
+              : cur.pinnedText,
+          autoStarters:
+            cur.autoStarters === submitted.autoStarters
+              ? next.autoStarters
+              : cur.autoStarters,
+          answerTemplate:
+            cur.answerTemplate === submitted.answerTemplate
+              ? next.answerTemplate
+              : cur.answerTemplate,
+          defaultStrict:
+            cur.defaultStrict === submitted.defaultStrict
+              ? next.defaultStrict
+              : cur.defaultStrict,
+          customInstructions:
+            cur.customInstructions === submitted.customInstructions
+              ? next.customInstructions
+              : cur.customInstructions,
+        };
+        draftRef.current = merged;
+        return merged;
+      });
+      await queryClient.cancelQueries({
+        queryKey: qk.kbQaProfile(config, kb.id),
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: qk.kbQaProfile(config, kb.id),
+        }),
+        onKbUpdated(),
+      ]);
       onNotify("知识库配置已更新", "success");
     }, "更新知识库配置失败");
     setUi((s) => ({ ...s, saving: false }));
   }, [
     canUpdate,
     config,
-    draft,
-    draftQa,
     guard,
     isDirty,
     kb.id,
     onKbUpdated,
     onNotify,
+    queryClient,
     ui.saving,
   ]);
 
@@ -430,6 +528,8 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
     setU({ reindexing: true });
     await guard(async () => {
       const r = await api.reindexKnowledgeBase(config, kb.id);
+      await queryClient.cancelQueries({ queryKey: qk.kb(config, kb.id) });
+      await invalidateKbData(queryClient, config, kb.id, kb.workspaceId);
       const msg = `已重建 ${r.pageCount} 篇文档、${r.sectionCount} 个章节的 OKF 索引`;
       setU({ reindexMsg: msg });
       onNotify(msg, "success");
@@ -515,6 +615,9 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         }
         onOpenPage={props.onOpenWikiPage}
         onChanged={props.onBadgesChanged}
+        kbAccessDenied={props.kbAccessDenied}
+        onRetryKbAccess={props.onRetryKbAccess}
+        onKbAccessDenied={props.onKbAccessDenied}
       />,
     );
   if (activeView === "search")
@@ -528,6 +631,9 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         kb={kb}
         initialQuery={props.searchQuery}
         options={props.searchOptions}
+        kbAccessDenied={props.kbAccessDenied}
+        onRetryKbAccess={props.onRetryKbAccess}
+        onKbAccessDenied={props.onKbAccessDenied}
         onNotify={onNotify}
         onRequested={() => {
           props.onBadgesChanged();
@@ -553,6 +659,9 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         onSearchFullText={props.onSearchFullText}
         onAddContent={onNavigateView}
         onPagesChanged={onKbUpdated}
+        kbAccessDenied={props.kbAccessDenied}
+        onRetryKbAccess={props.onRetryKbAccess}
+        onKbAccessDenied={props.onKbAccessDenied}
       />,
     );
 
@@ -568,6 +677,9 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         lockedKbId={kb.id}
         requestedKbId={kb.id}
         requestedSessionId={props.requestedSessionId}
+        kbAccessDenied={props.kbAccessDenied}
+        onRetryKbAccess={props.onRetryKbAccess}
+        onKbAccessDenied={props.onKbAccessDenied}
         onSyncChatRoute={(n, r) => props.onSyncAskSession?.(n.sessionId, r)}
         onExpandToCrossKb={props.onExpandToCrossKbChat}
         onJumpToCitation={(id, p, s) =>
@@ -688,6 +800,16 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         section={activeView}
         connectionId={props.connectionId}
         jobId={props.jobId}
+        activeJobId={props.activeJobId}
+        completedJob={props.completedJob}
+        completedJobIds={props.completedJobIds}
+        onJobCompleted={props.onJobCompleted}
+        blockedJobs={props.blockedJobs}
+        onBlockJob={props.onBlockJob}
+        onClearBlockedJobs={props.onClearBlockedJobs}
+        kbAccessDenied={props.kbAccessDenied}
+        onRetryKbAccess={props.onRetryKbAccess}
+        onKbAccessDenied={props.onKbAccessDenied}
         selectedProposalId={props.proposalId}
         onSelectProposalId={props.onSelectProposalId}
         onOpenScenarioPage={(page) => props.onScenarioChange(page, "", false)}
@@ -696,7 +818,6 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         onNavigateWiki={(path, prov) =>
           props.onOpenWikiPage(path, undefined, prov)
         }
-        onKbUpdated={() => void onKbUpdated()}
         onBadgesChanged={props.onBadgesChanged}
         onOpenProposalCountChange={props.onOpenProposalCountChange}
       >

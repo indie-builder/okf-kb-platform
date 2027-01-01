@@ -32,7 +32,7 @@ interface CallMeta {
   etag: S | null;
 }
 
-type ApiReadOptions = {
+export type ApiReadOptions = {
   signal?: AbortSignal;
   skipLegacyCache?: boolean;
 };
@@ -1090,19 +1090,24 @@ export const runEvalSuite = (
     { context: { clear: b.save !== false } },
   );
 
-export const listPages = async (c: C, id: S) => {
+export const listPages = async (c: C, id: S, opts?: ApiReadOptions) => {
   const client = api(c);
   return (
-    await collectPages(async (page, pageSize) =>
-      unwrapItems<T.OkfPageSummary>(
-        unwrap200(
-          await client.cachedKbRead.pages({
-            params: { kbId: id },
-            query: { page, pageSize },
-          }),
+    await collectPages(
+      async (page, pageSize, callOpts) =>
+        unwrapItems<T.OkfPageSummary>(
+          unwrap200(
+            await client.cachedKbRead.pages(
+              {
+                params: { kbId: id },
+                query: { page, pageSize },
+              },
+              callOpts,
+            ),
+          ),
+          "pages",
         ),
-        "pages",
-      ),
+      opts,
     )
   ).items;
 };
@@ -1110,9 +1115,13 @@ export const getPageContent = async (
   c: C,
   id: S,
   path: S,
+  opts?: ApiReadOptions,
 ): Promise<T.PageContentResponse> =>
   unwrap200(
-    await api(c).kbs.getPageContent({ params: { kbId: id }, query: { path } }),
+    await api(c).kbs.getPageContent(
+      { params: { kbId: id }, query: { path } },
+      readCallOptions(opts),
+    ),
   );
 export const verifyPage = (c: C, id: S, b: T.VerifyPageInput & { page: S }) =>
   api(c).kbs.verifyPage(
@@ -1134,17 +1143,35 @@ export const pullPatterns = (c: C, id: S, b: T.PullPatternsInput) =>
     { params: { kbId: id }, body: b },
     { context: { clear: !b.dryRun } },
   );
-export const getPageHistory = async (c: C, id: S, path: S) =>
+export const getPageHistory = async (
+  c: C,
+  id: S,
+  path: S,
+  opts?: ApiReadOptions,
+) =>
   unwrapList<T.PageRevision>(
-    await api(c).kbs.getPageHistory({ params: { kbId: id }, query: { path } }),
+    await api(c).kbs.getPageHistory(
+      { params: { kbId: id }, query: { path } },
+      readCallOptions(opts),
+    ),
     "revisions",
   );
-export const getPageDiff = async (c: C, id: S, path: S, from: S, to: S) =>
+export const getPageDiff = async (
+  c: C,
+  id: S,
+  path: S,
+  from: S,
+  to: S,
+  opts?: ApiReadOptions,
+) =>
   unwrapKey<T.PageDiff>(
-    await api(c).kbs.getPageDiff({
-      params: { kbId: id },
-      query: { path, from, to },
-    }),
+    await api(c).kbs.getPageDiff(
+      {
+        params: { kbId: id },
+        query: { path, from, to },
+      },
+      readCallOptions(opts),
+    ),
     "diff",
   );
 export const getKbActivity = (c: C, id: S, opts?: ApiReadOptions) =>
@@ -1152,22 +1179,29 @@ export const getKbActivity = (c: C, id: S, opts?: ApiReadOptions) =>
 export const getPageLinks = async (
   c: C,
   id: S,
+  opts?: ApiReadOptions,
 ): Promise<{
   nodes: Pick<T.WikiNode, "id" | "title" | "links" | "backlinks">[];
 }> => {
   const body = unwrap200(
-    await api(c).cachedKbRead.graph({
-      params: { kbId: id },
-      query: { view: "links" },
-    }),
+    await api(c).cachedKbRead.graph(
+      {
+        params: { kbId: id },
+        query: { view: "links" },
+      },
+      readCallOptions(opts),
+    ),
   );
   return { nodes: body.nodes };
 };
-export const getClaimIssues = async (c: C, id: S) => {
-  const body = await api(c).kbs.getClaims({
-    params: { kbId: id },
-    query: { view: "issues" },
-  });
+export const getClaimIssues = async (c: C, id: S, opts?: ApiReadOptions) => {
+  const body = await api(c).kbs.getClaims(
+    {
+      params: { kbId: id },
+      query: { view: "issues" },
+    },
+    readCallOptions(opts),
+  );
   return { issues: body.issues };
 };
 export const getGraph = async (c: C, id: S): Promise<T.WikiGraph> => {
@@ -1179,8 +1213,15 @@ export const getGraph = async (c: C, id: S): Promise<T.WikiGraph> => {
   }
   return body;
 };
-export const getClaims = async (c: C, id: S): Promise<T.KbClaimsResponse> => {
-  const body = await api(c).kbs.getClaims({ params: { kbId: id } });
+export const getClaims = async (
+  c: C,
+  id: S,
+  opts?: ApiReadOptions,
+): Promise<T.KbClaimsResponse> => {
+  const body = await api(c).kbs.getClaims(
+    { params: { kbId: id } },
+    readCallOptions(opts),
+  );
   return "pages" in body ? body : { pages: [], issues: body.issues };
 };
 export const exportOkf = async (c: C, id: S) =>
@@ -1195,34 +1236,47 @@ export const runFactSweep = async (c: C, id: S, b: T.FactSweepInput) =>
     )
   ).body;
 
-export const listSources = async (c: C, id: S) => {
+export const listSources = async (c: C, id: S, opts?: ApiReadOptions) => {
   const client = api(c);
   return (
-    await collectPages(async (page, pageSize) =>
-      unwrapItems<T.DataSource>(
-        await client.kbs.listSources({
-          params: { kbId: id },
-          query: { page, pageSize },
-        }),
-        "sources",
-      ),
+    await collectPages(
+      async (page, pageSize, callOpts) =>
+        unwrapItems<T.DataSource>(
+          await client.kbs.listSources(
+            {
+              params: { kbId: id },
+              query: { page, pageSize },
+            },
+            callOpts,
+          ),
+          "sources",
+        ),
+      opts,
     )
   ).items;
 };
-export const listRawFiles = (c: C, id: S) =>
-  api(c).kbs.listRawFiles({ params: { kbId: id } });
-export const getSourceContent = (c: C, k: S, id: S) =>
-  api(c).kbs.getSourceContent({ params: { kbId: k, sourceId: id } });
+export const listRawFiles = (c: C, id: S, opts?: ApiReadOptions) =>
+  api(c).kbs.listRawFiles({ params: { kbId: id } }, readCallOptions(opts));
+export const getSourceContent = (c: C, k: S, id: S, opts?: ApiReadOptions) =>
+  api(c).kbs.getSourceContent(
+    { params: { kbId: k, sourceId: id } },
+    readCallOptions(opts),
+  );
+export type ListSourceChunksParams = Pg & { q?: S };
 export const listSourceChunks = async (
   c: C,
   k: S,
   id: S,
-  o: Pg & { q?: S } = {},
+  o: ListSourceChunksParams = {},
+  readOpts?: ApiReadOptions,
 ) => {
-  const res = await api(c).kbs.listSourceChunks({
-    params: { kbId: k, sourceId: id },
-    query: toPgQuery(o),
-  });
+  const res = await api(c).kbs.listSourceChunks(
+    {
+      params: { kbId: k, sourceId: id },
+      query: toPgQuery(o),
+    },
+    readCallOptions(readOpts),
+  );
   return {
     source: res.source,
     chunks: res.chunks.map((ch) => ({
@@ -1232,35 +1286,49 @@ export const listSourceChunks = async (
     pagination: res.pagination,
   };
 };
-export const listJobsWithTotal = async (c: C, id: S) => {
+export const listJobsWithTotal = async (c: C, id: S, opts?: ApiReadOptions) => {
   const client = api(c);
-  const { items: jobs, total } = await collectPages(async (page, pageSize) =>
-    unwrapItems<T.CompileJob>(
-      await client.kbs.listJobs({
-        params: { kbId: id },
-        query: { page, pageSize },
-      }),
-      "jobs",
-    ),
+  const { items: jobs, total } = await collectPages(
+    async (page, pageSize, callOpts) =>
+      unwrapItems<T.CompileJob>(
+        await client.kbs.listJobs(
+          {
+            params: { kbId: id },
+            query: { page, pageSize },
+          },
+          callOpts,
+        ),
+        "jobs",
+      ),
+    opts,
   );
   return { jobs, total };
 };
-export const listJobs = async (c: C, id: S) =>
-  (await listJobsWithTotal(c, id)).jobs;
-export const listJobsPage = async (c: C, id: S, o: Pg = {}) =>
+export const listJobsPage = async (
+  c: C,
+  id: S,
+  o: Pg = {},
+  readOpts?: ApiReadOptions,
+) =>
   unwrapPaginated(
-    await api(c).kbs.listJobs({
-      params: { kbId: id },
-      query: {
-        page: String(o.page ?? 1),
-        pageSize: String(o.pageSize ?? 1),
+    await api(c).kbs.listJobs(
+      {
+        params: { kbId: id },
+        query: {
+          page: String(o.page ?? 1),
+          pageSize: String(o.pageSize ?? 1),
+        },
       },
-    }),
+      readCallOptions(readOpts),
+    ),
     "jobs",
   );
-export const getJob = async (c: C, id: S) =>
+export const getJob = async (c: C, id: S, opts?: ApiReadOptions) =>
   unwrapKey<T.CompileJob>(
-    await api(c).retrieval.getCompileJob({ params: { jobId: id } }),
+    await api(c).retrieval.getCompileJob(
+      { params: { jobId: id } },
+      readCallOptions(opts),
+    ),
     "job",
   );
 
@@ -1329,6 +1397,7 @@ export const listChatSessions = async (
   c: C,
   id: S,
   o: Pg & { q?: S; kbId?: S } = {},
+  opts?: ApiReadOptions,
 ) => {
   const kbId = optStr(o.kbId);
   const query = {
@@ -1336,15 +1405,18 @@ export const listChatSessions = async (
     ...(kbId ? { kbId } : {}),
   };
   return unwrapPaginated(
-    await api(c).chat.listSessions({
-      params: { wsId: id },
-      query: Object.keys(query).length ? query : undefined,
-    }),
+    await api(c).chat.listSessions(
+      {
+        params: { wsId: id },
+        query: Object.keys(query).length ? query : undefined,
+      },
+      readCallOptions(opts),
+    ),
     "sessions",
   );
 };
-export const getChatSession = (c: C, id: S) =>
-  api(c).chat.getSession({ params: { sessionId: id } });
+export const getChatSession = (c: C, id: S, opts?: ApiReadOptions) =>
+  api(c).chat.getSession({ params: { sessionId: id } }, readCallOptions(opts));
 export const updateChatSession = async (
   c: C,
   id: S,
@@ -1378,34 +1450,42 @@ export const submitChatFeedback = async (
     }),
     "feedback",
   );
-export const getKbQaProfile = (c: C, id: S) =>
-  api(c).kbs.getQaProfile({ params: { kbId: id } });
+export const getKbQaProfile = (c: C, id: S, opts?: ApiReadOptions) =>
+  api(c).kbs.getQaProfile({ params: { kbId: id } }, readCallOptions(opts));
 export const listKnowledgeRequests = (
   c: C,
   id: S,
   o: Pg & { scope?: "team" | "mine"; status?: T.RequestStatus; q?: S } = {},
+  opts?: ApiReadOptions,
 ) => {
   const query = {
     ...toPgQuery(o),
     ...(o.scope ? { scope: o.scope } : {}),
     ...(o.status ? { status: o.status } : {}),
   };
-  return api(c).kbs.listRequests({
-    params: { kbId: id },
-    query: Object.keys(query).length ? query : undefined,
-  });
+  return api(c).kbs.listRequests(
+    {
+      params: { kbId: id },
+      query: Object.keys(query).length ? query : undefined,
+    },
+    readCallOptions(opts),
+  );
 };
 export const getKnowledgeRequest = async (
   c: C,
   kbId: S,
   requestId: S,
   scope?: "mine" | "team",
+  opts?: ApiReadOptions,
 ) =>
   unwrapKey<T.KnowledgeRequest>(
-    await api(c).kbs.getRequest({
-      params: { kbId, requestId },
-      ...(scope ? { query: { scope } } : {}),
-    }),
+    await api(c).kbs.getRequest(
+      {
+        params: { kbId, requestId },
+        ...(scope ? { query: { scope } } : {}),
+      },
+      readCallOptions(opts),
+    ),
     "request",
   );
 export const submitKnowledgeRequest = async (c: C, id: S, b: { question: S }) =>
@@ -1527,24 +1607,39 @@ export const rebaseProposal = (c: C, k: S, id: S) =>
     { context: { clear: true } },
   );
 
+export type ListSyncConnectionsParams = Pg & { q?: S };
 export const listSyncConnections = async (
   c: C,
   id: S,
-  o: Pg & { q?: string } = {},
+  o: ListSyncConnectionsParams = {},
+  readOpts?: ApiReadOptions,
 ) =>
   unwrapPaginated(
-    await api(c).sync.listConnections({
-      params: { kbId: id },
-      query: toPgQuery(o),
-    }),
+    await api(c).sync.listConnections(
+      {
+        params: { kbId: id },
+        query: toPgQuery(o),
+      },
+      readCallOptions(readOpts),
+    ),
     "connections",
   );
-export const listSyncLogs = async (c: C, k: S, id: S, o: Pg = {}) =>
+export type ListSyncLogsParams = Pg;
+export const listSyncLogs = async (
+  c: C,
+  k: S,
+  id: S,
+  o: ListSyncLogsParams = {},
+  readOpts?: ApiReadOptions,
+) =>
   unwrapPaginated(
-    await api(c).sync.listRunLogs({
-      params: { kbId: k, connId: id },
-      query: toPgQuery(o),
-    }),
+    await api(c).sync.listRunLogs(
+      {
+        params: { kbId: k, connId: id },
+        query: toPgQuery(o),
+      },
+      readCallOptions(readOpts),
+    ),
     "logs",
   );
 export type ListProvisioningOperationsParams = Pg & {
@@ -1574,10 +1669,12 @@ export const listProvisioningOperations = (
   );
 };
 
+export type ListKbFaqsParams = Pg & { q?: S; enabledOnly?: boolean };
 export async function listKbFaqs(
   c: C,
   id: S,
-  p: Pg & { q?: S; enabledOnly?: boolean } = {},
+  p: ListKbFaqsParams = {},
+  readOpts?: ApiReadOptions,
 ): Promise<T.KbFaqListResponse> {
   const query = {
     ...toPgQuery(p),
@@ -1585,10 +1682,13 @@ export async function listKbFaqs(
       ? { enabledOnly: String(p.enabledOnly) }
       : {}),
   };
-  const d: T.KbFaqListResponse | T.KbFaq[] = await api(c).kbs.listFaqs({
-    params: { kbId: id },
-    query: Object.keys(query).length ? query : undefined,
-  });
+  const d: T.KbFaqListResponse | T.KbFaq[] = await api(c).kbs.listFaqs(
+    {
+      params: { kbId: id },
+      query: Object.keys(query).length ? query : undefined,
+    },
+    readCallOptions(readOpts),
+  );
   if (!Array.isArray(d))
     return { items: d.items ?? [], pagination: d.pagination };
   return {

@@ -1,3 +1,4 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as L from "lucide-react";
 import {
   SearchTrustHint,
@@ -30,6 +31,15 @@ import * as Sh from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { useAuth, usePermissions } from "@/lib/auth-context";
+import {
+  isTerminalAccessError,
+  kbPagesQuery,
+  kbSourcesQuery,
+  purgeKbCache,
+  purgeQueryData,
+  qk,
+  recoverKbCache,
+} from "@/lib/queries";
 import type { SearchOptions } from "@/lib/router";
 import { KnowledgeModeBar } from "@/components/KnowledgeModeBar";
 import { KnowledgeRequestButton } from "@/components/KnowledgeRequestButton";
@@ -50,6 +60,9 @@ interface KbSearchLabViewProps {
   kb: T.KnowledgeBase;
   initialQuery?: string;
   options?: SearchOptions;
+  kbAccessDenied?: boolean;
+  onKbAccessDenied?: () => void;
+  onRetryKbAccess?: () => void;
   onRequested: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
   onQueryExecuted: (query: string, options?: SearchOptions) => void;
@@ -83,6 +96,8 @@ const STOP = new Set(
     " ",
   ),
 );
+const EMPTY_PAGES: T.OkfPageSummary[] = [];
+const EMPTY_SOURCES: T.DataSource[] = [];
 const EMPTY_SEARCH = {
   executedQuery: "",
   searching: false,
@@ -110,6 +125,9 @@ const P_SKEL = [
 const rKey = (id: string) => `okf_kb_recent_queries_${id}`;
 const isAbort = (e: unknown) =>
   (e instanceof DOMException || e instanceof Error) && e.name === "AbortError";
+const isAccessDeniedError = (error: unknown) =>
+  error instanceof api.ApiClientError &&
+  (error.status === 401 || error.status === 403);
 
 function loadRecent(kbId: string): string[] {
   try {
@@ -233,6 +251,9 @@ export function KbSearchLabView({
   kb,
   initialQuery,
   options,
+  kbAccessDenied,
+  onKbAccessDenied,
+  onRetryKbAccess,
   onRequested,
   onNotify,
   onQueryExecuted,
@@ -258,8 +279,83 @@ export function KbSearchLabView({
   const [limit, setLimit] = useState(options?.limit ?? 10);
   const [search, setSearch] = useState(EMPTY_SEARCH);
   const [preview, setPreview] = useState(EMPTY_PREVIEW);
-  const [pages, setPages] = useState<T.OkfPageSummary[]>([]);
-  const [sources, setSources] = useState<T.DataSource[]>([]);
+  const [actionDenied, setActionDenied] = useState(false);
+  const queryClient = useQueryClient();
+  const kbDenied = Boolean(kbAccessDenied);
+  const pagesQuery = useQuery({
+    ...kbPagesQuery(config, kb.id),
+    enabled: !kbDenied,
+  });
+  const sourcesQuery = useQuery({
+    ...kbSourcesQuery(config, kb.id),
+    enabled: !kbDenied,
+  });
+  const pagesForbidden = isAccessDeniedError(pagesQuery.error);
+  const sourcesForbidden = isAccessDeniedError(sourcesQuery.error);
+  const pagesBlocked = kbDenied || isTerminalAccessError(pagesQuery.error);
+  const sourcesBlocked = kbDenied || isTerminalAccessError(sourcesQuery.error);
+  const searchDenied =
+    kbDenied || pagesForbidden || sourcesForbidden || actionDenied;
+  const searchDeniedRef = useRef(searchDenied);
+  searchDeniedRef.current = searchDenied;
+  const queryDeniedParts: string[] = [];
+  if (!pagesQuery.isFetching && isAccessDeniedError(pagesQuery.error)) {
+    queryDeniedParts.push(
+      `pages:${pagesQuery.errorUpdatedAt}:${pagesQuery.errorUpdateCount}`,
+    );
+  }
+  if (!sourcesQuery.isFetching && isAccessDeniedError(sourcesQuery.error)) {
+    queryDeniedParts.push(
+      `sources:${sourcesQuery.errorUpdatedAt}:${sourcesQuery.errorUpdateCount}`,
+    );
+  }
+  const queryDeniedSig = queryDeniedParts.join("|");
+  const lastQueryDeniedSigRef = useRef("");
+  const prevShellDeniedRef = useRef(kbDenied);
+
+  useEffect(() => {
+    const wasShellDenied = prevShellDeniedRef.current;
+    prevShellDeniedRef.current = kbDenied;
+    if (wasShellDenied && !kbDenied) {
+      setActionDenied(false);
+      lastQueryDeniedSigRef.current = "";
+    }
+  }, [kbDenied]);
+
+  useEffect(() => {
+    if (!queryDeniedSig || queryDeniedSig === lastQueryDeniedSigRef.current) {
+      return;
+    }
+    lastQueryDeniedSigRef.current = queryDeniedSig;
+    purgeKbCache(queryClient, config, kb.id);
+    onKbAccessDenied?.();
+  }, [queryDeniedSig, queryClient, config, kb.id, onKbAccessDenied]);
+
+  useEffect(() => {
+    if ((searchDenied || pagesBlocked) && pagesQuery.data !== undefined) {
+      purgeQueryData(queryClient, qk.kbPages(config, kb.id));
+    }
+    if ((searchDenied || sourcesBlocked) && sourcesQuery.data !== undefined) {
+      purgeQueryData(queryClient, qk.kbSources(config, kb.id));
+    }
+  }, [
+    queryClient,
+    config,
+    kb.id,
+    searchDenied,
+    pagesBlocked,
+    pagesQuery.data,
+    sourcesBlocked,
+    sourcesQuery.data,
+  ]);
+  const pages =
+    !searchDenied && !pagesBlocked
+      ? (pagesQuery.data ?? EMPTY_PAGES)
+      : EMPTY_PAGES;
+  const sources =
+    !searchDenied && !sourcesBlocked
+      ? (sourcesQuery.data ?? EMPTY_SOURCES)
+      : EMPTY_SOURCES;
   const [recent, setRecent] = useState(() => loadRecent(historyKey));
   const [chunk, setChunk] = useState<{
     sourceId: string;
@@ -273,6 +369,22 @@ export function KbSearchLabView({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const initRef = useRef("");
+  const executedQueryRef = useRef("");
+  const pendingHitRef = useRef<string | null>(null);
+  const recoveryRef = useRef<{ query: string; hitKey: string | null } | null>(
+    null,
+  );
+  const prevDeniedRef = useRef(false);
+  const latestSearchContextRef = useRef({
+    initialQuery: initialQuery ?? "",
+    hitKey: preview.hitKey,
+    routeHit: options?.hit ?? null,
+  });
+  latestSearchContextRef.current = {
+    initialQuery: initialQuery ?? "",
+    hitKey: preview.hitKey,
+    routeHit: options?.hit ?? null,
+  };
 
   useEffect(() => {
     const m = window.matchMedia("(min-width: 960px)");
@@ -295,26 +407,39 @@ export function KbSearchLabView({
   }, []);
 
   useEffect(() => {
-    let ok = true;
     reset();
     initRef.current = "";
+    executedQueryRef.current = "";
+    pendingHitRef.current = null;
+    recoveryRef.current = null;
+    prevDeniedRef.current = false;
+    lastQueryDeniedSigRef.current = "";
+    setActionDenied(false);
     setQuery("");
     setRecent(loadRecent(historyKey));
-    void Promise.all([
-      api.listPages(config, kb.id).catch((): T.OkfPageSummary[] => []),
-      api.listSources(config, kb.id).catch((): T.DataSource[] => []),
-    ]).then(([p, s]) => {
-      if (ok) {
-        setPages(p);
-        setSources(s);
-      }
-    });
     return () => {
-      ok = false;
       sAbort.current?.abort();
       pAbort.current?.abort();
     };
   }, [config, kb.id, historyKey, reset]);
+
+  useEffect(() => {
+    const wasDenied = prevDeniedRef.current;
+    prevDeniedRef.current = searchDenied;
+    if (!searchDenied) return;
+    if (!wasDenied) {
+      const ctx = latestSearchContextRef.current;
+      const recoverableQuery =
+        executedQueryRef.current.trim() || ctx.initialQuery.trim();
+      const targetHitKey = ctx.hitKey ?? pendingHitRef.current ?? ctx.routeHit;
+      recoveryRef.current = recoverableQuery
+        ? { query: recoverableQuery, hitKey: targetHitKey }
+        : null;
+      initRef.current = "";
+    }
+    reset();
+    setChunk(null);
+  }, [searchDenied, reset]);
 
   const sourceMap = useMemo(() => buildSourceDisplayMap(sources), [sources]);
   const starters = useMemo(() => deriveStarters(pages), [pages]);
@@ -332,13 +457,16 @@ export function KbSearchLabView({
 
   const loadPreview = useCallback(
     async (hit: T.KbSearchResult, openMobile = false) => {
+      if (searchDeniedRef.current) return;
       pAbort.current?.abort();
       const ctrl = new AbortController();
       pAbort.current = ctrl;
       const seq = ++pSeq.current;
+      const hitKey = `${hit.page}#${hit.section}`;
+      pendingHitRef.current = hitKey;
       setPreview((p) => ({
         ...p,
-        hitKey: `${hit.page}#${hit.section}`,
+        hitKey,
         claimsOpen: false,
         mobileOpen: openMobile && !isDesktop ? true : p.mobileOpen,
         loading: !hit.untrusted && hit.kind !== "source_chunk",
@@ -368,30 +496,47 @@ export function KbSearchLabView({
           includeProvenance: true,
           signal: ctrl.signal,
         });
-        if (seq === pSeq.current)
+        if (seq === pSeq.current && !searchDeniedRef.current)
           setPreview((p) => ({ ...p, loading: false, data }));
       } catch (err) {
-        if (!isAbort(err) && seq === pSeq.current)
-          setPreview((p) => ({
-            ...p,
-            loading: false,
-            data: null,
-            error: err instanceof Error ? err.message : "加载章节内容失败",
-          }));
+        if (
+          isAbort(err) ||
+          ctrl.signal.aborted ||
+          seq !== pSeq.current ||
+          searchDeniedRef.current
+        )
+          return;
+        if (isAccessDeniedError(err)) {
+          setActionDenied(true);
+          purgeKbCache(queryClient, config, kb.id);
+          onKbAccessDenied?.();
+          return;
+        }
+        setPreview((p) => ({
+          ...p,
+          loading: false,
+          data: null,
+          error: err instanceof Error ? err.message : "加载章节内容失败",
+        }));
       }
     },
-    [config, isDesktop, kb.id, sourceMap],
+    [config, isDesktop, kb.id, sourceMap, queryClient, onKbAccessDenied],
   );
 
   const runSearch = useCallback(
     async (raw: string, opts?: Partial<SearchOptions>) => {
+      if (searchDeniedRef.current) return;
       const trimmed = raw.trim();
       initRef.current = trimmed;
       if (!trimmed) {
+        executedQueryRef.current = "";
+        pendingHitRef.current = null;
         reset();
         onQueryExecuted("");
         return;
       }
+      executedQueryRef.current = trimmed;
+      pendingHitRef.current = opts?.hit ?? null;
       sAbort.current?.abort();
       pAbort.current?.abort();
       const ctrl = new AbortController();
@@ -437,7 +582,7 @@ export function KbSearchLabView({
           limit: effLimit,
           signal: ctrl.signal,
         });
-        if (seq !== sSeq.current) return;
+        if (seq !== sSeq.current || searchDeniedRef.current) return;
         setSearch({
           executedQuery: trimmed,
           searching: false,
@@ -447,9 +592,21 @@ export function KbSearchLabView({
           epistemicAlerts: res.epistemicAlerts ?? [],
           error: null,
         });
-        const index = opts?.hit
-          ? res.results.findIndex((r) => `${r.page}#${r.section}` === opts.hit)
+        const preferredHit = opts?.hit ?? null;
+        const exactIndex = preferredHit
+          ? res.results.findIndex(
+              (r) => `${r.page}#${r.section}` === preferredHit,
+            )
           : 0;
+        const fallbackIndex =
+          preferredHit && exactIndex < 0
+            ? res.results.findIndex(
+                (r) =>
+                  (r.heading && `${r.page}#${r.heading}` === preferredHit) ||
+                  r.page === preferredHit,
+              )
+            : exactIndex;
+        const index = fallbackIndex >= 0 ? fallbackIndex : 0;
         const first = res.results[index] ?? res.results[0];
         if (first) void loadPreview(first);
         if (index > 0)
@@ -459,7 +616,19 @@ export function KbSearchLabView({
               ?.scrollIntoView({ block: "nearest" }),
           );
       } catch (err) {
-        if (isAbort(err) || seq !== sSeq.current) return;
+        if (
+          isAbort(err) ||
+          ctrl.signal.aborted ||
+          seq !== sSeq.current ||
+          searchDeniedRef.current
+        )
+          return;
+        if (isAccessDeniedError(err)) {
+          setActionDenied(true);
+          purgeKbCache(queryClient, config, kb.id);
+          onKbAccessDenied?.();
+          return;
+        }
         setSearch({
           ...EMPTY_SEARCH,
           executedQuery: trimmed,
@@ -479,17 +648,33 @@ export function KbSearchLabView({
       onQueryExecuted,
       historyKey,
       reset,
+      queryClient,
+      onKbAccessDenied,
     ],
   );
 
   const execRef = useRef(runSearch);
   execRef.current = runSearch;
   useEffect(() => {
+    if (searchDenied) return;
+    const recovered = recoveryRef.current;
+    if (recovered) {
+      recoveryRef.current = null;
+      if (recovered.query) {
+        initRef.current = recovered.query;
+        setQuery(recovered.query);
+        void execRef.current(recovered.query, {
+          ...options,
+          hit: recovered.hitKey ?? options?.hit,
+        });
+        return;
+      }
+    }
     const t = initialQuery?.trim() ?? "";
     if (t === initRef.current) return;
     setQuery(t);
     void execRef.current(t, options);
-  }, [kb.id, initialQuery, options]);
+  }, [kb.id, initialQuery, options, searchDenied]);
 
   const selectHit = useCallback(
     (hit: T.KbSearchResult, open = false) => {
@@ -614,7 +799,7 @@ export function KbSearchLabView({
       void runSearch(query, { trust: value });
   };
   const handleReindex = async () => {
-    if (!canWrite || reindexing) return;
+    if (!canWrite || reindexing || searchDeniedRef.current) return;
     setReindexing(true);
     setReindexMsg(null);
     try {
@@ -992,6 +1177,33 @@ export function KbSearchLabView({
     </label>
   );
 
+  if (searchDenied) {
+    return (
+      <P.PageShell>
+        <KnowledgeModeBar active="search" variant="strip" />
+        <P.PageHeader
+          icon={<L.Search size={16} />}
+          title="全文检索"
+          meta={kb.name}
+        />
+        <P.PageState
+          title="没有访问权限"
+          description="当前账号没有查看此知识库内容的权限，请联系工作区管理员或重试。"
+          retry={() => {
+            setActionDenied(false);
+            lastQueryDeniedSigRef.current = "";
+            onRetryKbAccess?.();
+            void recoverKbCache(queryClient, config, kb.id);
+            void Promise.all([
+              pagesQuery.refetch({ cancelRefetch: false }),
+              sourcesQuery.refetch({ cancelRefetch: false }),
+            ]);
+          }}
+        />
+      </P.PageShell>
+    );
+  }
+
   return (
     <P.PageShell>
       <KnowledgeModeBar active="search" variant="strip" />
@@ -1351,6 +1563,7 @@ export function KbSearchLabView({
           chunk ? (sources.find((s) => s.id === chunk.sourceId) ?? null) : null
         }
         highlightLines={chunk?.highlightLines}
+        onKbAccessDenied={onKbAccessDenied}
         onClose={() => setChunk(null)}
       />
     </P.PageShell>

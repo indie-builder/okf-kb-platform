@@ -1,6 +1,21 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { publicationState, DOMAIN_TAG } from "@okf-kb/shared";
 import { KnowledgeModeBar } from "@/components/KnowledgeModeBar";
 import { KnowledgeRequestButton } from "@/components/KnowledgeRequestButton";
+import {
+  isTerminalAccessError,
+  kbClaimIssuesQuery,
+  kbPageLinksQuery,
+  kbPagesQuery,
+  kbSourcesQuery,
+  pageContentQuery,
+  pageDiffQuery,
+  pageHistoryQuery,
+  purgeKbCache,
+  purgeQueryData,
+  qk,
+  recoverKbCache,
+} from "@/lib/queries";
 import { useShell } from "@/lib/shell-context";
 import * as I from "lucide-react";
 import {
@@ -65,6 +80,9 @@ interface WikiViewProps {
     view: "exchange" | "sources" | "sync" | "requests" | "scenarios",
     target?: string,
   ) => void;
+  kbAccessDenied?: boolean;
+  onKbAccessDenied?: () => void;
+  onRetryKbAccess?: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
@@ -85,12 +103,19 @@ const isBundleFile = (path: string) =>
   /(^|\/)(?:index|log|instructions)\.md$|^(?:purpose|gemini)\.md$/i.test(path);
 const errMsg = (e: unknown, fb: string) =>
   e instanceof Error ? e.message : fb;
+const isAccessDeniedError = (error: unknown) =>
+  error instanceof api.ApiClientError &&
+  (error.status === 401 || error.status === 403);
 
 const isGuide = (path: string) =>
   path === "wiki/quickstart.md" ||
   path === "quickstart.md" ||
   path === "index.md";
 const EMPTY_TOC: md.MarkdownTocItem[] = [];
+const EMPTY_PAGES: T.OkfPageSummary[] = [];
+const EMPTY_SOURCES: T.DataSource[] = [];
+const EMPTY_ISSUES: T.GroundingIssue[] = [];
+const EMPTY_REVISIONS: T.PageRevision[] = [];
 const STATUS_MAP: Record<string, string> = {
   draft: "草稿",
   deprecated: "已废弃",
@@ -125,31 +150,16 @@ const C = {
 };
 
 const INIT_S = {
-  pages: [] as T.OkfPageSummary[],
-  sources: [] as T.DataSource[],
-  graphNodes: new Map<
-    string,
-    Pick<T.WikiNode, "title" | "links" | "backlinks">
-  >(),
-  issues: [] as T.GroundingIssue[],
-  loadingPages: true,
-  listError: "",
-  missingPage: false,
-  tree: true,
   inspector: true,
   mobileTree: false,
   mobileInspector: false,
   tab: "outline" as "outline" | "provenance",
   filter: "",
   expandedDirs: [] as string[],
+  pathKbId: "",
   path: "",
   scrollTarget: undefined as string | undefined,
   spy: undefined as string | undefined,
-  page: null as T.OkfPage | null,
-  claims: undefined as T.PageClaims | T.InspectedClaim[] | undefined,
-  validation: undefined as T.OkfValidationResult | undefined,
-  loadingPage: false,
-  pageError: null as string | null,
   verifying: false,
   chunk: null as {
     sourceId: string;
@@ -159,6 +169,7 @@ const INIT_S = {
 
 const INIT_D = {
   vOpen: false,
+  vExpectedVersionHash: undefined as string | undefined,
   vAfter: "",
   vPublish: false,
   vConflict: false,
@@ -167,13 +178,6 @@ const INIT_D = {
   vNote: "",
   vCommitMsg: "",
   hOpen: false,
-  revisions: [] as T.PageRevision[],
-  hLoading: false,
-  fromSha: "",
-  toSha: "",
-  diff: null as T.PageDiff | null,
-  diffError: null as string | null,
-  loadingDiff: false,
 };
 
 function buildPageTree(pages: T.OkfPageSummary[]): TreeFolder {
@@ -421,6 +425,9 @@ export function WikiView({
   onPagesChanged,
   onSearchFullText,
   onAddContent,
+  kbAccessDenied = false,
+  onKbAccessDenied,
+  onRetryKbAccess,
   onNotify,
 }: WikiViewProps) {
   const { user } = useAuth();
@@ -432,20 +439,56 @@ export function WikiView({
     openAskDrawer,
     setAskPageContext,
   } = useShell();
+  const queryClient = useQueryClient();
   const stageRef = useRef<HTMLDivElement>(null);
   const [columns, setColumns] = useState(1);
   const isDesktop = columns >= 2;
-  const [s, set] = useReducer(patch<typeof INIT_S>, INIT_S);
+  const [s, set] = useReducer(patch<typeof INIT_S>, undefined, () => ({
+    ...INIT_S,
+    pathKbId: kb.id,
+    path: requestedPath ?? "",
+    scrollTarget: requestedSection,
+    spy: requestedSection,
+  }));
+  const activePath = s.pathKbId === kb.id ? s.path : (requestedPath ?? "");
   const showDesktopTree = isDesktop && !kbTreeCollapsed;
   const inlineInspector =
     !askDrawerOpen && (columns === 3 || (isDesktop && kbTreeCollapsed));
   const [d, setD] = useReducer(patch<typeof INIT_D>, INIT_D);
+  const [diffSelection, setDiffSelection] = useState({
+    path: "",
+    fromSha: "",
+    toSha: "",
+  });
 
   const readerRef = useRef<HTMLDivElement | null>(null);
   const reqPathRef = useRef(requestedPath);
   reqPathRef.current = requestedPath;
-  const curPathRef = useRef(s.path);
-  curPathRef.current = s.path;
+  const curPathRef = useRef(activePath);
+  curPathRef.current = activePath;
+  const onPathRef = useRef(onPathChange);
+  onPathRef.current = onPathChange;
+  const onKbAccessDeniedRef = useRef(onKbAccessDenied);
+  onKbAccessDeniedRef.current = onKbAccessDenied;
+  const kbScope = `${api.getApiConnectionScope(config)}:${kb.id}`;
+  const [localDeniedScope, setLocalDeniedScope] = useState<string | null>(null);
+  const handledDeniedAtRef = useRef<Map<string, number>>(new Map());
+  const prevKbAccessDeniedRef = useRef(Boolean(kbAccessDenied));
+
+  useEffect(() => {
+    const prev = prevKbAccessDeniedRef.current;
+    prevKbAccessDeniedRef.current = Boolean(kbAccessDenied);
+    if (prev && !kbAccessDenied) {
+      setLocalDeniedScope(null);
+    }
+  }, [kbAccessDenied]);
+
+  const handleKbAccessDenied = useCallback(() => {
+    setLocalDeniedScope(kbScope);
+    set({ chunk: null });
+    setD({ hOpen: false, vOpen: false });
+    onKbAccessDeniedRef.current?.();
+  }, [kbScope]);
 
   const runNotify = async (fn: () => Promise<void>, fb: string) => {
     try {
@@ -473,67 +516,262 @@ export function WikiView({
     if (inlineInspector) set({ mobileInspector: false });
   }, [isDesktop, inlineInspector]);
 
-  const pg = s.page?.path === s.path ? s.page : null;
-  useEffect(() => {
-    if (pg) setAskPageContext({ kbId: kb.id, path: pg.path, title: pg.title });
-    return () => setAskPageContext(null);
-  }, [pg, kb.id, setAskPageContext]);
-  const stage = pg && publicationState(pg);
-  const auxiliary = pg && isBundleFile(pg.path);
-  const canVerify =
-    hasPermission("kb:update") && !auxiliary && pg?.scenario === undefined;
-  const aliases =
-    pg?.aliases?.filter((alias) => alias.trim() !== pg.title.trim()) ?? [];
+  const kbDenied = Boolean(kbAccessDenied) || localDeniedScope === kbScope;
+  const pagesQuery = useQuery({
+    ...kbPagesQuery(config, kb.id),
+    enabled: !kbDenied,
+  });
+  const claimIssuesQuery = useQuery({
+    ...kbClaimIssuesQuery(config, kb.id),
+    enabled: !kbDenied,
+  });
+  const pageLinksQuery = useQuery({
+    ...kbPageLinksQuery(config, kb.id),
+    enabled: !kbDenied,
+  });
+  const sourcesQuery = useQuery({
+    ...kbSourcesQuery(config, kb.id),
+    enabled: !kbDenied,
+  });
 
-  const loadPagesList = useCallback(async () => {
-    set({ loadingPages: true, listError: "" });
-    try {
-      const [pages, claimsData, graphData, sources] = await Promise.all([
-        api.listPages(config, kb.id),
-        api.getClaimIssues(config, kb.id).catch(() => ({ issues: [] })),
-        api.getPageLinks(config, kb.id).catch(() => null),
-        api.listSources(config, kb.id).catch((): T.DataSource[] => []),
-      ]);
-      const req = reqPathRef.current;
-      const cur = curPathRef.current;
-      const hit = req
-        ? pages.find((p) => norm(p.path) === norm(req))
-        : undefined;
-      const nextPath =
-        hit?.path ??
-        (req || undefined) ??
-        (cur && pages.some((p) => p.path === cur)
-          ? cur
-          : (pages.find((p) => isGuide(p.path))?.path ?? pages[0]?.path ?? ""));
-      set({
-        pages,
-        sources,
-        issues: claimsData.issues ?? [],
-        graphNodes: new Map((graphData?.nodes ?? []).map((n) => [n.id, n])),
-        expandedDirs: collectDirs(buildPageTree(pages)),
-        loadingPages: false,
-        ...(nextPath !== cur ? { path: nextPath } : {}),
-      });
-    } catch (e) {
-      set({ loadingPages: false, listError: errMsg(e, "请稍后重试。") });
+  const pagesDenied =
+    !kbDenied &&
+    !pagesQuery.isFetching &&
+    pagesQuery.isError &&
+    isAccessDeniedError(pagesQuery.error);
+  const sourcesDenied =
+    !kbDenied &&
+    !sourcesQuery.isFetching &&
+    sourcesQuery.isError &&
+    isAccessDeniedError(sourcesQuery.error);
+  const claimIssuesDenied =
+    !kbDenied &&
+    !claimIssuesQuery.isFetching &&
+    claimIssuesQuery.isError &&
+    isAccessDeniedError(claimIssuesQuery.error);
+  const pageLinksDenied =
+    !kbDenied &&
+    !pageLinksQuery.isFetching &&
+    pageLinksQuery.isError &&
+    isAccessDeniedError(pageLinksQuery.error);
+  const topLevelDenied =
+    kbDenied ||
+    pagesDenied ||
+    sourcesDenied ||
+    claimIssuesDenied ||
+    pageLinksDenied;
+  const pagesNotFound =
+    !kbDenied &&
+    pagesQuery.isError &&
+    isTerminalAccessError(pagesQuery.error) &&
+    !isAccessDeniedError(pagesQuery.error);
+  const sourcesNotFound =
+    !kbDenied &&
+    sourcesQuery.isError &&
+    isTerminalAccessError(sourcesQuery.error) &&
+    !isAccessDeniedError(sourcesQuery.error);
+  const claimIssuesNotFound =
+    !kbDenied &&
+    claimIssuesQuery.isError &&
+    isTerminalAccessError(claimIssuesQuery.error) &&
+    !isAccessDeniedError(claimIssuesQuery.error);
+  const pageLinksNotFound =
+    !kbDenied &&
+    pageLinksQuery.isError &&
+    isTerminalAccessError(pageLinksQuery.error) &&
+    !isAccessDeniedError(pageLinksQuery.error);
+  const pagesBlocked = topLevelDenied || pagesNotFound;
+  const sourcesBlocked = topLevelDenied || sourcesNotFound;
+  const claimIssuesBlocked = topLevelDenied || claimIssuesNotFound;
+  const pageLinksBlocked = topLevelDenied || pageLinksNotFound;
+
+  useEffect(() => {
+    if (!kbAccessDenied) return;
+    set({ chunk: null });
+    setD({ hOpen: false, vOpen: false });
+    purgeKbCache(queryClient, config, kb.id);
+  }, [kbAccessDenied, queryClient, config, kb.id]);
+
+  useEffect(() => {
+    if (!pagesNotFound) return;
+    purgeQueryData(queryClient, qk.kbPages(config, kb.id));
+  }, [pagesNotFound, pagesQuery.errorUpdatedAt, queryClient, config, kb.id]);
+
+  useEffect(() => {
+    if (!sourcesNotFound) return;
+    purgeQueryData(queryClient, qk.kbSources(config, kb.id));
+  }, [
+    sourcesNotFound,
+    sourcesQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+  ]);
+
+  useEffect(() => {
+    if (!claimIssuesNotFound) return;
+    purgeQueryData(queryClient, qk.kbClaimIssues(config, kb.id));
+  }, [
+    claimIssuesNotFound,
+    claimIssuesQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+  ]);
+
+  useEffect(() => {
+    if (!pageLinksNotFound) return;
+    purgeQueryData(queryClient, qk.kbPageLinks(config, kb.id));
+  }, [
+    pageLinksNotFound,
+    pageLinksQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+  ]);
+
+  const pagesData = pagesBlocked ? undefined : pagesQuery.data;
+  const sourcesData = sourcesBlocked ? undefined : sourcesQuery.data;
+  const claimIssuesData = claimIssuesBlocked
+    ? undefined
+    : claimIssuesQuery.data;
+  const pageLinksData = pageLinksBlocked ? undefined : pageLinksQuery.data;
+  const pages = pagesData ?? EMPTY_PAGES;
+  const sources = sourcesData ?? EMPTY_SOURCES;
+  const issues = claimIssuesData?.issues ?? EMPTY_ISSUES;
+  const graphNodes = useMemo(
+    () => new Map((pageLinksData?.nodes ?? []).map((n) => [n.id, n])),
+    [pageLinksData],
+  );
+  const loadingPages =
+    !topLevelDenied &&
+    (pagesQuery.isPending || (!pagesData && pagesQuery.isFetching));
+  const topLevelDeniedError = pagesDenied
+    ? pagesQuery.error
+    : sourcesDenied
+      ? sourcesQuery.error
+      : claimIssuesDenied
+        ? claimIssuesQuery.error
+        : pageLinksDenied
+          ? pageLinksQuery.error
+          : null;
+  const listErrorMessage = kbDenied
+    ? "当前账号没有访问此知识库的权限，请联系工作区管理员或重试。"
+    : topLevelDeniedError
+      ? errMsg(
+          topLevelDeniedError,
+          "当前账号没有访问此知识库的权限，请联系工作区管理员或重试。",
+        )
+      : pagesQuery.isError
+        ? errMsg(pagesQuery.error, "请稍后重试。")
+        : "";
+  const listBlockingError =
+    topLevelDenied || (pagesQuery.isError && (pagesBlocked || !pagesData))
+      ? listErrorMessage
+      : "";
+  const listRefreshError =
+    !topLevelDenied && pagesQuery.isError && !pagesBlocked && Boolean(pagesData)
+      ? listErrorMessage
+      : "";
+
+  const retryPages = () => {
+    const wasDenied =
+      kbDenied || topLevelDenied || pageDenied || historyDenied || diffDenied;
+    setLocalDeniedScope(null);
+    if (wasDenied) {
+      onRetryKbAccess?.();
+      void recoverKbCache(queryClient, config, kb.id);
     }
-  }, [config, kb.id]);
+    if (!kbAccessDenied || !onRetryKbAccess) {
+      void Promise.all([
+        pagesQuery.refetch(),
+        claimIssuesQuery.refetch(),
+        pageLinksQuery.refetch(),
+        sourcesQuery.refetch(),
+        ...(wasDenied && activePath ? [pageQuery.refetch()] : []),
+      ]);
+    }
+  };
 
-  useEffect(() => {
-    void loadPagesList();
-  }, [loadPagesList]);
+  const fullTree = useMemo(() => buildPageTree(pages), [pages]);
+  const orderedPages = useMemo(() => flattenTree(fullTree), [fullTree]);
+  const allDirs = useMemo(() => collectDirs(fullTree), [fullTree]);
 
+  const prevKbIdRef = useRef(kb.id);
   useEffect(() => {
-    if (!requestedPath) return;
-    const target = norm(requestedPath);
-    const next =
-      s.pages.find((p) => norm(p.path) === target)?.path ?? requestedPath;
+    if (prevKbIdRef.current === kb.id) return;
+    prevKbIdRef.current = kb.id;
+    setLocalDeniedScope(null);
     set({
-      path: next,
+      pathKbId: kb.id,
+      path: reqPathRef.current ?? "",
       scrollTarget: requestedSection,
       spy: requestedSection,
+      filter: "",
+      chunk: null,
     });
-  }, [requestedPath, requestedSection, s.pages]);
+    setD(INIT_D);
+    setDiffSelection({ path: "", fromSha: "", toSha: "" });
+  }, [kb.id, requestedSection]);
+
+  const prevExpandedKeyRef = useRef("");
+  const dirsKey = `${kb.id}\0${allDirs.join("\0")}`;
+  useEffect(() => {
+    if (!pagesData || prevExpandedKeyRef.current === dirsKey) return;
+    prevExpandedKeyRef.current = dirsKey;
+    set({ expandedDirs: allDirs });
+  }, [pagesData, dirsKey, allDirs]);
+
+  useEffect(() => {
+    if (!pagesData) return;
+    const req = reqPathRef.current;
+    const cur = curPathRef.current;
+    const hit = req
+      ? pagesData.find((p) => norm(p.path) === norm(req))
+      : undefined;
+    const nextPath =
+      cur && pagesData.some((p) => p.path === cur)
+        ? cur
+        : (hit?.path ??
+          (req || undefined) ??
+          pagesData.find((p) => isGuide(p.path))?.path ??
+          pagesData[0]?.path ??
+          "");
+    if (nextPath !== cur) {
+      set({ pathKbId: kb.id, path: nextPath });
+    }
+  }, [pagesData, kb.id]);
+
+  const lastReqRef = useRef<{ path?: string; section?: string }>({
+    path: requestedPath,
+    section: requestedSection,
+  });
+  useEffect(() => {
+    if (!requestedPath) {
+      lastReqRef.current = { path: undefined, section: requestedSection };
+      return;
+    }
+    const changed =
+      lastReqRef.current.path !== requestedPath ||
+      lastReqRef.current.section !== requestedSection;
+    lastReqRef.current = { path: requestedPath, section: requestedSection };
+    const target = norm(requestedPath);
+    const canonical =
+      pages.find((p) => norm(p.path) === target)?.path ?? requestedPath;
+    if (changed) {
+      set({
+        pathKbId: kb.id,
+        path: canonical,
+        scrollTarget: requestedSection,
+        spy: requestedSection,
+      });
+    } else if (
+      norm(curPathRef.current) === target &&
+      canonical !== curPathRef.current
+    ) {
+      set({ pathKbId: kb.id, path: canonical });
+    }
+  }, [requestedPath, requestedSection, pages, kb.id]);
 
   useEffect(() => {
     if (openProvenance)
@@ -544,73 +782,111 @@ export function WikiView({
       );
   }, [openProvenance, requestedPath, inlineInspector]);
 
-  const onPathRef = useRef(onPathChange);
-  onPathRef.current = onPathChange;
-  const detailRequest = useRef(0);
-  const loadPageDetail = useCallback(
-    async (pagePath: string) => {
-      const request = ++detailRequest.current;
-      if (!pagePath)
-        return set({
-          page: null,
-          claims: undefined,
-          pageError: null,
-          loadingPage: false,
-        });
-      set({
-        loadingPage: true,
-        pageError: null,
-        missingPage: false,
-      });
-      try {
-        const res = await api.getPageContent(config, kb.id, pagePath);
-        if (request !== detailRequest.current) return;
-        set({
-          path: res.page.path,
-          page: res.page,
-          claims: res.claims,
-          validation: res.validation,
-          loadingPage: false,
-        });
-        onPathRef.current?.(res.page.path, res.page.title);
-      } catch (e) {
-        if (request !== detailRequest.current) return;
-        set({
-          missingPage: e instanceof api.ApiClientError && e.status === 404,
-          pageError: errMsg(e, "加载文档内容失败"),
-          page: null,
-          loadingPage: false,
-        });
-      }
-    },
-    [config, kb.id],
-  );
-
-  const detailPath = pg ? null : s.path;
+  const pageEnabled = Boolean(activePath) && !topLevelDenied;
+  const pageQuery = useQuery({
+    ...pageContentQuery(config, kb.id, activePath),
+    enabled: pageEnabled,
+  });
+  const pageDenied =
+    pageEnabled &&
+    !pageQuery.isFetching &&
+    pageQuery.isError &&
+    isAccessDeniedError(pageQuery.error);
+  const pageNotFound =
+    pageEnabled &&
+    pageQuery.isError &&
+    isTerminalAccessError(pageQuery.error) &&
+    !isAccessDeniedError(pageQuery.error);
+  const pageBlocked = topLevelDenied || pageDenied || pageNotFound;
   useEffect(() => {
-    if (detailPath === null) return;
-    set({ page: null });
-    void loadPageDetail(detailPath);
-    return () => {
-      detailRequest.current += 1;
-    };
-  }, [loadPageDetail, detailPath]);
+    if (!activePath || !pageNotFound) return;
+    purgeQueryData(queryClient, qk.pageContent(config, kb.id, activePath));
+  }, [
+    activePath,
+    pageNotFound,
+    pageQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+  ]);
+  const pageData = pageEnabled && !pageBlocked ? pageQuery.data : undefined;
+  const pg = pageData?.page ?? null;
+  const claims = pageData?.claims;
+  const validation = pageData?.validation;
+  const loadingPage =
+    pageEnabled && (pageQuery.isPending || (!pageData && pageQuery.isFetching));
+  const pageErrorMessage =
+    pageEnabled && pageQuery.isError
+      ? errMsg(pageQuery.error, "加载文档内容失败")
+      : null;
+  const pageBlockingError =
+    pageErrorMessage && (pageBlocked || !pageData) ? pageErrorMessage : null;
+  const pageRefreshError =
+    pageErrorMessage && !pageBlocked && Boolean(pageData)
+      ? pageErrorMessage
+      : null;
+  const missingPage =
+    pageEnabled &&
+    pageQuery.isError &&
+    pageQuery.error instanceof api.ApiClientError &&
+    pageQuery.error.status === 404;
+  const forbiddenPage = pageDenied;
 
-  const landing = s.pages.find((p) => isGuide(p.path)) ?? s.pages[0];
+  useEffect(() => {
+    if (!pageData) return;
+    const canonicalPath = pageData.page.path;
+    if (canonicalPath !== activePath) {
+      const canonicalKey = qk.pageContent(config, kb.id, canonicalPath);
+      const existing = queryClient.getQueryState(canonicalKey);
+      const alias = queryClient.getQueryState(
+        qk.pageContent(config, kb.id, activePath),
+      );
+      if (
+        !pageQuery.isStale &&
+        (!existing?.data ||
+          (alias?.dataUpdatedAt ?? 0) > existing.dataUpdatedAt)
+      ) {
+        queryClient.setQueryData(
+          canonicalKey,
+          pageData,
+          alias?.dataUpdatedAt ? { updatedAt: alias.dataUpdatedAt } : undefined,
+        );
+      }
+      set({ pathKbId: kb.id, path: canonicalPath });
+    }
+    onPathRef.current?.(canonicalPath, pageData.page.title);
+  }, [pageData, pageQuery.isStale, activePath, queryClient, config, kb.id]);
+
+  useEffect(() => {
+    if (pg) setAskPageContext({ kbId: kb.id, path: pg.path, title: pg.title });
+    else setAskPageContext(null);
+    return () => setAskPageContext(null);
+  }, [pg, kb.id, setAskPageContext]);
+  const stage = pg && publicationState(pg);
+  const auxiliary = pg && isBundleFile(pg.path);
+  const canVerify =
+    hasPermission("kb:update") && !auxiliary && pg?.scenario === undefined;
+  const aliases =
+    pg?.aliases?.filter((alias) => alias.trim() !== pg.title.trim()) ?? [];
+
+  const landing = pages.find((p) => isGuide(p.path)) ?? pages[0];
   const qFilter = s.filter.trim().toLowerCase();
-  const filteredPages = qFilter
-    ? s.pages.filter((p) =>
-        `${p.title} ${p.path} ${p.type} ${p.tags.join(" ")}`
-          .toLowerCase()
-          .includes(qFilter),
-      )
-    : s.pages;
-  const tree = buildPageTree(filteredPages);
-  const orderedPages = flattenTree(buildPageTree(s.pages));
-  const sourceMap = useMemo(
-    () => md.buildSourceDisplayMap(s.sources),
-    [s.sources],
+  const filteredPages = useMemo(
+    () =>
+      qFilter
+        ? pages.filter((p) =>
+            `${p.title} ${p.path} ${p.type} ${p.tags.join(" ")}`
+              .toLowerCase()
+              .includes(qFilter),
+          )
+        : pages,
+    [pages, qFilter],
   );
+  const tree = useMemo(
+    () => (qFilter ? buildPageTree(filteredPages) : fullTree),
+    [qFilter, filteredPages, fullTree],
+  );
+  const sourceMap = useMemo(() => md.buildSourceDisplayMap(sources), [sources]);
 
   const curIdx = pg ? orderedPages.findIndex((p) => p.path === pg.path) : -1;
   const prevPage = curIdx > 0 ? orderedPages[curIdx - 1] : null;
@@ -655,6 +931,18 @@ export function WikiView({
   useEffect(() => {
     if (pgPath && !s.scrollTarget) readerRef.current?.scrollTo({ top: 0 });
   }, [pgPath, s.scrollTarget]);
+
+  const prevVerifyPathRef = useRef(pgPath);
+  useEffect(() => {
+    if (prevVerifyPathRef.current === pgPath) return;
+    prevVerifyPathRef.current = pgPath;
+    setD({
+      vOpen: false,
+      vExpectedVersionHash: undefined,
+      vConflict: false,
+      vError: "",
+    });
+  }, [pgPath]);
 
   useEffect(() => {
     if (!pg || !tocItems.length) return set({ spy: undefined });
@@ -705,18 +993,18 @@ export function WikiView({
     };
   }, [pg, tocItems, isDesktop, s.scrollTarget]);
 
-  const driftPaths = new Set(s.issues.map((i) => norm(i.page)));
-  const displayClaims = pg ? normalizeClaims(s.claims, s.issues, pg.path) : [];
+  const driftPaths = new Set(issues.map((i) => norm(i.page)));
+  const displayClaims = pg ? normalizeClaims(claims, issues, pg.path) : [];
   const pageDriftCount = pg
-    ? s.issues.filter((i) => norm(i.page) === norm(pg.path)).length
+    ? issues.filter((i) => norm(i.page) === norm(pg.path)).length
     : 0;
 
   const curNode = pg
-    ? s.graphNodes.get(norm(pg.path).replace(/\.md$/i, ""))
+    ? graphNodes.get(norm(pg.path).replace(/\.md$/i, ""))
     : undefined;
   const toRel = (id: string) => ({
     id,
-    title: s.graphNodes.get(id)?.title ?? id,
+    title: graphNodes.get(id)?.title ?? id,
     path: ensureMd(id),
   });
   const relatedGroups = curNode
@@ -761,11 +1049,13 @@ export function WikiView({
   const nav = (targetPath: string, section?: string) => {
     const clean = norm(targetPath);
     if (md.isRawPath(clean)) {
-      set({ chunk: { sourceId: clean, highlightLines: null } });
+      if (!topLevelDenied && !pageDenied)
+        set({ chunk: { sourceId: clean, highlightLines: null } });
       return;
     }
-    const found = s.pages.find((p) => norm(p.path) === clean);
+    const found = pages.find((p) => norm(p.path) === clean);
     set({
+      pathKbId: kb.id,
       path: found ? found.path : clean,
       scrollTarget: section,
       spy: section,
@@ -777,6 +1067,7 @@ export function WikiView({
 
   const openEvidence = useCallback(
     (resource: string) => {
+      if (topLevelDenied || pageDenied) return;
       const r = md.resolveSourceReference(resource, sourceMap);
       const id =
         r.sourceId ??
@@ -789,7 +1080,7 @@ export function WikiView({
           },
         });
     },
-    [sourceMap],
+    [topLevelDenied, pageDenied, sourceMap],
   );
 
   const openVerifyDialog = () => {
@@ -798,6 +1089,7 @@ export function WikiView({
       user?.email?.trim() || user?.name?.trim() || user?.id?.trim() || "";
     setD({
       vOpen: true,
+      vExpectedVersionHash: pg.versionHash,
       vAfter: "",
       vPublish: false,
       vConflict: false,
@@ -812,30 +1104,62 @@ export function WikiView({
     e.preventDefault();
     if (!pg || s.verifying) return;
     if (d.vConflict) {
-      setD({ vOpen: false });
-      await Promise.all([loadPageDetail(pg.path), loadPagesList()]);
+      setD({ vOpen: false, vExpectedVersionHash: undefined });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPageContents(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPages(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPageLinks(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbClaimIssues(config, kb.id),
+        }),
+      ]);
       return;
     }
+    if (!d.vExpectedVersionHash) return;
     set({ verifying: true });
     setD({ vError: "" });
     try {
       const res = await api.verifyPage(config, kb.id, {
         page: pg.path,
-        expectedVersionHash: pg.versionHash,
+        expectedVersionHash: d.vExpectedVersionHash,
         publish: d.vPublish || undefined,
         staleAfter: d.vAfter || undefined,
         ...(d.vHumanId.trim() ? { humanId: d.vHumanId.trim() } : {}),
         ...(d.vNote.trim() ? { note: d.vNote.trim() } : {}),
         ...(d.vCommitMsg.trim() ? { commitMessage: d.vCommitMsg.trim() } : {}),
       });
-      setD({ vOpen: false, vNote: "", vCommitMsg: "" });
+      setD({
+        vOpen: false,
+        vExpectedVersionHash: undefined,
+        vNote: "",
+        vCommitMsg: "",
+      });
       onNotify(
         `${res.published ? "已核验并发布" : "已核验"}「${pg.title}」（${res.verifiedBy}）`,
         "success",
       );
       await Promise.all([
-        loadPageDetail(pg.path),
-        loadPagesList(),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPageContents(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPages(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.pageHistory(config, kb.id, pg.path),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPageLinks(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbClaimIssues(config, kb.id),
+        }),
         onPagesChanged(),
       ]);
     } catch (e) {
@@ -851,43 +1175,227 @@ export function WikiView({
     }
   };
 
-  const openHistory = async () => {
-    if (!pg) return;
-    setD({ hOpen: true, hLoading: true, diff: null, diffError: null });
-    await runNotify(async () => {
-      const list = await api.getPageHistory(config, kb.id, pg.path);
-      setD({
-        revisions: list,
-        toSha: list[0]?.sha ?? "",
-        fromSha:
-          list.length >= 2
-            ? list[1].sha
-            : (list[0]?.parentSha ?? list[0]?.sha ?? ""),
-      });
-    }, "加载 Git 历史失败");
-    setD({ hLoading: false });
-  };
+  const historyPath =
+    d.hOpen && pg && !topLevelDenied && !pageDenied ? pg.path : "";
+  const historyEnabled = Boolean(historyPath) && !topLevelDenied && !pageDenied;
+  const historyQuery = useQuery({
+    ...pageHistoryQuery(config, kb.id, historyPath),
+    enabled: historyEnabled,
+  });
+  const historyDenied =
+    historyEnabled &&
+    !historyQuery.isFetching &&
+    historyQuery.isError &&
+    isAccessDeniedError(historyQuery.error);
+  const historyNotFound =
+    historyEnabled &&
+    historyQuery.isError &&
+    isTerminalAccessError(historyQuery.error) &&
+    !isAccessDeniedError(historyQuery.error);
+  const historyBlocked =
+    topLevelDenied || pageDenied || historyDenied || historyNotFound;
 
   useEffect(() => {
-    if (!d.hOpen || !pg || !d.fromSha || !d.toSha) return;
-    let live = true;
-    setD({ loadingDiff: true, diffError: null });
-    api
-      .getPageDiff(config, kb.id, pg.path, d.fromSha, d.toSha)
-      .then((diff) => live && setD({ diff, diffError: null }))
-      .catch(
-        (e) =>
-          live &&
-          setD({
-            diff: null,
-            diffError: errMsg(e, "获取版本差异失败，请重试"),
-          }),
-      )
-      .finally(() => live && setD({ loadingDiff: false }));
-    return () => {
-      live = false;
-    };
-  }, [config, kb.id, pg, d.hOpen, d.fromSha, d.toSha]);
+    if (!historyPath || !historyNotFound) return;
+    purgeQueryData(queryClient, qk.pageHistory(config, kb.id, historyPath));
+    queryClient
+      .getQueryCache()
+      .findAll({
+        queryKey: [
+          api.getApiConnectionScope(config),
+          "kb",
+          kb.id,
+          "page",
+          historyPath,
+          "diff",
+        ],
+      })
+      .forEach((query) =>
+        query.setState({ data: undefined, dataUpdatedAt: 0 }),
+      );
+  }, [
+    historyPath,
+    historyNotFound,
+    historyQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+  ]);
+
+  const historyData =
+    historyEnabled && !historyBlocked ? historyQuery.data : undefined;
+  const revisions = historyData ?? EMPTY_REVISIONS;
+  const historyError =
+    historyEnabled && historyQuery.isError
+      ? errMsg(historyQuery.error, "加载 Git 历史失败")
+      : null;
+  const loadingHistory =
+    historyEnabled &&
+    (historyQuery.isPending || (!historyData && historyQuery.isFetching));
+
+  const historyErrorAtRef = useRef(0);
+  useEffect(() => {
+    if (
+      !historyEnabled ||
+      !historyQuery.isError ||
+      historyQuery.errorUpdatedAt === historyErrorAtRef.current
+    )
+      return;
+    historyErrorAtRef.current = historyQuery.errorUpdatedAt;
+    onNotify(errMsg(historyQuery.error, "加载 Git 历史失败"), "error");
+  }, [
+    historyEnabled,
+    historyQuery.isError,
+    historyQuery.error,
+    historyQuery.errorUpdatedAt,
+    onNotify,
+  ]);
+
+  const defaultToSha = revisions[0]?.sha ?? "";
+  const defaultFromSha =
+    revisions.length >= 2
+      ? revisions[1].sha
+      : (revisions[0]?.parentSha ?? revisions[0]?.sha ?? "");
+  const activeFromSha = historyBlocked
+    ? ""
+    : (diffSelection.path === historyPath ? diffSelection.fromSha : "") ||
+      defaultFromSha;
+  const activeToSha = historyBlocked
+    ? ""
+    : (diffSelection.path === historyPath ? diffSelection.toSha : "") ||
+      defaultToSha;
+  const diffEnabled = Boolean(
+    historyPath && !historyBlocked && activeFromSha && activeToSha,
+  );
+  const diffQuery = useQuery({
+    ...pageDiffQuery(config, kb.id, historyPath, activeFromSha, activeToSha),
+    enabled: diffEnabled,
+  });
+  const diffDenied =
+    diffEnabled &&
+    !diffQuery.isFetching &&
+    diffQuery.isError &&
+    isAccessDeniedError(diffQuery.error);
+  const diffNotFound =
+    diffEnabled &&
+    diffQuery.isError &&
+    isTerminalAccessError(diffQuery.error) &&
+    !isAccessDeniedError(diffQuery.error);
+  const diffBlocked =
+    topLevelDenied || pageDenied || historyDenied || diffDenied || diffNotFound;
+  const kbForbidden =
+    topLevelDenied || pageDenied || historyDenied || diffDenied;
+
+  useEffect(() => {
+    const deniedEntries: Array<[string, number]> = [
+      ...(pagesDenied && pagesQuery.errorUpdatedAt > 0
+        ? ([[`${kbScope}:pages`, pagesQuery.errorUpdatedAt]] as Array<
+            [string, number]
+          >)
+        : []),
+      ...(sourcesDenied && sourcesQuery.errorUpdatedAt > 0
+        ? ([[`${kbScope}:sources`, sourcesQuery.errorUpdatedAt]] as Array<
+            [string, number]
+          >)
+        : []),
+      ...(claimIssuesDenied && claimIssuesQuery.errorUpdatedAt > 0
+        ? ([
+            [`${kbScope}:claimIssues`, claimIssuesQuery.errorUpdatedAt],
+          ] as Array<[string, number]>)
+        : []),
+      ...(pageLinksDenied && pageLinksQuery.errorUpdatedAt > 0
+        ? ([[`${kbScope}:pageLinks`, pageLinksQuery.errorUpdatedAt]] as Array<
+            [string, number]
+          >)
+        : []),
+      ...(pageDenied && pageQuery.errorUpdatedAt > 0
+        ? ([
+            [`${kbScope}:page:${activePath}`, pageQuery.errorUpdatedAt],
+          ] as Array<[string, number]>)
+        : []),
+      ...(historyDenied && historyQuery.errorUpdatedAt > 0
+        ? ([
+            [`${kbScope}:history:${historyPath}`, historyQuery.errorUpdatedAt],
+          ] as Array<[string, number]>)
+        : []),
+      ...(diffDenied && diffQuery.errorUpdatedAt > 0
+        ? ([
+            [
+              `${kbScope}:diff:${historyPath}:${activeFromSha}:${activeToSha}`,
+              diffQuery.errorUpdatedAt,
+            ],
+          ] as Array<[string, number]>)
+        : []),
+    ];
+    const freshEntries = deniedEntries.filter(
+      ([key, at]) => at > (handledDeniedAtRef.current.get(key) ?? 0),
+    );
+    if (!freshEntries.length) return;
+    freshEntries.forEach(([key, at]) =>
+      handledDeniedAtRef.current.set(key, at),
+    );
+    setLocalDeniedScope(kbScope);
+    set({ chunk: null });
+    setD({ hOpen: false, vOpen: false });
+    purgeKbCache(queryClient, config, kb.id);
+    onKbAccessDeniedRef.current?.();
+  }, [
+    kb.id,
+    kbScope,
+    config,
+    queryClient,
+    activePath,
+    historyPath,
+    activeFromSha,
+    activeToSha,
+    pagesDenied,
+    pagesQuery.errorUpdatedAt,
+    sourcesDenied,
+    sourcesQuery.errorUpdatedAt,
+    claimIssuesDenied,
+    claimIssuesQuery.errorUpdatedAt,
+    pageLinksDenied,
+    pageLinksQuery.errorUpdatedAt,
+    pageDenied,
+    pageQuery.errorUpdatedAt,
+    historyDenied,
+    historyQuery.errorUpdatedAt,
+    diffDenied,
+    diffQuery.errorUpdatedAt,
+  ]);
+
+  useEffect(() => {
+    if (!diffEnabled || !diffNotFound) return;
+    purgeQueryData(
+      queryClient,
+      qk.pageDiff(config, kb.id, historyPath, activeFromSha, activeToSha),
+    );
+  }, [
+    diffEnabled,
+    diffNotFound,
+    diffQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+    historyPath,
+    activeFromSha,
+    activeToSha,
+  ]);
+
+  const diffData = diffEnabled && !diffBlocked ? diffQuery.data : undefined;
+  const diff = diffData ?? null;
+  const diffError =
+    diffEnabled && diffQuery.isError
+      ? errMsg(diffQuery.error, "获取版本差异失败，请重试")
+      : null;
+  const loadingDiff =
+    diffEnabled && (diffQuery.isPending || (!diffData && diffQuery.isFetching));
+
+  const openHistory = () => {
+    if (!pg) return;
+    setDiffSelection({ path: pg.path, fromSha: "", toSha: "" });
+    setD({ hOpen: true });
+  };
 
   const renderTree = (folder: TreeFolder): ReactNode => (
     <>
@@ -905,7 +1413,7 @@ export function WikiView({
                 size={14}
                 className={cn(
                   "shrink-0",
-                  p.path === s.path
+                  p.path === activePath
                     ? "text-accent-foreground"
                     : "text-muted-foreground",
                 )}
@@ -956,7 +1464,7 @@ export function WikiView({
         <KnowledgeModeBar active="wiki" variant="sidebar" />
         <div className="flex items-center justify-between gap-2 pt-0.5">
           <span className="text-[12px] font-semibold tabular-nums text-text-secondary">
-            全部文档 ({s.pages.length})
+            全部文档 ({pages.length})
           </span>
         </div>
         <Inp.InputGroup className="h-8 bg-surface">
@@ -984,18 +1492,38 @@ export function WikiView({
           </Inp.InputClear>
         </Inp.InputGroup>
       </div>
+      {listRefreshError && (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+        >
+          <span className="min-w-0 truncate" title={listRefreshError}>
+            目录刷新失败，当前保留上次内容
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="h-6 shrink-0 bg-surface px-2"
+            onClick={retryPages}
+          >
+            重试
+          </Button>
+        </div>
+      )}
       <ScrollArea className="min-h-0 flex-1">
         <div className="px-1.5 pt-2 pb-5">
-          {s.loadingPages ? (
+          {loadingPages ? (
             <div className="flex flex-col gap-2 px-2 py-2">
               {["w-4/5", "w-3/4", "w-5/6", "w-2/3", "w-4/5"].map((w, i) => (
                 <Skeleton key={i} className={`h-6 ${w}`} />
               ))}
             </div>
-          ) : s.listError ? (
+          ) : listBlockingError ? (
             <PageState
-              title="目录加载失败"
-              retry={() => void loadPagesList()}
+              title={kbForbidden ? "无权访问文档目录" : "目录加载失败"}
+              description={listBlockingError}
+              retry={retryPages}
             />
           ) : !filteredPages.length ? (
             <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-muted-foreground">
@@ -1007,14 +1535,14 @@ export function WikiView({
           ) : (
             <Tr.Tree
               aria-label="知识文档目录树"
-              value={s.path || null}
+              value={activePath || null}
               expanded={qFilter ? collectDirs(tree) : s.expandedDirs}
               onExpandedChange={(expandedDirs) => set({ expandedDirs })}
               onValueChange={(v) =>
                 typeof v === "string" &&
                 v &&
                 !v.startsWith("dir:") &&
-                v !== s.path &&
+                v !== activePath &&
                 nav(v)
               }
             >
@@ -1287,13 +1815,13 @@ export function WikiView({
     </Tab.Tabs>
   ) : null;
 
-  const valMsgs = s.validation
+  const valMsgs = validation
     ? [
-        ...(s.validation.issues?.map((i) =>
+        ...(validation.issues?.map((i) =>
           i.line ? `L${i.line}: ${i.message}` : i.message,
         ) ?? []),
-        ...(s.validation.errors ?? []),
-        ...(s.validation.warnings ?? []),
+        ...(validation.errors ?? []),
+        ...(validation.warnings ?? []),
       ]
     : [];
 
@@ -1633,7 +2161,7 @@ export function WikiView({
                 sz={13}
                 aria="查看历史版本"
                 label={<span className="max-[640px]:hidden">历史</span>}
-                onClick={() => void openHistory()}
+                onClick={openHistory}
               />
             )}
             <ToggleTip
@@ -1702,7 +2230,7 @@ export function WikiView({
         ref={stageRef}
         className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-surface"
       >
-        {s.loadingPages && !s.pages.length && !pg ? (
+        {loadingPages && !pages.length && !pg ? (
           <PageLoading variant="wiki" label="正在加载文档" />
         ) : (
           <>
@@ -1713,7 +2241,7 @@ export function WikiView({
             )}
 
             <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
-              {s.loadingPage ? (
+              {loadingPage ? (
                 <div className="mx-auto flex w-full max-w-[74ch] flex-1 flex-col gap-4 px-10 py-10 max-[860px]:px-5">
                   <Skeleton className="h-8 w-2/3" />
                   <Skeleton className="h-4 w-5/6" />
@@ -1726,28 +2254,34 @@ export function WikiView({
                   ))}
                   <Skeleton className="mt-4 h-36 w-full rounded-xl" />
                 </div>
-              ) : s.pageError ? (
+              ) : pageBlockingError ? (
                 <PageState
-                  title={s.missingPage ? "找不到这篇文档" : "未能加载文档"}
-                  icon={
-                    s.missingPage ? <I.FileQuestion size={20} /> : undefined
+                  title={
+                    missingPage
+                      ? "找不到这篇文档"
+                      : forbiddenPage
+                        ? "无权访问这篇文档"
+                        : "未能加载文档"
                   }
+                  icon={missingPage ? <I.FileQuestion size={20} /> : undefined}
                   description={
-                    s.missingPage ? (
+                    missingPage ? (
                       <span className="wrap-anywhere">
-                        {s.path} 可能已被移动或删除。
+                        {activePath} 可能已被移动或删除。
                       </span>
                     ) : (
-                      s.pageError
+                      pageBlockingError
                     )
                   }
                   retry={
-                    s.missingPage
+                    missingPage
                       ? undefined
-                      : () => void loadPageDetail(s.path)
+                      : forbiddenPage
+                        ? retryPages
+                        : () => void pageQuery.refetch()
                   }
                 >
-                  {landing && landing.path !== s.path && (
+                  {landing && landing.path !== activePath && (
                     <Button
                       size="sm"
                       variant="outline"
@@ -1756,12 +2290,13 @@ export function WikiView({
                       返回首篇文档
                     </Button>
                   )}
-                  {s.missingPage && onSearchFullText && (
+                  {missingPage && onSearchFullText && (
                     <Button
                       size="sm"
                       onClick={() =>
                         onSearchFullText(
-                          s.path.split("/").at(-1)?.replace(/\.md$/i, "") ?? "",
+                          activePath.split("/").at(-1)?.replace(/\.md$/i, "") ??
+                            "",
                         )
                       }
                     >
@@ -1769,23 +2304,23 @@ export function WikiView({
                     </Button>
                   )}
                 </PageState>
-              ) : s.listError && !pg ? (
+              ) : listBlockingError && !pg ? (
                 <PageState
-                  title="未能加载文档目录"
-                  description={s.listError}
-                  retry={() => void loadPagesList()}
+                  title={kbForbidden ? "无权访问文档目录" : "未能加载文档目录"}
+                  description={listBlockingError}
+                  retry={retryPages}
                 />
               ) : !pg ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-muted-foreground">
                   <I.FileText size={28} aria-hidden />
                   <h3 className="m-0 text-[15px] font-semibold text-foreground">
-                    {s.loadingPages
+                    {loadingPages
                       ? "正在加载文档…"
-                      : s.pages.length
+                      : pages.length
                         ? "选择一篇文档"
                         : "库中还没有文档"}
                   </h3>
-                  {!s.loadingPages && !s.pages.length && (
+                  {!loadingPages && !pages.length && (
                     <>
                       <p className="m-0 max-w-md text-[13px] leading-relaxed">
                         文档由 CLI / MCP 自动同步接入并编译生成（例如{" "}
@@ -1822,30 +2357,54 @@ export function WikiView({
                   )}
                 </div>
               ) : (
-                <Resiz.ResizablePanelGroup
-                  orientation="horizontal"
-                  className="min-h-0 flex-1"
-                >
-                  <Resiz.ResizablePanel id="wiki-article" minSize="60%">
-                    {readerArticle}
-                  </Resiz.ResizablePanel>
-                  {inlineInspector && s.inspector && (
-                    <>
-                      <Resiz.ResizableHandle
-                        aria-label="调整正文与侧边检查器宽度"
-                        className="-mr-px bg-transparent"
-                      />
-                      <Resiz.ResizablePanel
-                        id="wiki-inspector"
-                        defaultSize="284px"
-                        minSize="240px"
-                        maxSize="420px"
+                <>
+                  {pageRefreshError && (
+                    <div
+                      role="alert"
+                      className="flex shrink-0 items-center justify-between gap-3 border-b border-warn-border bg-warn-bg px-6 py-2 text-[13px] text-warn max-[860px]:px-4"
+                    >
+                      <span
+                        className="min-w-0 truncate"
+                        title={pageRefreshError}
                       >
-                        {inspectorPanel}
-                      </Resiz.ResizablePanel>
-                    </>
+                        文档刷新失败，当前保留上次加载的内容。
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className="shrink-0 bg-surface"
+                        onClick={() => void pageQuery.refetch()}
+                      >
+                        重试
+                      </Button>
+                    </div>
                   )}
-                </Resiz.ResizablePanelGroup>
+                  <Resiz.ResizablePanelGroup
+                    orientation="horizontal"
+                    className="min-h-0 flex-1"
+                  >
+                    <Resiz.ResizablePanel id="wiki-article" minSize="60%">
+                      {readerArticle}
+                    </Resiz.ResizablePanel>
+                    {inlineInspector && s.inspector && (
+                      <>
+                        <Resiz.ResizableHandle
+                          aria-label="调整正文与侧边检查器宽度"
+                          className="-mr-px bg-transparent"
+                        />
+                        <Resiz.ResizablePanel
+                          id="wiki-inspector"
+                          defaultSize="284px"
+                          minSize="240px"
+                          maxSize="420px"
+                        >
+                          {inspectorPanel}
+                        </Resiz.ResizablePanel>
+                      </>
+                    )}
+                  </Resiz.ResizablePanelGroup>
+                </>
               )}
             </section>
           </>
@@ -1878,7 +2437,14 @@ export function WikiView({
 
         <Dlg.Dialog
           open={d.vOpen}
-          onOpenChange={(vOpen) => !s.verifying && setD({ vOpen })}
+          onOpenChange={(vOpen) =>
+            !s.verifying &&
+            setD(
+              vOpen
+                ? { vOpen }
+                : { vOpen: false, vExpectedVersionHash: undefined },
+            )
+          }
         >
           <Dlg.DialogBackdrop />
           <Dlg.DialogContent className="max-w-md">
@@ -1976,7 +2542,9 @@ export function WikiView({
                   variant="outline"
                   size="sm"
                   disabled={s.verifying}
-                  onClick={() => setD({ vOpen: false })}
+                  onClick={() =>
+                    setD({ vOpen: false, vExpectedVersionHash: undefined })
+                  }
                 >
                   取消
                 </Button>
@@ -2009,30 +2577,44 @@ export function WikiView({
         </Dlg.Dialog>
 
         <WikiHistoryDrawer
-          open={d.hOpen}
+          open={d.hOpen && !kbForbidden}
           pagePath={pg?.path ?? ""}
-          revisions={d.revisions}
-          loadingHistory={d.hLoading}
-          fromSha={d.fromSha}
-          toSha={d.toSha}
-          diff={d.diff}
-          diffError={d.diffError}
-          loadingDiff={d.loadingDiff}
+          revisions={revisions}
+          historyError={historyError}
+          loadingHistory={loadingHistory}
+          fromSha={activeFromSha}
+          toSha={activeToSha}
+          diff={diff}
+          diffError={diffError}
+          loadingDiff={loadingDiff}
           onOpenChange={(hOpen) => setD({ hOpen })}
-          onSelectFromSha={(fromSha) => setD({ fromSha })}
-          onSelectToSha={(toSha) => setD({ toSha })}
+          onSelectFromSha={(fromSha) =>
+            setDiffSelection((prev) => ({
+              path: historyPath,
+              fromSha,
+              toSha: prev.path === historyPath ? prev.toSha : "",
+            }))
+          }
+          onSelectToSha={(toSha) =>
+            setDiffSelection((prev) => ({
+              path: historyPath,
+              fromSha: prev.path === historyPath ? prev.fromSha : "",
+              toSha,
+            }))
+          }
         />
 
         <SourceChunkDrawer
           config={config}
           kbId={kb.id}
-          sourceId={s.chunk?.sourceId ?? null}
+          sourceId={kbForbidden ? null : (s.chunk?.sourceId ?? null)}
           initialSource={
-            s.chunk
-              ? (s.sources.find((x) => x.id === s.chunk?.sourceId) ?? null)
+            !kbForbidden && s.chunk
+              ? (sources.find((x) => x.id === s.chunk?.sourceId) ?? null)
               : null
           }
-          highlightLines={s.chunk?.highlightLines}
+          highlightLines={kbForbidden ? null : s.chunk?.highlightLines}
+          onKbAccessDenied={handleKbAccessDenied}
           onClose={() => set({ chunk: null })}
         />
       </div>

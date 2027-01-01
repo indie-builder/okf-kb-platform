@@ -1,4 +1,5 @@
 import { publicationState } from "@okf-kb/shared";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -31,9 +32,25 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  isTerminalAccessError,
+  kbPagesQuery,
+  purgeKbCache,
+  purgeQueryData,
+  qk,
+  recoverKbCache,
+} from "@/lib/queries";
 import { cn, middleTruncate } from "@/lib/utils";
 import type * as T from "@/types";
 import { formatRelativeTime } from "@/utils/markdown";
+
+const isAccessDeniedError = (error: unknown): error is api.ApiClientError =>
+  error instanceof api.ApiClientError &&
+  (error.status === 401 || error.status === 403);
+
+const isAbortError = (error: unknown) =>
+  (error instanceof DOMException || error instanceof Error) &&
+  error.name === "AbortError";
 
 type PinnedLookupState =
   | { status: "idle" }
@@ -53,13 +70,17 @@ export function KnowledgeRequestsView(p: {
   canReply: boolean;
   mine?: boolean;
   selectedRequestId?: string;
+  kbAccessDenied?: boolean;
+  onKbAccessDenied?: () => void;
+  onRetryKbAccess?: () => void;
   onSelectRequestId?: (requestId?: string, replace?: boolean) => void;
   onScopeChange: (mine: boolean, requestId?: string) => void;
   onOpenPage: (path: string) => void;
   onChanged: () => void;
   onNotify: NotifyFn;
 }) {
-  const { config, kb, canReply, onNotify } = p;
+  const { config, kb, canReply, onKbAccessDenied, onRetryKbAccess, onNotify } =
+    p;
   const stableConfig = useMemo(
     () => ({ serverUrl: config.serverUrl, apiKey: config.apiKey }),
     [config.serverUrl, config.apiKey],
@@ -68,23 +89,32 @@ export function KnowledgeRequestsView(p: {
   const [status, setStatus] = useState<T.RequestStatus | "all">(
     scope === "team" ? "open" : "all",
   );
-  const queue = useQueue(
-    { config, kbId: kb.id },
-    "知识需求",
-    scope + "-" + status,
-    (opts) =>
-      api.listKnowledgeRequests(config, kb.id, {
-        ...opts,
-        scope,
-        status: status === "all" ? undefined : status,
-      }),
-  );
-  const { data, refresh } = queue;
+  const queryClient = useQueryClient();
   const [item, setItem] = useState<T.KnowledgeRequest | null>(null);
-  const [pages, setPages] = useState<T.OkfPageSummary[]>();
   const [sourcePage, select] = useState("");
   const [busy, run] = useBusy(onNotify);
-
+  const kbDenied = Boolean(p.kbAccessDenied);
+  const [queueAccessDenied, setQueueAccessDenied] = useState(false);
+  const [teamQueueDenied, setTeamQueueDenied] = useState(false);
+  const [queueGate, setQueueGate] = useState<"ready" | "cleared" | "failed">(
+    kbDenied ? "cleared" : "ready",
+  );
+  const pagesQuery = useQuery({
+    ...kbPagesQuery(config, kb.id),
+    enabled: Boolean(item) && !kbDenied,
+  });
+  const { refetch: refetchPages } = pagesQuery;
+  const pagesAccessDenied = isAccessDeniedError(pagesQuery.error);
+  const accessDenied = kbDenied || pagesAccessDenied || queueAccessDenied;
+  const accessDeniedRef = useRef(accessDenied);
+  accessDeniedRef.current = accessDenied;
+  const onKbAccessDeniedRef = useRef(onKbAccessDenied);
+  onKbAccessDeniedRef.current = onKbAccessDenied;
+  const replyOpen = Boolean(item) && !accessDenied;
+  const mountedRef = useRef(true);
+  const queueLoadSeqRef = useRef(0);
+  const queueAbortRef = useRef<AbortController | null>(null);
+  const pinnedAbortRef = useRef<AbortController | null>(null);
   const targetRequestId = p.selectedRequestId?.trim() || undefined;
   const [dismissedId, setDismissedId] = useState<string | undefined>(undefined);
   const activeRequestId =
@@ -95,26 +125,228 @@ export function KnowledgeRequestsView(p: {
     status: "idle",
   });
   const [locateNonce, setLocateNonce] = useState(0);
-
   const locateSeqRef = useRef(0);
-  const mountedRef = useRef(true);
   const selectedArticleRef = useRef<HTMLElement | null>(null);
   const lastScrolledKeyRef = useRef<string | null>(null);
+  const queue = useQueue(
+    { config, kbId: kb.id },
+    "知识需求",
+    scope + "-" + status,
+    async (opts) => {
+      if (accessDeniedRef.current) {
+        queueLoadSeqRef.current += 1;
+        queueAbortRef.current?.abort();
+        queueAbortRef.current = null;
+        throw new Error("access_denied");
+      }
+      queueAbortRef.current?.abort();
+      const controller = new AbortController();
+      queueAbortRef.current = controller;
+      const seq = ++queueLoadSeqRef.current;
+      const requestScope = scope;
+      try {
+        const res = await api.listKnowledgeRequests(
+          config,
+          kb.id,
+          {
+            ...opts,
+            scope: requestScope,
+            status: status === "all" ? undefined : status,
+          },
+          { signal: controller.signal, skipLegacyCache: true },
+        );
+        if (
+          seq !== queueLoadSeqRef.current ||
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          accessDeniedRef.current
+        ) {
+          throw new Error("access_denied");
+        }
+        setTeamQueueDenied(false);
+        setQueueGate("ready");
+        return res;
+      } catch (err) {
+        if (
+          seq === queueLoadSeqRef.current &&
+          !controller.signal.aborted &&
+          !isAbortError(err) &&
+          mountedRef.current &&
+          !accessDeniedRef.current
+        ) {
+          if (isAccessDeniedError(err)) {
+            if (requestScope === "team" && err.status === 403) {
+              setTeamQueueDenied(true);
+              setQueueGate("failed");
+              select("");
+              setItem(null);
+              pinnedAbortRef.current?.abort();
+              pinnedAbortRef.current = null;
+              locateSeqRef.current += 1;
+              setPinnedLookup((prev) =>
+                prev.status === "idle" ? prev : { status: "idle" },
+              );
+            } else {
+              queueAbortRef.current?.abort();
+              queueAbortRef.current = null;
+              pinnedAbortRef.current?.abort();
+              pinnedAbortRef.current = null;
+              setTeamQueueDenied(false);
+              setQueueAccessDenied(true);
+              setQueueGate("cleared");
+              purgeKbCache(queryClient, config, kb.id);
+              onKbAccessDenied?.();
+            }
+          } else {
+            setTeamQueueDenied(false);
+            setQueueGate((prev) => (prev === "cleared" ? "failed" : prev));
+          }
+        }
+        throw err;
+      } finally {
+        if (queueAbortRef.current === controller) {
+          queueAbortRef.current = null;
+        }
+      }
+    },
+  );
+  const { data, refresh } = queue;
+  const pagesTerminalError =
+    replyOpen && pagesQuery.isError && isTerminalAccessError(pagesQuery.error);
+  const pagesBlocked = accessDenied || pagesTerminalError;
+  const pagesDeniedSig =
+    !pagesQuery.isFetching && pagesAccessDenied
+      ? `${pagesQuery.errorUpdatedAt}:${pagesQuery.errorUpdateCount}`
+      : "";
+  const lastPagesDeniedSigRef = useRef("");
+  const prevKbDeniedRef = useRef(kbDenied);
+  const prevAccessDeniedRef = useRef(accessDenied);
+
+  useEffect(() => {
+    lastPagesDeniedSigRef.current = "";
+    queueAbortRef.current?.abort();
+    queueAbortRef.current = null;
+    queueLoadSeqRef.current += 1;
+    setQueueAccessDenied(false);
+    setTeamQueueDenied(false);
+    setQueueGate("cleared");
+  }, [config, kb.id]);
+
+  useEffect(() => {
+    if (scope === "mine") {
+      setTeamQueueDenied(false);
+    }
+    return () => {
+      queueAbortRef.current?.abort();
+      queueAbortRef.current = null;
+      queueLoadSeqRef.current += 1;
+    };
+  }, [config, kb.id, scope, status]);
+
+  useEffect(() => {
+    const wasDenied = prevKbDeniedRef.current;
+    prevKbDeniedRef.current = kbDenied;
+    if (wasDenied && !kbDenied) {
+      lastPagesDeniedSigRef.current = "";
+      setQueueAccessDenied(false);
+      if (pagesAccessDenied) {
+        void queryClient.resetQueries({
+          queryKey: qk.kbPages(config, kb.id),
+          exact: true,
+        });
+      }
+    }
+  }, [kbDenied, pagesAccessDenied, queryClient, config, kb.id]);
+
+  useEffect(() => {
+    if (!pagesDeniedSig || pagesDeniedSig === lastPagesDeniedSigRef.current) {
+      return;
+    }
+    lastPagesDeniedSigRef.current = pagesDeniedSig;
+    purgeKbCache(queryClient, config, kb.id);
+    onKbAccessDenied?.();
+  }, [pagesDeniedSig, queryClient, config, kb.id, onKbAccessDenied]);
+
+  useEffect(() => {
+    if (!pagesTerminalError || isAccessDeniedError(pagesQuery.error)) return;
+    purgeQueryData(queryClient, qk.kbPages(config, kb.id));
+  }, [
+    pagesTerminalError,
+    pagesQuery.error,
+    pagesQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+  ]);
+
+  const pagesErrorAtRef = useRef(0);
+  useEffect(() => {
+    if (
+      !replyOpen ||
+      accessDenied ||
+      !pagesQuery.isError ||
+      pagesQuery.errorUpdatedAt === pagesErrorAtRef.current
+    )
+      return;
+    pagesErrorAtRef.current = pagesQuery.errorUpdatedAt;
+    onNotify("暂时无法加载文档，可关闭后重试", "error");
+  }, [
+    replyOpen,
+    accessDenied,
+    pagesQuery.isError,
+    pagesQuery.errorUpdatedAt,
+    onNotify,
+  ]);
+  const pagesData = replyOpen && !pagesBlocked ? pagesQuery.data : undefined;
+  const pagesLoading =
+    replyOpen &&
+    !pagesBlocked &&
+    (pagesQuery.isPending || (!pagesData && pagesQuery.isFetching));
+  const pages = useMemo(
+    () =>
+      pagesData
+        ? pagesData.filter((x) => publicationState(x) === "current")
+        : undefined,
+    [pagesData],
+  );
+  const sourcePageValid =
+    !pagesBlocked &&
+    sourcePage !== "" &&
+    Boolean(pages?.some((pg) => pg.path === sourcePage));
+  useEffect(() => {
+    if (!replyOpen || sourcePage === "") return;
+    if (
+      pagesBlocked ||
+      (!pagesQuery.isPending &&
+        !(pages ?? []).some((pg) => pg.path === sourcePage))
+    ) {
+      select("");
+    }
+  }, [replyOpen, pagesBlocked, pagesQuery.isPending, pages, sourcePage]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      queueAbortRef.current?.abort();
+      queueAbortRef.current = null;
+      pinnedAbortRef.current?.abort();
+      pinnedAbortRef.current = null;
       locateSeqRef.current += 1;
+      queueLoadSeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
+    pinnedAbortRef.current?.abort();
+    pinnedAbortRef.current = null;
     locateSeqRef.current += 1;
     setPinnedLookup({ status: "idle" });
     setDismissedId(undefined);
     lastScrolledKeyRef.current = null;
     return () => {
+      pinnedAbortRef.current?.abort();
+      pinnedAbortRef.current = null;
       locateSeqRef.current += 1;
     };
   }, [kb.id]);
@@ -124,15 +356,68 @@ export function KnowledgeRequestsView(p: {
     lastScrolledKeyRef.current = null;
   }, [p.selectedRequestId]);
 
-  const listItems = data?.items ?? [];
+  useEffect(() => {
+    if (!accessDenied) return;
+    if (pagesQuery.data !== undefined) {
+      purgeQueryData(queryClient, qk.kbPages(config, kb.id));
+    }
+    select("");
+    setItem(null);
+    setTeamQueueDenied(false);
+    queueAbortRef.current?.abort();
+    queueAbortRef.current = null;
+    pinnedAbortRef.current?.abort();
+    pinnedAbortRef.current = null;
+    queueLoadSeqRef.current += 1;
+    setQueueGate("cleared");
+    locateSeqRef.current += 1;
+    setPinnedLookup((prev) =>
+      prev.status === "idle" ? prev : { status: "idle" },
+    );
+    lastScrolledKeyRef.current = null;
+  }, [accessDenied, pagesQuery.data, queryClient, config, kb.id]);
+
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  const activeRequestIdRef = useRef(activeRequestId);
+  activeRequestIdRef.current = activeRequestId;
+  const pagesNeedsRefetchRef = useRef(false);
+  pagesNeedsRefetchRef.current =
+    pagesQuery.data === undefined || pagesQuery.isError;
+
+  useEffect(() => {
+    const wasDenied = prevAccessDeniedRef.current;
+    prevAccessDeniedRef.current = accessDenied;
+    if (!wasDenied || accessDenied) return;
+    lastPagesDeniedSigRef.current = "";
+    if (pagesNeedsRefetchRef.current) {
+      void refetchPages({ cancelRefetch: false });
+    }
+    refreshRef.current();
+    if (activeRequestIdRef.current) {
+      setLocateNonce((n) => n + 1);
+    }
+  }, [accessDenied, refetchPages]);
+
+  const showTeamQueueDenied = teamQueueDenied && scope === "team";
+  const safeData =
+    accessDenied || showTeamQueueDenied || queueGate !== "ready" ? null : data;
+  const listItems = safeData?.items ?? [];
   const inLoadedList = Boolean(
     activeRequestId && listItems.some((r) => r.id === activeRequestId),
   );
-  const queueFailed = Boolean(queue.failure);
-  const queueLoaded = Boolean(data);
+  const queueFailed = Boolean(queue.failure) && queueGate !== "cleared";
+  const queueLoaded = Boolean(safeData);
 
   useEffect(() => {
-    if (!activeRequestId || inLoadedList) {
+    if (
+      accessDenied ||
+      showTeamQueueDenied ||
+      !activeRequestId ||
+      inLoadedList
+    ) {
+      pinnedAbortRef.current?.abort();
+      pinnedAbortRef.current = null;
       locateSeqRef.current += 1;
       setPinnedLookup((prev) =>
         prev.status === "idle" ? prev : { status: "idle" },
@@ -141,6 +426,9 @@ export function KnowledgeRequestsView(p: {
     }
     if (!queueLoaded || queue.loading || queueFailed) return;
 
+    pinnedAbortRef.current?.abort();
+    const controller = new AbortController();
+    pinnedAbortRef.current = controller;
     const seq = ++locateSeqRef.current;
     setPinnedLookup((prev) =>
       prev.status === "found" &&
@@ -151,10 +439,20 @@ export function KnowledgeRequestsView(p: {
     );
 
     void api
-      .getKnowledgeRequest(stableConfig, kb.id, activeRequestId, scope)
+      .getKnowledgeRequest(stableConfig, kb.id, activeRequestId, scope, {
+        signal: controller.signal,
+        skipLegacyCache: true,
+      })
       .then(
         (request) => {
-          if (locateSeqRef.current !== seq || !mountedRef.current) return;
+          if (
+            locateSeqRef.current !== seq ||
+            controller.signal.aborted ||
+            !mountedRef.current ||
+            accessDeniedRef.current
+          ) {
+            return;
+          }
           setPinnedLookup({
             status: "found",
             id: activeRequestId,
@@ -163,11 +461,31 @@ export function KnowledgeRequestsView(p: {
           });
         },
         (err: unknown) => {
-          if (locateSeqRef.current !== seq || !mountedRef.current) return;
           if (
-            err instanceof api.ApiClientError &&
-            (err.status === 404 || err.status === 403)
+            locateSeqRef.current !== seq ||
+            controller.signal.aborted ||
+            isAbortError(err) ||
+            !mountedRef.current ||
+            accessDeniedRef.current
           ) {
+            return;
+          }
+          if (isAccessDeniedError(err)) {
+            queueAbortRef.current?.abort();
+            queueAbortRef.current = null;
+            pinnedAbortRef.current?.abort();
+            pinnedAbortRef.current = null;
+            queueLoadSeqRef.current += 1;
+            locateSeqRef.current += 1;
+            setTeamQueueDenied(false);
+            setQueueAccessDenied(true);
+            setQueueGate("cleared");
+            setPinnedLookup({ status: "idle" });
+            purgeKbCache(queryClient, stableConfig, kb.id);
+            onKbAccessDeniedRef.current?.();
+            return;
+          }
+          if (err instanceof api.ApiClientError && err.status === 404) {
             setPinnedLookup({
               status: "not_found",
               id: activeRequestId,
@@ -186,12 +504,23 @@ export function KnowledgeRequestsView(p: {
             message,
           });
         },
-      );
+      )
+      .finally(() => {
+        if (pinnedAbortRef.current === controller) {
+          pinnedAbortRef.current = null;
+        }
+      });
 
     return () => {
+      controller.abort();
+      if (pinnedAbortRef.current === controller) {
+        pinnedAbortRef.current = null;
+      }
       locateSeqRef.current += 1;
     };
   }, [
+    accessDenied,
+    showTeamQueueDenied,
     activeRequestId,
     inLoadedList,
     queueLoaded,
@@ -201,9 +530,10 @@ export function KnowledgeRequestsView(p: {
     kb.id,
     scope,
     locateNonce,
+    queryClient,
   ]);
 
-  const pager = data?.pagination;
+  const pager = safeData?.pagination;
 
   useEffect(() => {
     if (!activeRequestId || !inLoadedList) return;
@@ -215,28 +545,10 @@ export function KnowledgeRequestsView(p: {
     el.scrollIntoView({ block: "nearest" });
   }, [activeRequestId, inLoadedList, kb.id, pager?.page]);
 
-  useEffect(() => {
-    if (!item) return;
-    let active = true;
-    void api.listPages(config, kb.id).then(
-      (list) => {
-        if (active)
-          setPages(list.filter((x) => publicationState(x) === "current"));
-      },
-      () => {
-        if (active) {
-          setPages([]);
-          onNotify("暂时无法加载文档，可关闭后重试", "error");
-        }
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [config, kb.id, item, onNotify]);
-
   const handleClearSelection = () => {
     setDismissedId(targetRequestId);
+    pinnedAbortRef.current?.abort();
+    pinnedAbortRef.current = null;
     locateSeqRef.current += 1;
     setPinnedLookup({ status: "idle" });
     lastScrolledKeyRef.current = null;
@@ -316,8 +628,9 @@ export function KnowledgeRequestsView(p: {
           size="sm"
           variant="outline"
           className="shrink-0"
+          disabled={accessDenied}
           onClick={() => {
-            setPages(undefined);
+            if (accessDenied) return;
             select("");
             setItem(r);
           }}
@@ -499,6 +812,36 @@ export function KnowledgeRequestsView(p: {
     </div>
   ) : null;
 
+  const handleRetryAccess = () => {
+    lastPagesDeniedSigRef.current = "";
+    setQueueAccessDenied(false);
+    if (pagesAccessDenied) {
+      void queryClient.resetQueries({
+        queryKey: qk.kbPages(config, kb.id),
+        exact: true,
+      });
+    }
+    onRetryKbAccess?.();
+    void recoverKbCache(queryClient, config, kb.id);
+  };
+
+  if (accessDenied) {
+    return (
+      <PageShell>
+        <PageHeader
+          title="知识需求"
+          icon={<MessageCircleQuestion size={17} />}
+          meta={kb.name}
+        />
+        <PageState
+          title="没有访问权限"
+          description="当前账号没有查看此知识库需求的权限，请联系工作区管理员或重试。"
+          retry={handleRetryAccess}
+        />
+      </PageShell>
+    );
+  }
+
   const waiting = scope === "team" && status === "open";
   return (
     <PageShell>
@@ -517,6 +860,7 @@ export function KnowledgeRequestsView(p: {
               size="icon"
               variant="ghost"
               onClick={() => {
+                setTeamQueueDenied(false);
                 refresh();
                 setLocateNonce((n) => n + 1);
                 p.onChanged();
@@ -529,6 +873,7 @@ export function KnowledgeRequestsView(p: {
               kbs={[kb]}
               onNotify={onNotify}
               onCreated={() => {
+                setTeamQueueDenied(false);
                 p.onScopeChange(true);
                 setStatus("all");
                 queue.reset();
@@ -569,23 +914,43 @@ export function KnowledgeRequestsView(p: {
             {queue.search}
           </>
         }
-        right={queue.controls}
+        right={safeData ? queue.controls : null}
       />
-      {queue.failure ? (
-        queue.failure
-      ) : queue.loading && !data ? (
+      {!safeData && (queue.loading || queueGate === "cleared") ? (
         <PageLoading label="正在加载知识需求" />
+      ) : showTeamQueueDenied ? (
+        <PageState
+          title="没有查看全库需求的权限"
+          description="查看全库知识需求需要本库编辑权限，你可以重试或切换查看自己提交的需求。"
+          retry={() => {
+            setTeamQueueDenied(false);
+            refresh();
+          }}
+        >
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => {
+              p.onScopeChange(true, activeRequestId);
+              setStatus("all");
+            }}
+          >
+            查看我提交的
+          </Button>
+        </PageState>
+      ) : queue.failure ? (
+        queue.failure
       ) : (
         <ScrollArea className="min-h-0 flex-1" key={pager?.page}>
           {pinnedSection}
           {queue.loading ? (
             <PageLoading label="正在加载知识需求" />
-          ) : data && data.items.length > 0 ? (
+          ) : safeData && safeData.items.length > 0 ? (
             <div className="mx-auto max-w-[1120px] px-6 max-[860px]:px-4">
-              {data.items.map((r, idx) => {
+              {safeData.items.map((r, idx) => {
                 const isSelected = activeRequestId === r.id;
                 const nextIsSelected =
-                  data.items[idx + 1]?.id === activeRequestId;
+                  safeData.items[idx + 1]?.id === activeRequestId;
                 return (
                   <article
                     key={r.id}
@@ -603,7 +968,7 @@ export function KnowledgeRequestsView(p: {
                 );
               })}
             </div>
-          ) : data && !queue.query ? (
+          ) : safeData && !queue.query ? (
             <PageState
               className={hasPinnedSection ? "min-h-48 py-10" : undefined}
               icon={
@@ -633,7 +998,7 @@ export function KnowledgeRequestsView(p: {
           )}
         </ScrollArea>
       )}
-      {item && (
+      {item && !accessDenied && (
         <Modal
           open
           onClose={() => setItem(null)}
@@ -656,7 +1021,7 @@ export function KnowledgeRequestsView(p: {
               async () => {
                 await api.replyToRequest(config, kb.id, item.id, {
                   answer: values.answer!.trim(),
-                  sourcePage: sourcePage || undefined,
+                  sourcePage: sourcePageValid ? sourcePage : undefined,
                 });
                 setItem(null);
                 onNotify("已回复知识需求", "success");
@@ -674,14 +1039,14 @@ export function KnowledgeRequestsView(p: {
           <div className="flex flex-col gap-1.5 text-[13px] font-medium text-foreground">
             关联现行文档（可选）
             {filterSelect(
-              sourcePage,
-              select,
+              sourcePageValid ? sourcePage : "",
+              (v) => select(pagesBlocked ? "" : v),
               [
                 [
                   "",
-                  !pages
+                  pagesLoading
                     ? "正在加载文档…"
-                    : pages.length
+                    : pages?.length
                       ? "不关联文档"
                       : "暂无现行文档",
                 ],
@@ -689,9 +1054,9 @@ export function KnowledgeRequestsView(p: {
               ],
               "关联现行文档",
               "h-9 w-full",
-              !!busy || !pages?.length,
+              !!busy || pagesBlocked || !pages?.length,
             )}
-            {sourcePage && (
+            {sourcePageValid && (
               <span className="text-xs wrap-anywhere text-muted-foreground">
                 {sourcePage}
               </span>

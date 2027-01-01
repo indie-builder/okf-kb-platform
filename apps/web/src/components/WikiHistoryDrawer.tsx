@@ -13,6 +13,7 @@ interface WikiHistoryDrawerProps {
   open: boolean;
   pagePath: string;
   revisions: PageRevision[];
+  historyError?: string | null;
   loadingHistory: boolean;
   fromSha: string;
   toSha: string;
@@ -91,15 +92,22 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
         <Skeleton key={w} className={`h-4 ${w}`} />
       ))}
     </div>
-  ) : p.diffError ? (
-    <div className="p-5">
-      <div className="flex items-start gap-2 rounded-[8px] border border-err-border bg-err-bg px-4 py-3 text-[13px] text-err">
-        <AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden />
-        <span>加载版本差异失败：{p.diffError}</span>
-      </div>
-    </div>
   ) : !p.diff ? (
-    <div className={CLS.empty}>请选择两个版本以查看变更差异。</div>
+    p.diffError ? (
+      <div className="p-5">
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-[8px] border border-err-border bg-err-bg px-4 py-3 text-[13px] text-err"
+        >
+          <AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden />
+          <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+            加载版本差异失败：{p.diffError}
+          </span>
+        </div>
+      </div>
+    ) : (
+      <div className={CLS.empty}>请选择两个版本以查看变更差异。</div>
+    )
   ) : !p.diff.unifiedDiff.trim() ? (
     <div className={CLS.empty}>
       版本 {p.diff.fromSha.slice(0, 8)} 与 {p.diff.toSha.slice(0, 8)}{" "}
@@ -161,57 +169,87 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
                 ))}
               </div>
             ) : !p.revisions.length ? (
-              <div className={CLS.empty}>该页面尚无 Git 提交记录。</div>
+              p.historyError ? (
+                <div className="p-3.5">
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-[8px] border border-err-border bg-err-bg px-3 py-2.5 text-[12.5px] text-err"
+                  >
+                    <AlertTriangle
+                      size={14}
+                      className="mt-0.5 shrink-0"
+                      aria-hidden
+                    />
+                    <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+                      加载提交历史失败：{p.historyError}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className={CLS.empty}>该页面尚无 Git 提交记录。</div>
+              )
             ) : (
-              <ScrollArea className="min-h-0 flex-1">
-                <ul className="m-0 flex list-none flex-col divide-y divide-border-subtle p-0">
-                  {p.revisions.map((rev, i) => {
-                    const parent =
-                      rev.parentSha ?? p.revisions[i + 1]?.sha ?? rev.sha;
-                    return (
-                      <li
-                        key={rev.sha}
-                        className={cn(
-                          "group relative flex items-start gap-1 px-3 py-2.5 transition-colors hover:bg-surface-hover/70",
-                          rev.sha === p.toSha && "bg-accent hover:bg-accent",
-                        )}
-                      >
-                        <Button
-                          variant="ghost"
-                          className={CLS.revBtn}
-                          onClick={() => {
-                            p.onSelectToSha(rev.sha);
-                            p.onSelectFromSha(parent);
-                          }}
+              <>
+                {p.historyError && (
+                  <div
+                    role="alert"
+                    className="border-b border-warn-border bg-warn-bg px-3.5 py-2 text-xs text-warn"
+                  >
+                    <span className="break-words [overflow-wrap:anywhere]">
+                      刷新失败，当前展示上次加载记录：{p.historyError}
+                    </span>
+                  </div>
+                )}
+                <ScrollArea className="min-h-0 flex-1">
+                  <ul className="m-0 flex list-none flex-col divide-y divide-border-subtle p-0">
+                    {p.revisions.map((rev, i) => {
+                      const parent =
+                        rev.parentSha ?? p.revisions[i + 1]?.sha ?? rev.sha;
+                      return (
+                        <li
+                          key={rev.sha}
+                          className={cn(
+                            "group relative flex items-start gap-1 px-3 py-2.5 transition-colors hover:bg-surface-hover/70",
+                            rev.sha === p.toSha && "bg-accent hover:bg-accent",
+                          )}
                         >
-                          <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                            <span className="inline-flex items-center gap-1 font-mono font-semibold text-accent-foreground">
-                              <GitCommitHorizontal size={12} aria-hidden />
-                              {rev.sha.slice(0, 8)}
-                            </span>
-                            <span className="inline-flex shrink-0 items-center gap-1 tabular-nums text-muted-foreground">
-                              <Clock size={10.5} aria-hidden />
-                              {formatRelativeTime(rev.committedAt)}
-                            </span>
-                          </div>
-                          <div
-                            className="line-clamp-2 text-[12.5px] font-medium text-foreground"
-                            title={rev.message}
+                          <Button
+                            variant="ghost"
+                            className={CLS.revBtn}
+                            onClick={() => {
+                              p.onSelectToSha(rev.sha);
+                              p.onSelectFromSha(parent);
+                            }}
                           >
-                            {rev.message}
-                          </div>
-                          <div
-                            className="truncate text-[11.5px] font-normal text-muted-foreground"
-                            title={rev.authorName}
-                          >
-                            {rev.authorName}
-                          </div>
-                        </Button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </ScrollArea>
+                            <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                              <span className="inline-flex items-center gap-1 font-mono font-semibold text-accent-foreground">
+                                <GitCommitHorizontal size={12} aria-hidden />
+                                {rev.sha.slice(0, 8)}
+                              </span>
+                              <span className="inline-flex shrink-0 items-center gap-1 tabular-nums text-muted-foreground">
+                                <Clock size={10.5} aria-hidden />
+                                {formatRelativeTime(rev.committedAt)}
+                              </span>
+                            </div>
+                            <div
+                              className="line-clamp-2 text-[12.5px] font-medium text-foreground"
+                              title={rev.message}
+                            >
+                              {rev.message}
+                            </div>
+                            <div
+                              className="truncate text-[11.5px] font-normal text-muted-foreground"
+                              title={rev.authorName}
+                            >
+                              {rev.authorName}
+                            </div>
+                          </Button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </ScrollArea>
+              </>
             )}
           </div>
 
@@ -240,13 +278,28 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
                   </Sel.Select>
                 </div>
               ))}
-              {p.diff && !p.diffError && (
+              {p.diff && (
                 <span className="ml-auto inline-flex gap-2 font-mono text-xs font-semibold tabular-nums">
                   <span className="text-ok">+{p.diff.additions}</span>
                   <span className="text-err">-{p.diff.deletions}</span>
                 </span>
               )}
             </div>
+            {p.diff && p.diffError && !p.loadingDiff && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn"
+              >
+                <AlertTriangle
+                  size={13}
+                  className="mt-0.5 shrink-0"
+                  aria-hidden
+                />
+                <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+                  刷新失败，当前展示上次加载的版本差异：{p.diffError}
+                </span>
+              </div>
+            )}
             <div className="min-h-0 flex-1 overflow-auto bg-surface">
               {diffBody}
             </div>

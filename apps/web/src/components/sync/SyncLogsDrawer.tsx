@@ -23,6 +23,9 @@ interface SyncLogsDrawerProps {
   pagination?: PaginationMeta;
   loading: boolean;
   failed: boolean;
+  forbidden?: boolean;
+  errorMessage?: string | null;
+  refreshError?: string | null;
   onRefresh: () => void;
   onPageChange: (page: number) => void;
   onCopyTraceId: (traceId: string) => void;
@@ -176,36 +179,52 @@ export function SyncLogsDrawer(p: SyncLogsDrawerProps) {
         <ScrollArea className="min-h-0 flex-1 bg-surface">
           <div className="space-y-4 p-5">
             {p.failed ? (
-              <PageState title="无法加载同步记录" retry={p.onRefresh} />
+              <PageState
+                icon={p.forbidden ? H.ic(L.Shield, 20) : undefined}
+                title={
+                  p.forbidden ? "没有权限查看同步记录" : "无法加载同步记录"
+                }
+                description={p.errorMessage ?? undefined}
+                retry={p.onRefresh}
+              />
             ) : p.loading && !p.logs.length ? (
               <Skeleton className="h-28 w-full rounded-[10px]" />
-            ) : !p.logs.length ? (
-              <div className="py-12 text-center text-sm text-muted-foreground">
-                暂无同步执行记录。
-              </div>
             ) : (
               <>
-                <div className="overflow-hidden rounded-[10px] border border-border bg-surface">
-                  <T.Table className="max-[760px]:block">
-                    <T.TableHeader className="border-b border-border max-[760px]:sr-only">
-                      <T.TableRow className="hover:bg-transparent">
-                        {COLS.map((c, i) => (
-                          <T.TableHead
-                            key={c}
-                            className={i === 5 ? "text-right" : undefined}
-                          >
-                            {c}
-                          </T.TableHead>
-                        ))}
-                      </T.TableRow>
-                    </T.TableHeader>
-                    <T.TableBody className="max-[760px]:block">
-                      {p.logs.map(row)}
-                    </T.TableBody>
-                  </T.Table>
-                </div>
-                {p.conn &&
-                  H.pagBar(p.pagination, "同步日志分页导航", p.onPageChange)}
+                {p.refreshError && H.errBox(p.refreshError)}
+                {!p.logs.length ? (
+                  <div className="py-12 text-center text-sm text-muted-foreground">
+                    暂无同步执行记录。
+                  </div>
+                ) : (
+                  <>
+                    <div className="overflow-hidden rounded-[10px] border border-border bg-surface">
+                      <T.Table className="max-[760px]:block">
+                        <T.TableHeader className="border-b border-border max-[760px]:sr-only">
+                          <T.TableRow className="hover:bg-transparent">
+                            {COLS.map((c, i) => (
+                              <T.TableHead
+                                key={c}
+                                className={i === 5 ? "text-right" : undefined}
+                              >
+                                {c}
+                              </T.TableHead>
+                            ))}
+                          </T.TableRow>
+                        </T.TableHeader>
+                        <T.TableBody className="max-[760px]:block">
+                          {p.logs.map(row)}
+                        </T.TableBody>
+                      </T.Table>
+                    </div>
+                    {p.conn &&
+                      H.pagBar(
+                        p.pagination,
+                        "同步日志分页导航",
+                        p.onPageChange,
+                      )}
+                  </>
+                )}
               </>
             )}
           </div>

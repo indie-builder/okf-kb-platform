@@ -1,6 +1,7 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as L from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import * as api from "@/api";
+import { useEffect, useRef, useState } from "react";
+import { ApiClientError, getApiConnectionScope } from "@/api";
 import {
   PageHeader,
   PageShell,
@@ -11,14 +12,16 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { usePermissions } from "@/lib/auth-context";
+import {
+  isTerminalAccessError,
+  kbSyncConnectionsQuery,
+  purgeKbSyncCache,
+  purgeQueryData,
+  qk,
+  syncRunLogsQuery,
+} from "@/lib/queries";
 import { cn } from "@/lib/utils";
-import type {
-  ApiConfig,
-  ExternalSyncConnection,
-  KnowledgeBase,
-  PaginationMeta,
-  SyncRunLog,
-} from "@/types";
+import type { ApiConfig, ExternalSyncConnection, KnowledgeBase } from "@/types";
 import { formatRelativeTime } from "@/utils/markdown";
 import * as H from "./sync/sync-helpers";
 import { SyncLogsDrawer } from "./sync/SyncLogsDrawer";
@@ -33,87 +36,225 @@ interface ExternalSyncPanelProps {
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
+const isAccessDeniedError = (error: unknown) =>
+  error instanceof ApiClientError &&
+  (error.status === 401 || error.status === 403);
+
 export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
+  const queryClient = useQueryClient();
   const { hasPermission } = usePermissions(p.kb.workspaceId);
   const canReadKb = hasPermission("kb:read");
-  const [loadError, setLoadError] = useState(false);
-  const [data, setData] = useState({
-    conns: [] as ExternalSyncConnection[],
-    pg: undefined as PaginationMeta | undefined,
-    loading: true,
-  });
-  const [page, setPage] = useState(1);
+  const scope = `${p.kb.id}:${p.connectionId ?? ""}`;
+  const [pageState, setPageState] = useState({ scope, page: 1 });
+  const page = pageState.scope === scope ? pageState.page : 1;
+  const setPage = (next: number) => setPageState({ scope, page: next });
   const [copiedCmd, setCopiedCmd] = useState(false);
-  const [logs, setLogs] = useState({
+  const [syncDenied, setSyncDenied] = useState<{
+    scope: string;
+    message: string;
+  } | null>(null);
+  const handledDeniedAtRef = useRef<Map<string, number>>(new Map());
+  const [logs, setLogs] = useState<{
+    kbId: string;
+    open: boolean;
+    conn: ExternalSyncConnection | null;
+    page: number;
+  }>({
+    kbId: p.kb.id,
     open: false,
-    conn: null as ExternalSyncConnection | null,
-    items: [] as SyncRunLog[],
-    pg: undefined as PaginationMeta | undefined,
+    conn: null,
     page: 1,
-    loading: false,
-    failed: false,
   });
 
   const provisionCmd = `okfkb sync provision github --kb ${p.kb.id} --repo-url <repo> --wait`;
+  const syncScope = `${getApiConnectionScope(p.config)}:${p.kb.id}`;
+  const syncDeniedActive = syncDenied?.scope === syncScope;
 
-  const loadData = useCallback(
-    async (pg: number) => {
-      setData((d) => ({ ...d, loading: true }));
-      setLoadError(false);
-      await api
-        .listSyncConnections(p.config, p.kb.id, {
-          page: pg,
-          pageSize: 12,
-          q: p.connectionId,
-        })
-        .then(
-          (r) => {
-            setData({
-              conns: r.connections,
-              pg: r.pagination,
-              loading: false,
-            });
-          },
-          () => {
-            setData((d) => ({ ...d, loading: false }));
-            setLoadError(true);
-          },
-        );
-    },
-    [p.config, p.kb.id, p.connectionId],
-  );
+  const connsQuery = useQuery({
+    ...kbSyncConnectionsQuery(p.config, p.kb.id, {
+      page,
+      pageSize: 12,
+      q: p.connectionId,
+    }),
+    enabled: !syncDeniedActive,
+  });
+  const connsDenied =
+    !syncDeniedActive &&
+    !connsQuery.isFetching &&
+    connsQuery.isError &&
+    isAccessDeniedError(connsQuery.error);
+  const connsNotFound =
+    !syncDeniedActive &&
+    connsQuery.isError &&
+    isTerminalAccessError(connsQuery.error) &&
+    !isAccessDeniedError(connsQuery.error);
+  const connsBlocked = syncDeniedActive || connsDenied || connsNotFound;
+  const connsForbidden = syncDeniedActive || connsDenied;
+  const hasConnsData = !connsBlocked && connsQuery.data !== undefined;
+  const conns = hasConnsData ? connsQuery.data.connections : [];
+  const pg = hasConnsData ? connsQuery.data.pagination : undefined;
+  const loadError =
+    !connsQuery.isFetching &&
+    (syncDeniedActive || (connsQuery.isError && !hasConnsData));
+  const loading = !loadError && (connsQuery.isPending || connsQuery.isFetching);
+  const refreshError =
+    !syncDeniedActive &&
+    connsQuery.isError &&
+    !connsQuery.isFetching &&
+    hasConnsData;
 
   useEffect(() => {
-    void loadData(page);
-  }, [loadData, page]);
+    if (!connsNotFound) return;
+    purgeQueryData(
+      queryClient,
+      qk.kbSyncConnections(p.config, p.kb.id, {
+        page,
+        pageSize: 12,
+        q: p.connectionId,
+      }),
+    );
+  }, [
+    connsNotFound,
+    connsQuery.errorUpdatedAt,
+    p.config,
+    p.kb.id,
+    page,
+    p.connectionId,
+    queryClient,
+  ]);
 
-  const loadLogs = (
-    conn: ExternalSyncConnection,
-    pg: number,
-    fresh = false,
-  ) => {
-    setLogs((s) => ({
-      ...s,
-      open: true,
-      conn,
-      page: pg,
-      loading: true,
-      failed: false,
-      ...(fresh ? { items: [], pg: undefined } : {}),
-    }));
-    void api
-      .listSyncLogs(p.config, p.kb.id, conn.id, { page: pg, pageSize: 15 })
-      .then((res) =>
-        setLogs((s) => ({
-          ...s,
-          items: res.logs,
-          pg: res.pagination,
-          loading: false,
-        })),
-      )
-      .catch(() => {
-        setLogs((s) => ({ ...s, loading: false, failed: true }));
-      });
+  const logsOpen = logs.kbId === p.kb.id && logs.open;
+  const selectedConn = logs.kbId === p.kb.id ? logs.conn : null;
+  const logsPage = logs.kbId === p.kb.id ? logs.page : 1;
+  const selectedConnId = selectedConn?.id ?? "";
+
+  const logsQuery = useQuery({
+    ...syncRunLogsQuery(p.config, p.kb.id, selectedConnId, {
+      page: logsPage,
+      pageSize: 15,
+    }),
+    enabled: logsOpen && Boolean(selectedConnId) && !syncDeniedActive,
+  });
+  const logsDenied =
+    logsOpen &&
+    Boolean(selectedConnId) &&
+    !syncDeniedActive &&
+    !logsQuery.isFetching &&
+    logsQuery.isError &&
+    isAccessDeniedError(logsQuery.error);
+  const logsNotFound =
+    Boolean(selectedConnId) &&
+    !syncDeniedActive &&
+    logsQuery.isError &&
+    isTerminalAccessError(logsQuery.error) &&
+    !isAccessDeniedError(logsQuery.error);
+  const logsBlocked =
+    Boolean(selectedConnId) && (syncDeniedActive || logsDenied || logsNotFound);
+  const logsForbidden =
+    Boolean(selectedConn) && (syncDeniedActive || logsDenied);
+  const hasLogsData =
+    Boolean(selectedConn) && !logsBlocked && logsQuery.data !== undefined;
+  const logsFailed =
+    Boolean(selectedConn) &&
+    !logsQuery.isFetching &&
+    (syncDeniedActive || (logsQuery.isError && !hasLogsData));
+  const logsRefreshError =
+    Boolean(selectedConn) &&
+    !syncDeniedActive &&
+    logsQuery.isError &&
+    !logsQuery.isFetching &&
+    hasLogsData
+      ? "同步记录刷新失败，当前展示上次加载结果。"
+      : null;
+
+  useEffect(() => {
+    const deniedEntries: Array<[string, number, string]> = [
+      ...(connsDenied && connsQuery.errorUpdatedAt > 0
+        ? ([
+            [
+              `${syncScope}:conns:${page}:${p.connectionId ?? ""}`,
+              connsQuery.errorUpdatedAt,
+              H.errMessage(
+                connsQuery.error,
+                "当前账号没有查看同步连接的权限。",
+              ),
+            ],
+          ] as Array<[string, number, string]>)
+        : []),
+      ...(logsDenied && logsQuery.errorUpdatedAt > 0
+        ? ([
+            [
+              `${syncScope}:logs:${selectedConnId}:${logsPage}`,
+              logsQuery.errorUpdatedAt,
+              H.errMessage(logsQuery.error, "当前账号没有查看同步记录的权限。"),
+            ],
+          ] as Array<[string, number, string]>)
+        : []),
+    ];
+    const freshEntries = deniedEntries.filter(
+      ([key, at]) => at > (handledDeniedAtRef.current.get(key) ?? 0),
+    );
+    if (!freshEntries.length) return;
+    freshEntries.forEach(([key, at]) =>
+      handledDeniedAtRef.current.set(key, at),
+    );
+    setSyncDenied({ scope: syncScope, message: freshEntries[0][2] });
+    purgeKbSyncCache(queryClient, p.config, p.kb.id);
+  }, [
+    p.config,
+    p.kb.id,
+    syncScope,
+    p.connectionId,
+    page,
+    selectedConnId,
+    logsPage,
+    connsDenied,
+    connsQuery.error,
+    connsQuery.errorUpdatedAt,
+    logsDenied,
+    logsQuery.error,
+    logsQuery.errorUpdatedAt,
+    queryClient,
+  ]);
+
+  useEffect(() => {
+    if (!selectedConnId || !logsNotFound) return;
+    purgeQueryData(
+      queryClient,
+      qk.syncRunLogs(p.config, p.kb.id, selectedConnId, {
+        page: logsPage,
+        pageSize: 15,
+      }),
+    );
+  }, [
+    logsNotFound,
+    logsQuery.errorUpdatedAt,
+    p.config,
+    p.kb.id,
+    selectedConnId,
+    logsPage,
+    queryClient,
+  ]);
+
+  const retryConnections = () => {
+    setSyncDenied(null);
+    void Promise.all([
+      connsQuery.refetch(),
+      ...(logsOpen && selectedConnId ? [logsQuery.refetch()] : []),
+    ]);
+  };
+
+  const retryLogs = () => {
+    const recoverConnections = syncDeniedActive || connsDenied;
+    setSyncDenied(null);
+    void Promise.all([
+      logsQuery.refetch(),
+      ...(recoverConnections ? [connsQuery.refetch()] : []),
+    ]);
+  };
+
+  const openLogs = (conn: ExternalSyncConnection) => {
+    setLogs({ kbId: p.kb.id, open: true, conn, page: 1 });
   };
 
   const copyTrace = (id: string) =>
@@ -215,7 +356,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
             )}
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2 @max-[630px]:order-last @max-[630px]:w-full">
-            {H.xbtn("同步记录", () => loadLogs(conn, 1, true))}
+            {H.xbtn("同步记录", () => openLogs(conn))}
             {canReadKb &&
               conn.lastSyncAt &&
               H.xbtn("查看原文", () => p.onOpenSources(conn.id))}
@@ -336,18 +477,34 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
 
   const body = loadError ? (
     <PageState
-      title="同步连接加载失败"
-      description="请检查网络连接后重试。"
-      retry={() => void loadData(page)}
+      icon={connsForbidden ? H.ic(L.Shield, 20) : undefined}
+      title={connsForbidden ? "没有权限查看同步连接" : "同步连接加载失败"}
+      description={
+        syncDeniedActive
+          ? syncDenied.message
+          : connsBlocked
+            ? H.errMessage(
+                connsQuery.error,
+                connsForbidden
+                  ? "当前账号没有查看同步连接的权限。"
+                  : "无法访问该知识库的同步连接。",
+              )
+            : "请检查网络连接后重试。"
+      }
+      retry={retryConnections}
     />
-  ) : data.loading && !data.conns.length ? (
+  ) : loading && !conns.length ? (
     <Skeleton className="h-36 w-full rounded-[10px]" />
-  ) : !data.conns.length && p.connectionId ? (
-    <p className="text-sm text-text-secondary">
-      原同步连接已移除，已同步的资料仍可查阅。
-    </p>
-  ) : !data.conns.length ? (
+  ) : !conns.length && p.connectionId ? (
     <div className="space-y-4">
+      {refreshError && H.errBox("同步连接刷新失败，当前展示上次加载结果。")}
+      <p className="text-sm text-text-secondary">
+        原同步连接已移除，已同步的资料仍可查阅。
+      </p>
+    </div>
+  ) : !conns.length ? (
+    <div className="space-y-4">
+      {refreshError && H.errBox("同步连接刷新失败，当前展示上次加载结果。")}
       <PageState
         className="min-h-56"
         icon={H.ic(L.Cable, 21)}
@@ -364,13 +521,14 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
     </div>
   ) : (
     <section className="space-y-4">
+      {refreshError && H.errBox("同步连接刷新失败，当前展示上次加载结果。")}
       <div className="flex items-center justify-between gap-3">
         <h2 className="m-0 text-sm font-semibold tracking-[-0.01em] tabular-nums text-foreground">
-          已配置连接 ({data.pg?.total ?? data.conns.length})
+          已配置连接 ({pg?.total ?? conns.length})
         </h2>
       </div>
-      <div className={H.LIST_BOX}>{data.conns.map(renderRow)}</div>
-      {H.pagBar(data.pg, "外部同步连接分页导航", setPage, "pt-1")}
+      <div className={H.LIST_BOX}>{conns.map(renderRow)}</div>
+      {H.pagBar(pg, "外部同步连接分页导航", setPage, "pt-1")}
       {!p.connectionId && cliBanner}
     </section>
   );
@@ -380,17 +538,17 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
       <PageHeader
         title="同步连接"
         icon={<L.Cable size={17} aria-hidden />}
-        count={data.pg?.total ?? (data.conns.length || undefined)}
+        count={pg?.total ?? (conns.length || undefined)}
         meta={p.kb.name}
         actions={
           <Button
             size="icon-sm"
             variant="ghost"
-            disabled={data.loading}
+            disabled={loading}
             aria-label="刷新同步连接"
-            onClick={() => void loadData(page)}
+            onClick={retryConnections}
           >
-            {H.ic(L.RefreshCw, 14, data.loading ? "animate-spin" : "")}
+            {H.ic(L.RefreshCw, 14, loading ? "animate-spin" : "")}
           </Button>
         }
       />
@@ -408,15 +566,37 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
         </div>
       </ScrollArea>
       <SyncLogsDrawer
-        open={logs.open}
-        onOpenChange={(open) => setLogs((s) => ({ ...s, open }))}
-        conn={logs.conn}
-        logs={logs.items}
-        pagination={logs.pg}
-        loading={logs.loading}
-        failed={logs.failed}
-        onRefresh={() => logs.conn && loadLogs(logs.conn, logs.page)}
-        onPageChange={(pg) => logs.conn && loadLogs(logs.conn, pg)}
+        open={logsOpen}
+        onOpenChange={(open) =>
+          setLogs((s) =>
+            s.kbId === p.kb.id
+              ? { ...s, open }
+              : { kbId: p.kb.id, open: false, conn: null, page: 1 },
+          )
+        }
+        conn={selectedConn}
+        logs={hasLogsData ? logsQuery.data.logs : []}
+        pagination={hasLogsData ? logsQuery.data.pagination : undefined}
+        loading={
+          logsOpen &&
+          Boolean(selectedConn) &&
+          !logsFailed &&
+          (logsQuery.isPending || logsQuery.isFetching)
+        }
+        failed={logsFailed}
+        forbidden={logsForbidden}
+        errorMessage={
+          logsFailed && logsBlocked
+            ? syncDeniedActive
+              ? syncDenied.message
+              : H.errMessage(logsQuery.error, "无法访问该连接的同步记录。")
+            : null
+        }
+        refreshError={logsRefreshError}
+        onRefresh={retryLogs}
+        onPageChange={(nextPage) =>
+          setLogs((s) => (s.kbId === p.kb.id ? { ...s, page: nextPage } : s))
+        }
         onCopyTraceId={copyTrace}
         onNavigateJobs={canReadKb ? p.onNavigateJobs : undefined}
       />

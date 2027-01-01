@@ -1,4 +1,5 @@
 import { useChat } from "@ai-sdk/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { resizableStorageKey } from "@ui-sdk/core/resizable";
 import { DefaultChatTransport } from "ai";
 import {
@@ -23,6 +24,7 @@ import * as api from "@/api";
 import * as Conv from "@/components/ai-elements/conversation";
 import * as PI from "@/components/ai-elements/prompt-input";
 import {
+  PageHeader,
   PageLoading,
   PageState,
   PageShell,
@@ -44,6 +46,16 @@ import * as R from "@/components/ui/resizable";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { usePermissions } from "@/lib/auth-context";
+import {
+  isTerminalAccessError,
+  kbFaqsQuery,
+  kbPagesQuery,
+  kbQaProfileQuery,
+  purgeKbCache,
+  purgeQueryData,
+  qk,
+  recoverKbCache,
+} from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import type * as T from "@/types";
 
@@ -54,6 +66,9 @@ interface CrossKbChatViewProps {
   lockedKbId?: string;
   requestedKbId?: string;
   requestedSessionId?: string;
+  kbAccessDenied?: boolean;
+  onKbAccessDenied?: () => void;
+  onRetryKbAccess?: () => void;
   shareToken?: string;
   compact?: boolean;
   seedPrompt?: string | null;
@@ -153,6 +168,9 @@ const STRAT_DEFS = [
 ] as const;
 
 const QA_LAYOUT_ID = "okf_kb_qa_layout_v3";
+const ENABLED_FAQS_PARAMS = { enabledOnly: true } as const;
+const EMPTY_PAGES: T.OkfPageSummary[] = [];
+const EMPTY_FAQS: T.KbFaq[] = [];
 const LEGACY_LAYOUT_FLAT_KEY =
   "react-resizable-panels:okf_kb_qa_layout_v2:qa-sessions:qa-main";
 const LEGACY_LAYOUT_KEYS = [
@@ -227,6 +245,14 @@ const getViewport = (): ViewportMode =>
       ? "tablet"
       : "mobile";
 
+const isAccessDeniedError = (error: unknown) =>
+  error instanceof api.ApiClientError &&
+  (error.status === 401 || error.status === 403);
+
+const isAbortError = (error: unknown) =>
+  (error instanceof DOMException || error instanceof Error) &&
+  error.name === "AbortError";
+
 export function CrossKbChatView({
   workspace,
   shareToken,
@@ -271,6 +297,8 @@ function QaWorkbenchInner(p: InnerProps) {
     lockedKbId,
     requestedKbId,
     requestedSessionId,
+    onKbAccessDenied,
+    onRetryKbAccess,
     compact = false,
     seedPrompt,
     onSeedPromptConsumed,
@@ -292,11 +320,6 @@ function QaWorkbenchInner(p: InnerProps) {
     all: lockedKbId ? false : !requestedKbId,
     ids: lockedKbId ? [lockedKbId] : requestedKbId ? [requestedKbId] : [],
   });
-  const [kbCtx, setKbCtx] = useState<{
-    profile: T.KbQaProfileResponse | null;
-    pages: T.OkfPageSummary[];
-    faqs: T.KbFaq[];
-  }>({ profile: null, pages: [], faqs: [] });
   const [strat, setStrat] = useState({
     hints: [] as string[],
     draft: "",
@@ -346,7 +369,19 @@ function QaWorkbenchInner(p: InnerProps) {
   const lastRouteKbRef = useRef(requestedKbId);
   const listRequest = useRef(0);
   const detailRequest = useRef(0);
+  const listAbortRef = useRef<AbortController | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
   const keyFnRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  const [sessionAccessDenied, setSessionAccessDenied] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      listAbortRef.current?.abort();
+      listAbortRef.current = null;
+      detailAbortRef.current?.abort();
+      detailAbortRef.current = null;
+    };
+  }, []);
 
   const syncSidebarCollapsed = useCallback(() => {
     const collapsed = sidebarController.isCollapsed("qa-sessions");
@@ -395,28 +430,6 @@ function QaWorkbenchInner(p: InnerProps) {
     return () => window.clearTimeout(t);
   }, [ui.search, patchUi]);
 
-  useEffect(() => {
-    if (lockedKbId) setScope({ all: false, ids: [lockedKbId] });
-    else if (requestedKbId && requestedKbId !== lastRouteKbRef.current) {
-      setScope({ all: false, ids: [requestedKbId] });
-    }
-    lastRouteKbRef.current = requestedKbId;
-    if ((requestedSessionId ?? null) !== sessionId) {
-      setSessionId(requestedSessionId ?? null);
-      setChatKey(requestedSessionId ?? `draft-${Date.now()}`);
-      setServerMsgs([]);
-      setBranches({});
-      patchUi({
-        inspectedMsgId: null,
-        inspectedIdx: 0,
-        inspector: false,
-        detailError: "",
-      });
-      if (!requestedSessionId && !requestedKbId && !lockedKbId)
-        setScope({ all: true, ids: [] });
-    }
-  }, [lockedKbId, requestedKbId, requestedSessionId, sessionId, patchUi]);
-
   const effectiveAll = lockedKbId ? false : scope.all;
   const effectiveIds = lockedKbId ? [lockedKbId] : scope.ids;
   const selectedKbs =
@@ -436,55 +449,226 @@ function QaWorkbenchInner(p: InnerProps) {
   const singleKb = singleKbId
     ? (kbs.find((k) => k.id === singleKbId) ?? null)
     : null;
+
+  const queryClient = useQueryClient();
+  const shellLockedKbDenied = Boolean(lockedKbId && p.kbAccessDenied);
+  const kbMetaEnabled = Boolean(singleKbId) && !shellLockedKbDenied;
+  const qaProfileQuery = useQuery({
+    ...kbQaProfileQuery(config, singleKbId ?? ""),
+    enabled: kbMetaEnabled,
+  });
+  const kbPagesQueryRes = useQuery({
+    ...kbPagesQuery(config, singleKbId ?? ""),
+    enabled: kbMetaEnabled,
+  });
+  const kbFaqsQueryRes = useQuery({
+    ...kbFaqsQuery(config, singleKbId ?? "", ENABLED_FAQS_PARAMS),
+    enabled: kbMetaEnabled,
+  });
+  const metaAccessForbidden =
+    Boolean(singleKbId) &&
+    [qaProfileQuery, kbPagesQueryRes, kbFaqsQueryRes].some(
+      (q) => !q.isFetching && isAccessDeniedError(q.error),
+    );
+  const lockedKbDenied = Boolean(
+    lockedKbId &&
+    (p.kbAccessDenied || metaAccessForbidden || sessionAccessDenied),
+  );
+  const lockedKbDeniedRef = useRef(lockedKbDenied);
+  lockedKbDeniedRef.current = lockedKbDenied;
+
+  const metaDeniedParts: string[] = [];
+  if (
+    lockedKbId &&
+    !qaProfileQuery.isFetching &&
+    isAccessDeniedError(qaProfileQuery.error)
+  ) {
+    metaDeniedParts.push(
+      `profile:${qaProfileQuery.errorUpdatedAt}:${qaProfileQuery.errorUpdateCount}`,
+    );
+  }
+  if (
+    lockedKbId &&
+    !kbPagesQueryRes.isFetching &&
+    isAccessDeniedError(kbPagesQueryRes.error)
+  ) {
+    metaDeniedParts.push(
+      `pages:${kbPagesQueryRes.errorUpdatedAt}:${kbPagesQueryRes.errorUpdateCount}`,
+    );
+  }
+  if (
+    lockedKbId &&
+    !kbFaqsQueryRes.isFetching &&
+    isAccessDeniedError(kbFaqsQueryRes.error)
+  ) {
+    metaDeniedParts.push(
+      `faqs:${kbFaqsQueryRes.errorUpdatedAt}:${kbFaqsQueryRes.errorUpdateCount}`,
+    );
+  }
+  const metaDeniedSig = metaDeniedParts.join("|");
+  const lastMetaDeniedSigRef = useRef("");
+  const prevShellLockedKbDeniedRef = useRef(shellLockedKbDenied);
+
+  useEffect(() => {
+    lastMetaDeniedSigRef.current = "";
+    setSessionAccessDenied(false);
+  }, [config, lockedKbId]);
+
+  useEffect(() => {
+    const wasShellDenied = prevShellLockedKbDeniedRef.current;
+    prevShellLockedKbDeniedRef.current = shellLockedKbDenied;
+    if (wasShellDenied && !shellLockedKbDenied) {
+      setSessionAccessDenied(false);
+      lastMetaDeniedSigRef.current = "";
+    }
+  }, [shellLockedKbDenied]);
+
+  useEffect(() => {
+    if (
+      !lockedKbId ||
+      !metaDeniedSig ||
+      metaDeniedSig === lastMetaDeniedSigRef.current
+    ) {
+      return;
+    }
+    lastMetaDeniedSigRef.current = metaDeniedSig;
+    purgeKbCache(queryClient, config, lockedKbId);
+    onKbAccessDenied?.();
+  }, [lockedKbId, metaDeniedSig, queryClient, config, onKbAccessDenied]);
+  const qaProfileBlocked =
+    lockedKbDenied ||
+    (Boolean(singleKbId) && isTerminalAccessError(qaProfileQuery.error));
+  const pagesBlocked =
+    lockedKbDenied ||
+    (Boolean(singleKbId) && isTerminalAccessError(kbPagesQueryRes.error));
+  const faqsBlocked =
+    lockedKbDenied ||
+    (Boolean(singleKbId) && isTerminalAccessError(kbFaqsQueryRes.error));
+  const kbAccessForbidden = lockedKbDenied || metaAccessForbidden;
+
+  useEffect(() => {
+    if (lockedKbDenied) return;
+    if (lockedKbId) setScope({ all: false, ids: [lockedKbId] });
+    else if (requestedKbId && requestedKbId !== lastRouteKbRef.current) {
+      setScope({ all: false, ids: [requestedKbId] });
+    }
+    lastRouteKbRef.current = requestedKbId;
+    if ((requestedSessionId ?? null) !== sessionId) {
+      setSessionId(requestedSessionId ?? null);
+      setChatKey(requestedSessionId ?? `draft-${Date.now()}`);
+      setServerMsgs([]);
+      setBranches({});
+      patchUi({
+        inspectedMsgId: null,
+        inspectedIdx: 0,
+        inspector: false,
+        detailError: "",
+      });
+      if (!requestedSessionId && !requestedKbId && !lockedKbId)
+        setScope({ all: true, ids: [] });
+    }
+  }, [
+    lockedKbDenied,
+    lockedKbId,
+    requestedKbId,
+    requestedSessionId,
+    sessionId,
+    patchUi,
+  ]);
+  useEffect(() => {
+    if (!singleKbId) return;
+    if (
+      (kbAccessForbidden || qaProfileBlocked) &&
+      qaProfileQuery.data !== undefined
+    ) {
+      purgeQueryData(queryClient, qk.kbQaProfile(config, singleKbId));
+    }
+    if (
+      (kbAccessForbidden || pagesBlocked) &&
+      kbPagesQueryRes.data !== undefined
+    ) {
+      purgeQueryData(queryClient, qk.kbPages(config, singleKbId));
+    }
+    if (
+      (kbAccessForbidden || faqsBlocked) &&
+      kbFaqsQueryRes.data !== undefined
+    ) {
+      purgeQueryData(
+        queryClient,
+        qk.kbFaqs(config, singleKbId, ENABLED_FAQS_PARAMS),
+      );
+    }
+  }, [
+    queryClient,
+    config,
+    singleKbId,
+    kbAccessForbidden,
+    qaProfileBlocked,
+    qaProfileQuery.data,
+    pagesBlocked,
+    kbPagesQueryRes.data,
+    faqsBlocked,
+    kbFaqsQueryRes.data,
+  ]);
+  const kbProfile =
+    singleKbId && !kbAccessForbidden && !qaProfileBlocked
+      ? (qaProfileQuery.data ?? null)
+      : null;
+  const kbPages =
+    singleKbId && !kbAccessForbidden && !pagesBlocked
+      ? (kbPagesQueryRes.data ?? EMPTY_PAGES)
+      : EMPTY_PAGES;
+  const kbFaqs =
+    singleKbId && !kbAccessForbidden && !faqsBlocked
+      ? (kbFaqsQueryRes.data?.items ?? EMPTY_FAQS)
+      : EMPTY_FAQS;
+
   const activeProfile: T.EffectiveQaProfile =
-    singleKbId && kbCtx.profile?.kbId === singleKbId
-      ? kbCtx.profile.effectiveProfile
+    singleKbId && kbProfile?.kbId === singleKbId
+      ? kbProfile.effectiveProfile
       : singleKb?.mode === "code"
         ? "code"
         : singleKb?.mode === "docs"
           ? "docs"
           : "cross-kb";
 
+  const defaultStrictCitation = kbProfile?.qaConfig.defaultStrictCitation;
   useEffect(() => {
-    setKbCtx({ profile: null, pages: [], faqs: [] });
-    if (!singleKbId) return;
-    let off = false;
-    void Promise.allSettled([
-      api.getKbQaProfile(config, singleKbId),
-      api.listPages(config, singleKbId),
-      api.listKbFaqs(config, singleKbId, { enabledOnly: true }),
-    ]).then(([pr, pg, faq]) => {
-      if (off) return;
-      const profile = pr.status === "fulfilled" ? pr.value : null;
-      setKbCtx({
-        profile,
-        faqs: faq.status === "fulfilled" ? faq.value.items : [],
-        pages: pg.status === "fulfilled" ? pg.value : [],
-      });
-      if (profile?.qaConfig.defaultStrictCitation !== undefined) {
-        setStrat((s) => ({
-          ...s,
-          strict: profile.qaConfig.defaultStrictCitation ?? s.strict,
-        }));
-      }
-    });
-    return () => {
-      off = true;
-    };
-  }, [config, singleKbId]);
+    if (defaultStrictCitation === undefined) return;
+    setStrat((s) => ({ ...s, strict: defaultStrictCitation }));
+  }, [singleKbId, defaultStrictCitation]);
 
   const loadSessions = useCallback(
     async (page = 1) => {
+      if (lockedKbDeniedRef.current) {
+        listRequest.current += 1;
+        listAbortRef.current?.abort();
+        listAbortRef.current = null;
+        return;
+      }
+      listAbortRef.current?.abort();
+      const controller = new AbortController();
+      listAbortRef.current = controller;
       const request = ++listRequest.current;
       patchUi({ loading: true, listFailed: false });
       try {
-        const res = await api.listChatSessions(config, wsId, {
-          q: ui.debounced || undefined,
-          kbId: lockedKbId,
-          page,
-          pageSize: 50,
-        });
-        if (request !== listRequest.current) return;
+        const res = await api.listChatSessions(
+          config,
+          wsId,
+          {
+            q: ui.debounced || undefined,
+            kbId: lockedKbId,
+            page,
+            pageSize: 50,
+          },
+          { signal: controller.signal, skipLegacyCache: true },
+        );
+        if (
+          request !== listRequest.current ||
+          controller.signal.aborted ||
+          lockedKbDeniedRef.current
+        )
+          return;
         setSessions((old) =>
           page === 1 ? res.sessions : [...old, ...res.sessions],
         );
@@ -492,17 +676,43 @@ function QaWorkbenchInner(p: InnerProps) {
           loading: false,
           nextPage: res.pagination?.hasNext ? page + 1 : 0,
         });
-      } catch {
-        if (request === listRequest.current)
-          patchUi({ loading: false, listFailed: true, nextPage: page });
+      } catch (e) {
+        if (
+          request !== listRequest.current ||
+          controller.signal.aborted ||
+          isAbortError(e) ||
+          lockedKbDeniedRef.current
+        ) {
+          return;
+        }
+        if (lockedKbId && isAccessDeniedError(e)) {
+          setSessionAccessDenied(true);
+          purgeKbCache(queryClient, config, lockedKbId);
+          onKbAccessDenied?.();
+          return;
+        }
+        patchUi({ loading: false, listFailed: true, nextPage: page });
+      } finally {
+        if (listAbortRef.current === controller) {
+          listAbortRef.current = null;
+        }
       }
     },
-    [config, wsId, ui.debounced, lockedKbId, patchUi],
+    [
+      config,
+      wsId,
+      ui.debounced,
+      lockedKbId,
+      patchUi,
+      queryClient,
+      onKbAccessDenied,
+    ],
   );
 
   useEffect(() => {
+    if (lockedKbDenied) return;
     void loadSessions();
-  }, [loadSessions]);
+  }, [loadSessions, lockedKbDenied]);
   useEffect(() => {
     setLegacyCount(qa.detectLegacyLocalSessions(wsId).length);
   }, [wsId]);
@@ -562,10 +772,27 @@ function QaWorkbenchInner(p: InnerProps) {
 
   const hydrateSession = useCallback(
     async (sid: string, syncScope: boolean, opening = false) => {
+      if (lockedKbDeniedRef.current) {
+        detailRequest.current += 1;
+        detailAbortRef.current?.abort();
+        detailAbortRef.current = null;
+        return null;
+      }
+      detailAbortRef.current?.abort();
+      const controller = new AbortController();
+      detailAbortRef.current = controller;
       const request = ++detailRequest.current;
       try {
-        const detail = await api.getChatSession(config, sid);
-        if (request !== detailRequest.current) return null;
+        const detail = await api.getChatSession(config, sid, {
+          signal: controller.signal,
+          skipLegacyCache: true,
+        });
+        if (
+          request !== detailRequest.current ||
+          controller.signal.aborted ||
+          lockedKbDeniedRef.current
+        )
+          return null;
         if (
           detail.session.workspaceId !== wsId ||
           (lockedKbId && !detail.session.kbIds.includes(lockedKbId))
@@ -584,19 +811,28 @@ function QaWorkbenchInner(p: InnerProps) {
         }
         return detail;
       } catch (e) {
-        if (request === detailRequest.current) {
-          if (opening)
-            patchUi({
-              detailPending: false,
-              detailError:
-                e instanceof Error ? e.message : "请检查网络后重试。",
-            });
-          else {
-            patchUi({ detailPending: false });
-            onNotify("历史记录未能同步，请重新加载会话。", "error");
-          }
+        if (
+          request !== detailRequest.current ||
+          controller.signal.aborted ||
+          isAbortError(e) ||
+          lockedKbDeniedRef.current
+        ) {
+          return null;
+        }
+        if (opening)
+          patchUi({
+            detailPending: false,
+            detailError: e instanceof Error ? e.message : "请检查网络后重试。",
+          });
+        else {
+          patchUi({ detailPending: false });
+          onNotify("历史记录未能同步，请重新加载会话。", "error");
         }
         return null;
+      } finally {
+        if (detailAbortRef.current === controller) {
+          detailAbortRef.current = null;
+        }
       }
     },
     [config, wsId, lockedKbId, patchUi, onNotify],
@@ -608,6 +844,7 @@ function QaWorkbenchInner(p: InnerProps) {
       transport,
       onFinish: async ({ message }) => {
         pendingParentRef.current = undefined;
+        if (lockedKbDeniedRef.current) return;
         const resolvedId =
           qa.extractSessionData(message)?.sessionId ?? sessionId;
         if (resolvedId) {
@@ -617,36 +854,83 @@ function QaWorkbenchInner(p: InnerProps) {
             syncRoute(singleKbId ?? undefined, resolvedId, true);
           }
           const detail = await hydrateSession(resolvedId, false);
-          if (detail)
+          if (detail && !lockedKbDeniedRef.current)
             setMessages(
               qa
                 .buildBranchPath(detail.messages, branches)
                 .map((n) => n.uiMessage),
             );
         }
-        void loadSessions();
+        if (!lockedKbDeniedRef.current) void loadSessions();
       },
       onError: (err) => {
         pendingParentRef.current = undefined;
+        if (lockedKbDeniedRef.current) return;
         onNotify(err.message || "智能问答请求失败", "error");
       },
     });
 
+  const prevLockedKbDeniedRef = useRef(false);
+  const chatActionsRef = useRef({ stop, setMessages });
+  chatActionsRef.current = { stop, setMessages };
+
+  useEffect(() => {
+    const wasDenied = prevLockedKbDeniedRef.current;
+    prevLockedKbDeniedRef.current = lockedKbDenied;
+    if (!lockedKbDenied || wasDenied) return;
+    listRequest.current += 1;
+    detailRequest.current += 1;
+    listAbortRef.current?.abort();
+    listAbortRef.current = null;
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+    pendingParentRef.current = undefined;
+    skipDetailRef.current = false;
+    void chatActionsRef.current.stop();
+    setSessions([]);
+    setSessionId(null);
+    setChatKey(`draft-${Date.now()}`);
+    setServerMsgs([]);
+    setBranches({});
+    chatActionsRef.current.setMessages([]);
+    patchUi({
+      loading: false,
+      listFailed: false,
+      nextPage: 0,
+      detailPending: false,
+      detailError: "",
+      inspector: false,
+      inspectedMsgId: null,
+      inspectedIdx: 0,
+      mention: false,
+      sheet: false,
+    });
+  }, [lockedKbDenied, patchUi]);
+
   const isBusy = status === "submitted" || status === "streaming";
 
   useEffect(() => {
-    if (!isBusy || sessionId) return;
+    if (lockedKbDenied || !isBusy || sessionId) return;
     const latest = messages.findLast((m) => m.role === "assistant");
     const sid = latest ? qa.extractSessionData(latest)?.sessionId : null;
     if (!sid) return;
     skipDetailRef.current = true;
     setSessionId(sid);
     syncRoute(singleKbId ?? undefined, sid, true);
-  }, [isBusy, sessionId, messages, syncRoute, singleKbId]);
+  }, [lockedKbDenied, isBusy, sessionId, messages, syncRoute, singleKbId]);
 
   useEffect(() => {
+    if (lockedKbDenied) {
+      detailRequest.current += 1;
+      detailAbortRef.current?.abort();
+      detailAbortRef.current = null;
+      patchUi({ detailError: "", detailPending: false });
+      return;
+    }
     if (!sessionId) {
       detailRequest.current++;
+      detailAbortRef.current?.abort();
+      detailAbortRef.current = null;
       patchUi({ detailError: "", detailPending: false });
       setServerMsgs([]);
       setBranches({});
@@ -660,7 +944,7 @@ function QaWorkbenchInner(p: InnerProps) {
     patchUi({ detailPending: true, detailError: "" });
     void hydrateSession(sessionId, !lockedKbId && !requestedKbId, true).then(
       (detail) => {
-        if (off || !detail) return;
+        if (off || !detail || lockedKbDeniedRef.current) return;
         setBranches({});
         setMessages(
           qa.buildBranchPath(detail.messages, {}).map((n) => n.uiMessage),
@@ -669,8 +953,11 @@ function QaWorkbenchInner(p: InnerProps) {
     );
     return () => {
       off = true;
+      detailAbortRef.current?.abort();
+      detailAbortRef.current = null;
     };
   }, [
+    lockedKbDenied,
     sessionId,
     hydrateSession,
     lockedKbId,
@@ -713,6 +1000,7 @@ function QaWorkbenchInner(p: InnerProps) {
   };
 
   keyFnRef.current = (e) => {
+    if (lockedKbDeniedRef.current) return;
     const t = e.target as HTMLElement | null;
     const editable =
       /^(INPUT|TEXTAREA)$/.test(t?.tagName ?? "") ||
@@ -748,7 +1036,7 @@ function QaWorkbenchInner(p: InnerProps) {
     branchFromParent = false,
   ) => {
     const text = raw.trim();
-    if (!text || isBusy) return;
+    if (lockedKbDeniedRef.current || !text || isBusy) return;
     if (!branchFromParent && !kbs.length) {
       onNotify(
         "当前工作区暂无知识库，请先通过 CLI 或 MCP 自动同步接入",
@@ -1134,7 +1422,7 @@ function QaWorkbenchInner(p: InnerProps) {
           <KbMentionCommand
             open={ui.mention}
             kbs={lockedKbId ? selectedKbs : kbs}
-            pages={kbCtx.pages}
+            pages={kbPages}
             onClose={() => patchUi({ mention: false })}
             onSelectKb={(kb) => {
               if (!lockedKbId)
@@ -1334,7 +1622,7 @@ function QaWorkbenchInner(p: InnerProps) {
                       `总结「${contextHint.title}」的核心要点与注意事项`,
                       `「${contextHint.title}」依赖了哪些上游配置或接口？`,
                     ]
-                  : (kbCtx.profile?.starterQuestions?.slice(0, 3) ?? [
+                  : (kbProfile?.starterQuestions?.slice(0, 3) ?? [
                       "这个知识库的核心架构和关键流程是什么？",
                       "有哪些需要特别注意的规则或异常补偿机制？",
                     ])
@@ -1359,8 +1647,8 @@ function QaWorkbenchInner(p: InnerProps) {
             workspaceId={p.workspaceId}
             kbs={selectedKbs}
             singleKb={singleKb}
-            profile={kbCtx.profile}
-            faqs={kbCtx.faqs}
+            profile={kbProfile}
+            faqs={kbFaqs}
             onClearScope={
               !lockedKbId && !effectiveAll
                 ? () => {
@@ -1511,6 +1799,42 @@ function QaWorkbenchInner(p: InnerProps) {
     }),
     [ui.inspector, inspectedMsg?.id, inspectedRef],
   );
+
+  const retryLockedKbAccess = useCallback(() => {
+    setSessionAccessDenied(false);
+    lastMetaDeniedSigRef.current = "";
+    onRetryKbAccess?.();
+    if (lockedKbId) {
+      void recoverKbCache(queryClient, config, lockedKbId);
+    } else if (singleKbId) {
+      void recoverKbCache(queryClient, config, singleKbId);
+    }
+  }, [onRetryKbAccess, lockedKbId, singleKbId, queryClient, config]);
+
+  if (lockedKbDenied) {
+    const deniedState = (
+      <PageState
+        title="没有访问权限"
+        description="当前账号没有查看此知识库问答内容的权限，请联系工作区管理员或重试。"
+        retry={
+          onRetryKbAccess || !p.kbAccessDenied ? retryLockedKbAccess : undefined
+        }
+      />
+    );
+    if (compact) {
+      return (
+        <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface">
+          {deniedState}
+        </div>
+      );
+    }
+    return (
+      <PageShell>
+        <PageHeader title="智能问答" meta={singleKb?.name} />
+        {deniedState}
+      </PageShell>
+    );
+  }
 
   if (compact) {
     return (

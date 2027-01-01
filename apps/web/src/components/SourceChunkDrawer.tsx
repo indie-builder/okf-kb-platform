@@ -1,13 +1,13 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as L from "lucide-react";
 import {
   type ComponentType,
   type ReactNode,
-  useCallback,
   useEffect,
   useRef,
   useState,
 } from "react";
-import { getPageContent, getSourceContent, listSourceChunks } from "@/api";
+import { ApiClientError, getApiConnectionScope } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import * as Dr from "@/components/ui/drawer";
@@ -19,6 +19,16 @@ import {
   SegmentedControlItem,
 } from "@/components/ui/segmented-control";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  isTerminalAccessError,
+  pageContentQuery,
+  purgeKbCache,
+  purgeQueryData,
+  qk,
+  recoverKbCache,
+  sourceChunksQuery,
+  sourceContentQuery,
+} from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import type * as T from "@/types";
 import {
@@ -40,8 +50,13 @@ interface SourceChunkDrawerProps {
   highlightLines?: SourceChunkHighlight | null;
   relatedPages?: T.OkfPageSummary[];
   onOpenPage?: (path: string) => void;
+  onKbAccessDenied?: () => void;
   onClose: () => void;
 }
+
+const isAccessDeniedError = (error: unknown) =>
+  error instanceof ApiClientError &&
+  (error.status === 401 || error.status === 403);
 
 const ic = (
   I: ComponentType<{ size?: number; className?: string }>,
@@ -184,34 +199,56 @@ function pageWindow(cur: number, total: number) {
 const lineTag = (r: SourceChunkHighlight) =>
   `L${r.from}${r.to !== r.from ? `-L${r.to}` : ""}`;
 
-const EMPTY = {
-  source: null as T.DataSource | null,
-  chunks: [] as T.SourceChunkItem[],
-  pagination: null as T.PaginationMeta | null,
-  loading: false,
-  error: null as string | null,
-  markdown: "",
-  title: "",
-};
-
 const CODE_CLS =
   "rounded-[8px] border border-border bg-surface-subtle px-3 py-2.5 font-mono text-[12px] leading-relaxed text-foreground";
 const HL_CLS =
   "bg-accent text-foreground shadow-[inset_0_0_0_1px_var(--accent-border)]";
 const CP_BTN = "size-6 text-muted-foreground hover:text-foreground";
 
-export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
-  const { config, kbId, sourceId, initialSource, highlightLines, onClose } = p;
+const EMPTY_UI_STATE: {
+  scope: string | null;
+  showChunks: boolean;
+  input: string;
+  applied: string;
+  page: number;
+} = {
+  scope: null,
+  showChunks: false,
+  input: "",
+  applied: "",
+  page: 1,
+};
 
-  const [st, setSt] = useState(() => ({
-    ...EMPTY,
-    source: initialSource ?? null,
-  }));
-  const [showChunks, setShowChunks] = useState(false);
-  const [qState, setQState] = useState({ input: "", applied: "", page: 1 });
+export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
+  const {
+    config,
+    kbId,
+    sourceId,
+    initialSource,
+    highlightLines,
+    onKbAccessDenied,
+    onClose,
+  } = p;
+  const queryClient = useQueryClient();
+  const onKbAccessDeniedRef = useRef(onKbAccessDenied);
+  onKbAccessDeniedRef.current = onKbAccessDenied;
+
+  const isOpen = sourceId !== null;
+  const activeSourceId = sourceId ?? "";
+  const raw = Boolean(sourceId && isRawPath(sourceId));
+  const scope = isOpen
+    ? `${getApiConnectionScope(config)}:${kbId}:${activeSourceId}`
+    : null;
+
+  const [uiState, setUiState] = useState(EMPTY_UI_STATE);
+  const [blockedScope, setBlockedScope] = useState<{
+    scope: string;
+    message: string;
+    denied: boolean;
+  } | null>(null);
+  const handledTerminalAtRef = useRef<Map<string, number>>(new Map());
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const reqSeq = useRef(0);
   const hlRef = useRef<HTMLElement | null>(null);
   const copyT = useRef<number | null>(null);
   const searchT = useRef<number | null>(null);
@@ -222,86 +259,260 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
     }
   };
 
-  useEffect(
-    () => () => {
-      stopT(copyT);
-      stopT(searchT);
-    },
-    [],
-  );
+  useEffect(() => {
+    setBlockedScope((prev) => (prev && prev.scope !== scope ? null : prev));
+    return () => stopT(searchT);
+  }, [scope]);
+  useEffect(() => () => stopT(copyT), []);
+  useEffect(() => {
+    if (isOpen) return;
+    stopT(searchT);
+    setBlockedScope(null);
+    setUiState((s) => (s === EMPTY_UI_STATE ? s : EMPTY_UI_STATE));
+  }, [isOpen]);
 
-  const load = useCallback(
-    async (id: string, page: number, q: string) => {
-      const seq = ++reqSeq.current;
-      setSt({ ...EMPTY, source: initialSource ?? null, loading: true });
-      try {
-        if (isRawPath(id)) {
-          const { page: file } = await getPageContent(config, kbId, id);
-          if (seq === reqSeq.current)
-            setSt({ ...EMPTY, title: file.title, markdown: file.markdown });
-        } else if (showChunks) {
-          const { source, chunks, pagination } = await listSourceChunks(
-            config,
-            kbId,
-            id,
-            {
-              page,
-              pageSize: 15,
-              q: q || undefined,
-            },
-          );
-          if (seq === reqSeq.current)
-            setSt({ ...EMPTY, source, chunks, pagination });
-        } else {
-          const { source, markdown } = await getSourceContent(config, kbId, id);
-          if (seq === reqSeq.current) setSt({ ...EMPTY, source, markdown });
-        }
-      } catch (err) {
-        if (seq === reqSeq.current)
-          setSt((prev) => ({
-            ...prev,
-            loading: false,
-            error: err instanceof Error ? err.message : "加载原文失败",
-          }));
-      }
-    },
-    [config, kbId, initialSource, showChunks],
+  const sameScope = isOpen && uiState.scope === scope;
+  const showChunks = sameScope ? uiState.showChunks : false;
+  const qState = sameScope
+    ? { input: uiState.input, applied: uiState.applied, page: uiState.page }
+    : { input: "", applied: "", page: 1 };
+  const scopeBlockedState =
+    scope && blockedScope?.scope === scope ? blockedScope : null;
+
+  const rawPageQuery = useQuery({
+    ...pageContentQuery(config, kbId, activeSourceId),
+    enabled: isOpen && raw && !scopeBlockedState,
+  });
+
+  const contentQuery = useQuery({
+    ...sourceContentQuery(config, kbId, activeSourceId),
+    enabled: isOpen && !raw && !showChunks && !scopeBlockedState,
+  });
+
+  const chunksQuery = useQuery({
+    ...sourceChunksQuery(config, kbId, activeSourceId, {
+      page: qState.page,
+      pageSize: 15,
+      q: qState.applied || undefined,
+    }),
+    enabled: isOpen && !raw && showChunks && !scopeBlockedState,
+  });
+
+  const rawPageBlocked =
+    isOpen &&
+    raw &&
+    !rawPageQuery.isFetching &&
+    rawPageQuery.isError &&
+    isTerminalAccessError(rawPageQuery.error);
+  const contentBlocked =
+    isOpen &&
+    !raw &&
+    !showChunks &&
+    !contentQuery.isFetching &&
+    contentQuery.isError &&
+    isTerminalAccessError(contentQuery.error);
+  const chunksBlocked =
+    isOpen &&
+    !raw &&
+    showChunks &&
+    !chunksQuery.isFetching &&
+    chunksQuery.isError &&
+    isTerminalAccessError(chunksQuery.error);
+
+  const terminalBlockedError = rawPageBlocked
+    ? rawPageQuery.error
+    : contentBlocked
+      ? contentQuery.error
+      : chunksBlocked
+        ? chunksQuery.error
+        : null;
+  const terminalBlockedAt = rawPageBlocked
+    ? rawPageQuery.errorUpdatedAt
+    : contentBlocked
+      ? contentQuery.errorUpdatedAt
+      : chunksBlocked
+        ? chunksQuery.errorUpdatedAt
+        : 0;
+  const terminalBlockedMessage =
+    terminalBlockedError instanceof Error
+      ? terminalBlockedError.message
+      : "加载原文失败";
+  const isScopeBlocked = Boolean(
+    scope && (scopeBlockedState || terminalBlockedError),
   );
 
   useEffect(() => {
-    stopT(searchT);
-    if (!sourceId) {
-      setSt(EMPTY);
-      setShowChunks(false);
+    if (!scope || !terminalBlockedError || terminalBlockedAt <= 0) return;
+    const errorKey = `${scope}:${raw ? "raw" : showChunks ? "chunks" : "content"}`;
+    if (terminalBlockedAt <= (handledTerminalAtRef.current.get(errorKey) ?? 0))
+      return;
+    handledTerminalAtRef.current.set(errorKey, terminalBlockedAt);
+    const denied = isAccessDeniedError(terminalBlockedError);
+    setBlockedScope((prev) =>
+      prev?.scope === scope &&
+      prev.message === terminalBlockedMessage &&
+      prev.denied === denied
+        ? prev
+        : { scope, message: terminalBlockedMessage, denied },
+    );
+    if (denied) {
+      purgeKbCache(queryClient, config, kbId);
+      onKbAccessDeniedRef.current?.();
       return;
     }
-    setQState({ input: "", applied: "", page: 1 });
-    void load(sourceId, 1, "");
-    return () => {
-      reqSeq.current += 1;
+    const pageContentKey = qk.pageContent(config, kbId, activeSourceId);
+    const sourceContentKey = qk.sourceContent(config, kbId, activeSourceId);
+    const sourceChunksKey = qk.sourceChunks(config, kbId, activeSourceId);
+    const purgeScopeCache = () => {
+      if (raw) purgeQueryData(queryClient, pageContentKey);
+      purgeQueryData(queryClient, sourceContentKey);
+      queryClient
+        .getQueryCache()
+        .findAll({ queryKey: sourceChunksKey })
+        .forEach((query) =>
+          query.setState({ data: undefined, dataUpdatedAt: 0 }),
+        );
     };
-  }, [sourceId, load]);
+    const cancelPromise = Promise.all([
+      queryClient.cancelQueries({ queryKey: pageContentKey, exact: true }),
+      queryClient.cancelQueries({ queryKey: sourceContentKey, exact: true }),
+      queryClient.cancelQueries({ queryKey: sourceChunksKey }),
+    ]);
+    purgeScopeCache();
+    void cancelPromise.then(purgeScopeCache);
+  }, [
+    scope,
+    raw,
+    showChunks,
+    terminalBlockedError,
+    terminalBlockedAt,
+    terminalBlockedMessage,
+    config,
+    kbId,
+    activeSourceId,
+    queryClient,
+  ]);
 
-  useEffect(() => {
-    if (highlightLines && st.markdown)
-      hlRef.current?.scrollIntoView({ block: "center" });
-  }, [highlightLines, st.markdown]);
+  const activeQuery = raw
+    ? rawPageQuery
+    : showChunks
+      ? chunksQuery
+      : contentQuery;
+  const hasActiveData =
+    isOpen && !isScopeBlocked && activeQuery.data !== undefined;
 
-  const runSearch = (q: string) => {
-    if (!sourceId) return;
-    setQState((s) => ({ ...s, applied: q, page: 1 }));
-    void load(sourceId, 1, q);
+  const contentSource = !isScopeBlocked ? contentQuery.data?.source : undefined;
+  const chunksSource = !isScopeBlocked ? chunksQuery.data?.source : undefined;
+  const source =
+    !isOpen || raw
+      ? null
+      : ((showChunks ? chunksSource : contentSource) ??
+        contentSource ??
+        chunksSource ??
+        initialSource ??
+        null);
+  const title =
+    isOpen && raw && !isScopeBlocked
+      ? (rawPageQuery.data?.page.title ?? "")
+      : "";
+  const markdown =
+    !isOpen || isScopeBlocked
+      ? ""
+      : raw
+        ? (rawPageQuery.data?.page.markdown ?? "")
+        : showChunks
+          ? ""
+          : (contentQuery.data?.markdown ?? "");
+  const chunks =
+    isOpen && !raw && showChunks && !isScopeBlocked
+      ? (chunksQuery.data?.chunks ?? [])
+      : [];
+  const pagination =
+    isOpen && !raw && showChunks && !isScopeBlocked
+      ? (chunksQuery.data?.pagination ?? null)
+      : null;
+  const loading =
+    isOpen &&
+    !isScopeBlocked &&
+    (activeQuery.isPending || (activeQuery.isFetching && !hasActiveData));
+  const activeErrorMessage =
+    activeQuery.error instanceof Error
+      ? activeQuery.error.message
+      : "加载原文失败";
+  const error = !isOpen
+    ? null
+    : isScopeBlocked
+      ? (scopeBlockedState?.message ?? terminalBlockedMessage)
+      : activeQuery.isError && !activeQuery.isFetching && !hasActiveData
+        ? activeErrorMessage
+        : null;
+  const refreshError =
+    isOpen &&
+    !isScopeBlocked &&
+    activeQuery.isError &&
+    !activeQuery.isFetching &&
+    hasActiveData
+      ? activeErrorMessage
+      : null;
+
+  const retryActiveQuery = () => {
+    const shouldRecoverKb =
+      Boolean(scopeBlockedState?.denied) ||
+      isAccessDeniedError(terminalBlockedError);
+    setBlockedScope(null);
+    if (shouldRecoverKb) {
+      void recoverKbCache(queryClient, config, kbId);
+    }
+    if (raw) {
+      void rawPageQuery.refetch();
+      return;
+    }
+    if (showChunks) {
+      queryClient.removeQueries({
+        queryKey: qk.sourceContent(config, kbId, activeSourceId),
+        predicate: (query) => query.state.status === "error",
+      });
+      void chunksQuery.refetch();
+      return;
+    }
+    queryClient.removeQueries({
+      queryKey: qk.sourceChunks(config, kbId, activeSourceId),
+      predicate: (query) => query.state.status === "error",
+    });
+    void contentQuery.refetch();
   };
 
-  const scheduleSearch = (raw: string) => {
-    setQState((s) => ({ ...s, input: raw }));
+  useEffect(() => {
+    if (highlightLines && markdown)
+      hlRef.current?.scrollIntoView({ block: "center" });
+  }, [highlightLines, markdown]);
+
+  const runSearch = (q: string) => {
+    if (!scope) return;
+    setUiState((s) => ({
+      scope,
+      showChunks: s.scope === scope ? s.showChunks : true,
+      input: s.scope === scope ? s.input : q,
+      applied: q,
+      page: 1,
+    }));
+  };
+
+  const scheduleSearch = (rawInput: string) => {
+    if (!scope) return;
     stopT(searchT);
-    if (!sourceId) return;
-    const q = raw.trim();
-    if (!q) {
-      if (qState.applied) runSearch("");
-      return;
-    }
+    const q = rawInput.trim();
+    setUiState((s) => {
+      const cur =
+        s.scope === scope
+          ? s
+          : { scope, showChunks: true, input: "", applied: "", page: 1 };
+      if (!q && cur.applied) {
+        return { ...cur, input: rawInput, applied: "", page: 1 };
+      }
+      return { ...cur, input: rawInput };
+    });
+    if (!q) return;
     searchT.current = window.setTimeout(() => runSearch(q), 300);
   };
 
@@ -319,8 +530,6 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
     }
   };
 
-  const { source, chunks, pagination, loading, error, markdown } = st;
-  const raw = Boolean(sourceId && isRawPath(sourceId));
   const lines = highlightLines ? markdown.split("\n") : [];
   const hasRange =
     highlightLines &&
@@ -425,7 +634,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
             variant="outline"
             size="xs"
             className="shrink-0 border-err-border bg-surface text-err hover:bg-err-bg"
-            onClick={() => void load(sourceId, qState.page, qState.applied)}
+            onClick={retryActiveQuery}
           >
             {ic(L.RefreshCw)}重试
           </Button>
@@ -477,7 +686,14 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
     <Dr.Drawer
       side="right"
       open={sourceId !== null}
-      onOpenChange={(o) => !o && onClose()}
+      onOpenChange={(o) => {
+        if (!o) {
+          stopT(searchT);
+          setBlockedScope(null);
+          setUiState(EMPTY_UI_STATE);
+          onClose();
+        }
+      }}
     >
       <Dr.DrawerBackdrop />
       <Dr.DrawerContent initialFocus="content" className="w-[min(780px,92vw)]">
@@ -498,9 +714,9 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
               <div className="flex items-center gap-2">
                 <Dr.DrawerTitle
                   className="truncate text-[14.5px] font-semibold text-foreground"
-                  title={source?.name || st.title || sourceId || "原文预览"}
+                  title={source?.name || title || sourceId || "原文预览"}
                 >
-                  {source?.name || st.title || sourceId || "原文预览"}
+                  {source?.name || title || sourceId || "原文预览"}
                 </Dr.DrawerTitle>
                 {source && source.status !== "ready" && (
                   <Badge
@@ -568,7 +784,29 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
             <SegmentedControl
               aria-label="原始资料视图"
               value={showChunks ? "chunks" : "full"}
-              onValueChange={(value) => setShowChunks(value === "chunks")}
+              onValueChange={(value) => {
+                stopT(searchT);
+                const nextShowChunks = value === "chunks";
+                if (nextShowChunks !== showChunks && activeSourceId) {
+                  if (nextShowChunks) {
+                    void queryClient.cancelQueries({
+                      queryKey: qk.sourceContent(config, kbId, activeSourceId),
+                      exact: true,
+                    });
+                  } else {
+                    void queryClient.cancelQueries({
+                      queryKey: qk.sourceChunks(config, kbId, activeSourceId),
+                    });
+                  }
+                }
+                setUiState({
+                  scope,
+                  showChunks: nextShowChunks,
+                  input: "",
+                  applied: "",
+                  page: 1,
+                });
+              }}
             >
               <SegmentedControlItem value="full">完整原文</SegmentedControlItem>
               <SegmentedControlItem value="chunks">
@@ -581,7 +819,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
               size="xs"
               variant="ghost"
               className="min-w-[88px] justify-center"
-              disabled={!markdown}
+              disabled={!markdown || isScopeBlocked}
               onClick={() => void copyText("full", markdown)}
             >
               {ic(copiedId === "full" ? L.Check : L.Copy)}
@@ -593,8 +831,14 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
                 className="flex min-w-40 flex-1 items-center"
                 onSubmit={(e) => {
                   e.preventDefault();
+                  if (isScopeBlocked) return;
                   stopT(searchT);
-                  runSearch(qState.input.trim());
+                  const q = qState.input.trim();
+                  if (q === qState.applied && qState.page === 1) {
+                    void chunksQuery.refetch();
+                    return;
+                  }
+                  runSearch(q);
                 }}
               >
                 <InputGroup className="h-7 max-w-sm flex-1 bg-surface">
@@ -602,6 +846,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
                   <Input
                     aria-label="搜索原文内容"
                     className="h-7 text-[12.5px]"
+                    disabled={isScopeBlocked}
                     value={qState.input}
                     onValueChange={scheduleSearch}
                     placeholder="搜索原文内容..."
@@ -620,6 +865,24 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
           )}
         </div>
 
+        {refreshError && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 border-b border-warn-border bg-warn-bg px-5 py-2 text-xs text-warn"
+          >
+            <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+              刷新失败，当前展示上次加载内容：{refreshError}
+            </span>
+            <Button
+              variant="outline"
+              size="xs"
+              className="shrink-0 border-warn-border bg-surface text-warn hover:bg-warn-bg"
+              onClick={() => void activeQuery.refetch()}
+            >
+              {ic(L.RefreshCw)}重试
+            </Button>
+          </div>
+        )}
         {highlightLines && markdown && !hasRange && (
           <div className="border-b border-warn-border bg-warn-bg px-5 py-2 text-xs text-warn">
             未找到引用的第 {lineTag(highlightLines)} 行，原文可能已更新。
@@ -637,10 +900,19 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
               aria-label="原文分页导航"
               page={pagination.page}
               pageCount={pagination.totalPages}
-              onPageChange={(next) => {
-                setQState((s) => ({ ...s, page: next }));
-                void load(sourceId, next, qState.applied);
-              }}
+              onPageChange={(next) =>
+                setUiState((s) =>
+                  s.scope === scope
+                    ? { ...s, page: next }
+                    : {
+                        scope,
+                        showChunks: true,
+                        input: "",
+                        applied: "",
+                        page: next,
+                      },
+                )
+              }
             >
               <Pg.PaginationList>
                 <Pg.PaginationItem>

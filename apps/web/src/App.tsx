@@ -1,4 +1,9 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import * as L from "lucide-react";
 import {
   type ComponentType,
@@ -42,8 +47,14 @@ import { AuthProvider, useAuth, usePermissions } from "@/lib/auth-context";
 import {
   clearAppQueryCache,
   healthReadyQuery,
+  invalidateKbData,
+  isTerminalAccessError,
   kbActivityQuery,
+  kbJobQuery,
+  purgeKbCache,
+  purgeQueryData,
   qk,
+  recoverKbCache,
   resetAppQueryState,
   workspaceKbsQuery,
   workspaceOverviewQuery,
@@ -182,6 +193,13 @@ const ico = (I: Icon, size = 15, className?: string) => (
 const isWorkspaceAccessError = (error: unknown) =>
   error instanceof api.ApiClientError &&
   (error.status === 403 || error.status === 404);
+
+const isAccessDeniedError = (error: unknown) =>
+  error instanceof api.ApiClientError &&
+  (error.status === 401 || error.status === 403);
+
+const isNotFoundError = (error: unknown) =>
+  error instanceof api.ApiClientError && error.status === 404;
 
 const isPlainLeftClick = (event: MouseEvent<HTMLElement>) =>
   event.button === 0 &&
@@ -573,15 +591,33 @@ function AppContent(p: {
     ...workspaceKbsQuery(config, wsId),
     enabled: kbsEnabled,
   });
+  const kbsBlocked = kbsEnabled && isTerminalAccessError(kbsQuery.error);
+  useEffect(() => {
+    if (kbsBlocked && kbsQuery.data !== undefined) {
+      purgeQueryData(queryClient, qk.workspaceKbs(config, wsId));
+    }
+  }, [kbsBlocked, kbsQuery.data, queryClient, config, wsId]);
   const kbs = useMemo(
     () =>
-      kbsEnabled
+      kbsEnabled && !kbsBlocked
         ? (kbsQuery.data ?? []).filter((kb) => kb.workspaceId === wsId)
         : [],
-    [kbsEnabled, kbsQuery.data, wsId],
+    [kbsEnabled, kbsBlocked, kbsQuery.data, wsId],
   );
   const loadingKbs = kbsEnabled && (kbsQuery.isLoading || kbsQuery.isFetching);
-  const kbFailed = kbsEnabled && kbsQuery.isError && !kbsQuery.isFetching;
+  const kbFailed = Boolean(
+    kbsEnabled &&
+    kbsQuery.isError &&
+    !kbsQuery.isFetching &&
+    (!kbsQuery.data || kbsBlocked),
+  );
+  const kbRefreshFailed = Boolean(
+    kbsEnabled &&
+    kbsQuery.isError &&
+    !kbsQuery.isFetching &&
+    Boolean(kbsQuery.data) &&
+    !kbsBlocked,
+  );
 
   const listedKb =
     route.section === "kb"
@@ -628,19 +664,86 @@ function AppContent(p: {
   );
 
   const deletedKbIdsRef = useRef(new Set<string>());
+  const connScope = api.getApiConnectionScope(config);
+  const kbActivityScope =
+    ready && activeKbId ? `${connScope}:${activeKbId}` : null;
+  const kbActivityScopeRef = useRef<string | null>(null);
+  kbActivityScopeRef.current = kbActivityScope;
+  const isDocVisibleRef = useRef(true);
+  const shellKbAccessDeniedRef = useRef(false);
+  const childOwnsActiveJobPollRef = useRef(false);
+  const blockedJobsStateRef = useRef<{
+    scope: string | null;
+    entries: Array<[string, "denied" | "not_found"]>;
+  }>({ scope: null, entries: [] });
+  const [shellKbDeniedState, setShellKbDeniedState] = useState<{
+    scope: string | null;
+    denied: boolean;
+  }>({ scope: null, denied: false });
+  const shellKbDenied =
+    shellKbDeniedState.scope === kbActivityScope && shellKbDeniedState.denied;
+  const activityClockRef = useRef(0);
+  const activityResponseStartedAtRef = useRef<{
+    scope: string | null;
+    startedAt: number;
+  }>({ scope: null, startedAt: 0 });
+  const nextActivityClock = useCallback(() => {
+    const next = Math.max(Date.now(), activityClockRef.current + 1);
+    activityClockRef.current = next;
+    return next;
+  }, []);
   const kbActivityEnabled = Boolean(
     ready &&
     activeKbId &&
     canKbRead &&
     !deletedKbIdsRef.current.has(activeKbId),
   );
+  const baseKbActivityQuery = kbActivityQuery(config, activeKbId ?? "");
   const kbActivityQ = useQuery({
-    ...kbActivityQuery(config, activeKbId ?? ""),
-    enabled: kbActivityEnabled,
+    ...baseKbActivityQuery,
+    queryFn: async (ctx) => {
+      const requestScope = kbActivityScope;
+      const startedAt = nextActivityClock();
+      const baseQueryFn = baseKbActivityQuery.queryFn;
+      if (typeof baseQueryFn !== "function") {
+        throw new Error("Missing kbActivity queryFn");
+      }
+      const result = await baseQueryFn(ctx);
+      if (!ctx.signal.aborted && kbActivityScopeRef.current === requestScope) {
+        activityResponseStartedAtRef.current = {
+          scope: requestScope,
+          startedAt,
+        };
+      }
+      return result;
+    },
+    enabled: kbActivityEnabled && !shellKbDenied,
+    refetchInterval: (query) => {
+      if (
+        !kbActivityScopeRef.current ||
+        !isDocVisibleRef.current ||
+        shellKbAccessDeniedRef.current ||
+        isTerminalAccessError(query.state.error)
+      ) {
+        return false;
+      }
+      const blockedNotFound =
+        blockedJobsStateRef.current.scope === kbActivityScopeRef.current
+          ? new Set(
+              blockedJobsStateRef.current.entries
+                .filter(([, reason]) => reason === "not_found")
+                .map(([id]) => id),
+            )
+          : null;
+      if (!blockedNotFound?.size) return false;
+      const currentActiveId = query.state.data?.activeJobId;
+      const hasUnresolvedNotFoundActivity =
+        query.state.status === "error" ||
+        Boolean(currentActiveId && blockedNotFound.has(currentActiveId));
+      return hasUnresolvedNotFoundActivity ? 15_000 : false;
+    },
+    refetchIntervalInBackground: false,
   });
-  const kbMeta = kbActivityEnabled
-    ? (kbActivityQ.data ?? EMPTY_META)
-    : EMPTY_META;
 
   useEffect(() => {
     if (!deletedKbIdsRef.current.size) return;
@@ -648,7 +751,7 @@ function AppContent(p: {
       .filter((deletedId) => deletedId !== activeKbId)
       .forEach((deletedId) => {
         queryClient.removeQueries({
-          queryKey: qk.kbActivity(config, deletedId),
+          queryKey: qk.kb(config, deletedId),
         });
         deletedKbIdsRef.current.delete(deletedId);
       });
@@ -936,68 +1039,1108 @@ function AppContent(p: {
     wsId,
   ]);
 
+  const [isDocVisible, setIsDocVisible] = useState(
+    () =>
+      typeof document === "undefined" || document.visibilityState === "visible",
+  );
+  isDocVisibleRef.current = isDocVisible;
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVis = () => setIsDocVisible(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+
+  const [trackedActiveState, setTrackedActiveState] = useState<{
+    scope: string | null;
+    ids: string[];
+  }>({ scope: null, ids: [] });
+  const [blockedJobsState, setBlockedJobsState] = useState<{
+    scope: string | null;
+    entries: Array<[string, "denied" | "not_found"]>;
+  }>({ scope: null, entries: [] });
+  const [completedJobIdsState, setCompletedJobIdsState] = useState<{
+    scope: string | null;
+    ids: string[];
+  }>({ scope: null, ids: [] });
+  const trackedActiveStateRef = useRef(trackedActiveState);
+  trackedActiveStateRef.current = trackedActiveState;
+  blockedJobsStateRef.current = blockedJobsState;
+  const [completedJob, setCompletedJob] = useState<{
+    kbId: string;
+    notice: { jobIds: string[]; seq: number };
+  } | null>(null);
+  const completedScopeRef = useRef<string | null>(null);
+  const handledCompletedJobIdsRef = useRef(new Set<string>());
+  const prevActiveJobRef = useRef<{
+    scope: string;
+    jobId: string | null;
+  } | null>(null);
+  const trackedSeededAtRef = useRef(0);
+  const lastProcessedActivityAtRef = useRef(0);
+  const reconciledNotFoundActivityIdsRef = useRef(new Set<string>());
+  const lastShellDeniedSigRef = useRef("");
+  const shellDeniedActivityUpdateCountRef = useRef(0);
+
+  const trackedActiveJobIds = useMemo(
+    () =>
+      trackedActiveState.scope === kbActivityScope
+        ? trackedActiveState.ids
+        : [],
+    [trackedActiveState, kbActivityScope],
+  );
+  const completedJobIds = useMemo<ReadonlySet<string>>(
+    () =>
+      new Set(
+        completedJobIdsState.scope === kbActivityScope
+          ? completedJobIdsState.ids
+          : [],
+      ),
+    [completedJobIdsState, kbActivityScope],
+  );
+  const blockedJobs = useMemo<ReadonlyMap<string, "denied" | "not_found">>(
+    () =>
+      new Map(
+        blockedJobsState.scope === kbActivityScope
+          ? blockedJobsState.entries
+          : [],
+      ),
+    [blockedJobsState, kbActivityScope],
+  );
+  const blockedJobIdsKey =
+    blockedJobsState.scope === kbActivityScope
+      ? blockedJobsState.entries.map(([id]) => id).join("|")
+      : "";
+
+  const handleJobCompleted = useCallback(
+    (jobId: string) => {
+      handledCompletedJobIdsRef.current.add(jobId);
+      if (kbActivityScope) {
+        setCompletedJobIdsState((prev) => {
+          const base = prev.scope === kbActivityScope ? prev.ids : [];
+          if (base.includes(jobId)) {
+            return prev.scope === kbActivityScope
+              ? prev
+              : { scope: kbActivityScope, ids: base };
+          }
+          return { scope: kbActivityScope, ids: [...base, jobId] };
+        });
+      }
+      setTrackedActiveState((prev) =>
+        prev.ids.includes(jobId)
+          ? { ...prev, ids: prev.ids.filter((id) => id !== jobId) }
+          : prev,
+      );
+    },
+    [kbActivityScope],
+  );
+
+  const handleBlockJob = useCallback(
+    (jobId: string, reason: "denied" | "not_found") => {
+      if (!kbActivityScope || !jobId) return;
+      setBlockedJobsState((prev) => {
+        const base = prev.scope === kbActivityScope ? prev.entries : [];
+        const map = new Map(base);
+        if (prev.scope === kbActivityScope && map.get(jobId) === reason) {
+          return prev;
+        }
+        map.set(jobId, reason);
+        return { scope: kbActivityScope, entries: [...map.entries()] };
+      });
+    },
+    [kbActivityScope],
+  );
+
+  const handleClearBlockedJobs = useCallback(
+    (jobIds?: readonly string[]) => {
+      if (!kbActivityScope) return;
+      const clearAll = !jobIds || jobIds.length === 0;
+      if (clearAll) {
+        reconciledNotFoundActivityIdsRef.current.clear();
+        lastShellDeniedSigRef.current = "";
+        setShellKbDeniedState({ scope: kbActivityScope, denied: false });
+        if (shellKbAccessDeniedRef.current && activeKbId) {
+          void queryClient.resetQueries({
+            queryKey: qk.kbActivity(config, activeKbId),
+            exact: true,
+          });
+        }
+      } else {
+        for (const id of jobIds) {
+          reconciledNotFoundActivityIdsRef.current.delete(id);
+        }
+      }
+      setBlockedJobsState((prev) => {
+        if (prev.scope !== kbActivityScope || prev.entries.length === 0) {
+          return prev;
+        }
+        if (clearAll) {
+          return { scope: kbActivityScope, entries: [] };
+        }
+        const toClear = new Set(jobIds);
+        const next = prev.entries.filter(([id]) => !toClear.has(id));
+        return next.length === prev.entries.length
+          ? prev
+          : { scope: kbActivityScope, entries: next };
+      });
+    },
+    [kbActivityScope, activeKbId, config, queryClient],
+  );
+
+  const notifyShellKbAccessDenied = useCallback(() => {
+    if (!kbActivityScope || !activeKbId) return;
+    shellDeniedActivityUpdateCountRef.current =
+      queryClient.getQueryState(qk.kbActivity(config, activeKbId))
+        ?.dataUpdateCount ?? 0;
+    setShellKbDeniedState((prev) =>
+      prev.scope === kbActivityScope && prev.denied
+        ? prev
+        : { scope: kbActivityScope, denied: true },
+    );
+    const cachedActiveJobId = queryClient.getQueryData<T.KbActivity>(
+      qk.kbActivity(config, activeKbId),
+    )?.activeJobId;
+    const trackedIds = [
+      ...new Set([
+        ...(trackedActiveStateRef.current.scope === kbActivityScope
+          ? trackedActiveStateRef.current.ids
+          : []),
+        ...(blockedJobsStateRef.current.scope === kbActivityScope
+          ? blockedJobsStateRef.current.entries.map(([id]) => id)
+          : []),
+        ...(cachedActiveJobId ? [cachedActiveJobId] : []),
+      ]),
+    ];
+    purgeKbCache(queryClient, config, activeKbId, trackedIds);
+  }, [kbActivityScope, activeKbId, queryClient, config]);
+
+  const handleRetryKbAccess = useCallback(() => {
+    if (!kbActivityScope || !activeKbId) return;
+    lastShellDeniedSigRef.current = "";
+    reconciledNotFoundActivityIdsRef.current.clear();
+    const deniedJobIds =
+      blockedJobsStateRef.current.scope === kbActivityScope
+        ? blockedJobsStateRef.current.entries
+            .filter(([, reason]) => reason === "denied")
+            .map(([id]) => id)
+        : [];
+    for (const id of deniedJobIds) {
+      queryClient.removeQueries({
+        queryKey: qk.kbJob(config, id),
+        exact: true,
+      });
+    }
+    if (deniedJobIds.length > 0) {
+      setBlockedJobsState((prev) => {
+        if (prev.scope !== kbActivityScope) return prev;
+        const next = prev.entries.filter(([, reason]) => reason !== "denied");
+        return next.length === prev.entries.length
+          ? prev
+          : { scope: kbActivityScope, entries: next };
+      });
+    }
+    setShellKbDeniedState({ scope: kbActivityScope, denied: false });
+    void queryClient.resetQueries({
+      queryKey: qk.kbActivity(config, activeKbId),
+      exact: true,
+    });
+    void recoverKbCache(queryClient, config, activeKbId);
+  }, [kbActivityScope, activeKbId, config, queryClient]);
+
+  useEffect(() => {
+    if (!kbActivityScope || !blockedJobIdsKey) return;
+    const ids = blockedJobIdsKey.split("|");
+    const cache = queryClient.getQueryCache();
+    const keyById = new Map(ids.map((id) => [id, qk.kbJob(config, id)]));
+    const matchesKey = (a: readonly unknown[], b: readonly unknown[]) =>
+      a.length === b.length && b.every((part, idx) => a[idx] === part);
+    const alreadyUnblocked = ids.filter((id) => {
+      const key = keyById.get(id);
+      if (!key) return false;
+      const entry = cache.find({ queryKey: key, exact: true });
+      return entry?.state.status === "success";
+    });
+    if (alreadyUnblocked.length > 0) {
+      const unblockedSet = new Set(alreadyUnblocked);
+      setBlockedJobsState((prev) => {
+        if (prev.scope !== kbActivityScope) return prev;
+        const next = prev.entries.filter(([id]) => !unblockedSet.has(id));
+        return next.length === prev.entries.length
+          ? prev
+          : { scope: kbActivityScope, entries: next };
+      });
+    }
+    return cache.subscribe((event) => {
+      if (event.type !== "updated" || event.query.state.status !== "success") {
+        return;
+      }
+      for (const [id, key] of keyById) {
+        if (matchesKey(event.query.queryKey, key)) {
+          setBlockedJobsState((prev) => {
+            if (
+              prev.scope !== kbActivityScope ||
+              !prev.entries.some(([entryId]) => entryId === id)
+            ) {
+              return prev;
+            }
+            return {
+              scope: kbActivityScope,
+              entries: prev.entries.filter(([entryId]) => entryId !== id),
+            };
+          });
+          break;
+        }
+      }
+    });
+  }, [kbActivityScope, blockedJobIdsKey, config, queryClient]);
+
+  const childOwnsActiveJobPoll = Boolean(
+    activeKbId &&
+    activeKb &&
+    route.section === "kb" &&
+    route.kbId === activeKbId &&
+    canKbRead &&
+    (route.kbView === "jobs" ||
+      route.kbView === "sources" ||
+      (route.kbView === "quality" && canQual) ||
+      (route.kbView === "feedback" && canFb)),
+  );
+  const polledActiveJobIds = useMemo(
+    () =>
+      ready && activeKbId && !childOwnsActiveJobPoll && !shellKbDenied
+        ? trackedActiveJobIds.filter(
+            (id) => !blockedJobs.has(id) && !completedJobIds.has(id),
+          )
+        : [],
+    [
+      ready,
+      activeKbId,
+      childOwnsActiveJobPoll,
+      shellKbDenied,
+      trackedActiveJobIds,
+      blockedJobs,
+      completedJobIds,
+    ],
+  );
+  const activeJobQueries = useQueries({
+    queries: polledActiveJobIds.map((jobId) =>
+      queryOptions({
+        ...kbJobQuery(config, jobId),
+        enabled: isDocVisible && !shellKbDenied,
+        refetchInterval: (query) => {
+          if (isTerminalAccessError(query.state.error)) return false;
+          const st = query.state.data?.status;
+          if (st && !ACTIVE_JOBS.has(st)) return false;
+          return 3_000;
+        },
+        refetchIntervalInBackground: false,
+      }),
+    ),
+  });
+
+  const kbActivityAccessDenied =
+    kbActivityEnabled &&
+    !kbActivityQ.isFetching &&
+    isAccessDeniedError(kbActivityQ.error);
+  const shellActiveJobAccessDenied =
+    !childOwnsActiveJobPoll &&
+    activeJobQueries.some((q) => !q.isFetching && isAccessDeniedError(q.error));
+  const shellKbAccessDenied =
+    shellKbDenied || kbActivityAccessDenied || shellActiveJobAccessDenied;
+  shellKbAccessDeniedRef.current = shellKbAccessDenied;
+
+  const kbMeta =
+    kbActivityEnabled &&
+    !shellKbAccessDenied &&
+    !isTerminalAccessError(kbActivityQ.error)
+      ? (kbActivityQ.data ?? EMPTY_META)
+      : EMPTY_META;
+  const isJobTerminalInCache = useCallback(
+    (jobId: string) => {
+      if (
+        completedJobIds.has(jobId) ||
+        handledCompletedJobIdsRef.current.has(jobId)
+      ) {
+        return true;
+      }
+      if (activeKbId) {
+        const cachedJobs = queryClient.getQueryData<{
+          jobs: T.CompileJob[];
+          total: number;
+        }>(qk.kbJobs(config, activeKbId))?.jobs;
+        const matched = cachedJobs?.find((j) => j.id === jobId);
+        if (matched && !ACTIVE_JOBS.has(matched.status)) {
+          return true;
+        }
+      }
+      const cachedDetail = queryClient.getQueryData<T.CompileJob>(
+        qk.kbJob(config, jobId),
+      );
+      return Boolean(cachedDetail && !ACTIVE_JOBS.has(cachedDetail.status));
+    },
+    [activeKbId, completedJobIds, config, queryClient],
+  );
+  const rawActiveJobId =
+    ready && activeKbId ? (kbMeta.activeJobId ?? null) : null;
+  const primaryActiveJobId =
+    rawActiveJobId && !isJobTerminalInCache(rawActiveJobId)
+      ? rawActiveJobId
+      : null;
+  const canUseTrackedFallback = Boolean(
+    !primaryActiveJobId &&
+    ready &&
+    activeKbId &&
+    kbActivityEnabled &&
+    !shellKbAccessDenied &&
+    !isTerminalAccessError(kbActivityQ.error) &&
+    trackedActiveJobIds.length > 0,
+  );
+  const polledActiveJobQueryById = canUseTrackedFallback
+    ? new Map(
+        polledActiveJobIds.map((jobId, idx) => [jobId, activeJobQueries[idx]]),
+      )
+    : null;
+  const cachedJobsForFallback =
+    canUseTrackedFallback && activeKbId
+      ? queryClient.getQueryData<{ jobs: T.CompileJob[]; total: number }>(
+          qk.kbJobs(config, activeKbId),
+        )?.jobs
+      : undefined;
+  const activeTrackedJobIds = canUseTrackedFallback
+    ? trackedActiveJobIds.filter((jobId) => {
+        if (blockedJobs.has(jobId) || isJobTerminalInCache(jobId)) {
+          return false;
+        }
+        const polledQuery = polledActiveJobQueryById?.get(jobId);
+        if (
+          polledQuery &&
+          !polledQuery.isFetching &&
+          isTerminalAccessError(polledQuery.error)
+        ) {
+          return false;
+        }
+        if (polledQuery?.data) {
+          return ACTIVE_JOBS.has(polledQuery.data.status);
+        }
+        const cachedDetail = queryClient.getQueryData<T.CompileJob>(
+          qk.kbJob(config, jobId),
+        );
+        if (cachedDetail) {
+          return ACTIVE_JOBS.has(cachedDetail.status);
+        }
+        const matchedJob = cachedJobsForFallback?.find((j) => j.id === jobId);
+        return Boolean(matchedJob && ACTIVE_JOBS.has(matchedJob.status));
+      })
+    : [];
+  const activeJobId =
+    primaryActiveJobId ??
+    activeTrackedJobIds[activeTrackedJobIds.length - 1] ??
+    null;
+
+  const terminalPolledJobIdsKey = polledActiveJobIds
+    .filter((id, idx) => {
+      const data = activeJobQueries[idx]?.data;
+      return (
+        data !== undefined &&
+        data.id === id &&
+        !ACTIVE_JOBS.has(data.status) &&
+        !handledCompletedJobIdsRef.current.has(id)
+      );
+    })
+    .join("|");
+  const hasPendingPolledCompletion =
+    ready && !childOwnsActiveJobPoll && Boolean(terminalPolledJobIdsKey);
+
+  const newlyBlockedEntriesKey = polledActiveJobIds
+    .flatMap((id, idx) => {
+      const q = activeJobQueries[idx];
+      if (!q || q.isFetching || !q.error) return [];
+      if (isAccessDeniedError(q.error)) return [`${id}:denied`];
+      if (isNotFoundError(q.error)) return [`${id}:not_found`];
+      return [];
+    })
+    .join("|");
+
+  useEffect(() => {
+    if (!kbActivityScope || !newlyBlockedEntriesKey) return;
+    const pairs = newlyBlockedEntriesKey.split("|").map((raw) => {
+      const sep = raw.lastIndexOf(":");
+      return [
+        raw.slice(0, sep),
+        raw.slice(sep + 1) as "denied" | "not_found",
+      ] as const;
+    });
+    const notFoundIds = pairs
+      .filter(([, reason]) => reason === "not_found")
+      .map(([id]) => id);
+    for (const id of notFoundIds) {
+      purgeQueryData(queryClient, qk.kbJob(config, id));
+    }
+    const prevBlocked = blockedJobsStateRef.current;
+    const mergeBlocked = (prev: typeof prevBlocked) => {
+      const base = prev.scope === kbActivityScope ? prev.entries : [];
+      const map = new Map(base);
+      let changed = prev.scope !== kbActivityScope;
+      for (const [id, reason] of pairs) {
+        if (map.get(id) !== reason) {
+          map.set(id, reason);
+          changed = true;
+        }
+      }
+      return changed
+        ? { scope: kbActivityScope, entries: [...map.entries()] }
+        : prev;
+    };
+    const nextState = mergeBlocked(prevBlocked);
+    if (nextState !== prevBlocked) {
+      blockedJobsStateRef.current = nextState;
+      setBlockedJobsState((prev) =>
+        prev === prevBlocked ? nextState : mergeBlocked(prev),
+      );
+    }
+    if (
+      activeKbId &&
+      notFoundIds.length > 0 &&
+      !shellKbAccessDeniedRef.current &&
+      !hasPendingPolledCompletion
+    ) {
+      const idsToReconcile = notFoundIds.filter(
+        (id) => !reconciledNotFoundActivityIdsRef.current.has(id),
+      );
+      if (idsToReconcile.length > 0) {
+        const activityState = queryClient.getQueryState<T.KbActivity>(
+          qk.kbActivity(config, activeKbId),
+        );
+        if (!isTerminalAccessError(activityState?.error)) {
+          for (const id of idsToReconcile) {
+            reconciledNotFoundActivityIdsRef.current.add(id);
+          }
+          const reconcileScope = kbActivityScope;
+          void queryClient
+            .invalidateQueries({
+              queryKey: qk.kbActivity(config, activeKbId),
+              exact: true,
+            })
+            .finally(() => {
+              if (completedScopeRef.current !== reconcileScope) return;
+              const nextState = queryClient.getQueryState<T.KbActivity>(
+                qk.kbActivity(config, activeKbId),
+              );
+              for (const id of idsToReconcile) {
+                if (
+                  nextState?.status !== "success" ||
+                  nextState.data?.activeJobId === id
+                ) {
+                  reconciledNotFoundActivityIdsRef.current.delete(id);
+                }
+              }
+            });
+        }
+      }
+    }
+  }, [
+    kbActivityScope,
+    activeKbId,
+    newlyBlockedEntriesKey,
+    hasPendingPolledCompletion,
+    queryClient,
+    config,
+  ]);
+
+  const shellDeniedParts: string[] = [];
+  if (kbActivityAccessDenied) {
+    shellDeniedParts.push(
+      `activity:${kbActivityQ.errorUpdatedAt}:${kbActivityQ.errorUpdateCount}`,
+    );
+  }
+  if (!childOwnsActiveJobPoll) {
+    polledActiveJobIds.forEach((jobId, idx) => {
+      const q = activeJobQueries[idx];
+      if (q && !q.isFetching && isAccessDeniedError(q.error)) {
+        shellDeniedParts.push(
+          `job:${jobId}:${q.errorUpdatedAt}:${q.errorUpdateCount}`,
+        );
+      }
+    });
+  }
+  const shellDeniedSig = shellDeniedParts.join("|");
+
+  const kbActivityDataUpdateCount = activeKbId
+    ? (queryClient.getQueryState(qk.kbActivity(config, activeKbId))
+        ?.dataUpdateCount ?? 0)
+    : 0;
+
+  useEffect(() => {
+    if (
+      !kbActivityScope ||
+      !activeKbId ||
+      !shellDeniedSig ||
+      shellDeniedSig === lastShellDeniedSigRef.current
+    ) {
+      return;
+    }
+    lastShellDeniedSigRef.current = shellDeniedSig;
+    shellDeniedActivityUpdateCountRef.current = kbActivityDataUpdateCount;
+    setShellKbDeniedState({ scope: kbActivityScope, denied: true });
+    const trackedIds = [
+      ...new Set([
+        ...(trackedActiveStateRef.current.scope === kbActivityScope
+          ? trackedActiveStateRef.current.ids
+          : []),
+        ...(blockedJobsStateRef.current.scope === kbActivityScope
+          ? blockedJobsStateRef.current.entries.map(([id]) => id)
+          : []),
+        ...(kbActivityQ.data?.activeJobId
+          ? [kbActivityQ.data.activeJobId]
+          : []),
+      ]),
+    ];
+    purgeKbCache(queryClient, config, activeKbId, trackedIds);
+  }, [
+    kbActivityScope,
+    activeKbId,
+    shellDeniedSig,
+    kbActivityDataUpdateCount,
+    kbActivityQ.data?.activeJobId,
+    queryClient,
+    config,
+  ]);
+
+  useEffect(() => {
+    if (
+      !kbActivityScope ||
+      !kbActivityEnabled ||
+      kbActivityQ.status !== "success" ||
+      kbActivityDataUpdateCount <= shellDeniedActivityUpdateCountRef.current
+    ) {
+      return;
+    }
+    setShellKbDeniedState((prev) =>
+      prev.scope === kbActivityScope && prev.denied
+        ? { scope: kbActivityScope, denied: false }
+        : prev,
+    );
+  }, [
+    kbActivityScope,
+    kbActivityEnabled,
+    kbActivityQ.status,
+    kbActivityQ.dataUpdatedAt,
+    kbActivityDataUpdateCount,
+  ]);
+
+  const prevShellKbAccessDeniedRef = useRef<{
+    scope: string | null;
+    denied: boolean;
+  }>({ scope: null, denied: false });
+
+  useEffect(() => {
+    const prev = prevShellKbAccessDeniedRef.current;
+    prevShellKbAccessDeniedRef.current = {
+      scope: kbActivityScope,
+      denied: shellKbAccessDenied,
+    };
+    if (
+      !activeKbId ||
+      !kbActivityScope ||
+      prev.scope !== kbActivityScope ||
+      !prev.denied ||
+      shellKbAccessDenied
+    ) {
+      return;
+    }
+    void recoverKbCache(queryClient, config, activeKbId);
+  }, [activeKbId, kbActivityScope, shellKbAccessDenied, queryClient, config]);
+
+  childOwnsActiveJobPollRef.current = childOwnsActiveJobPoll;
+  const polledActiveJobIdsRef = useRef(polledActiveJobIds);
+  polledActiveJobIdsRef.current = polledActiveJobIds;
+  const activeJobIdRef = useRef(activeJobId);
+  activeJobIdRef.current = activeJobId;
+  const lastWakeAtRef = useRef(0);
+
   useEffect(() => {
     if (!kbActivityEnabled || !activeKbId) return;
-    let lastWakeAt = 0;
+    let cancelled = false;
     const onWake = () => {
       if (document.visibilityState !== "visible") return;
       const now = Date.now();
-      if (now - lastWakeAt < 250) return;
-      lastWakeAt = now;
-      void queryClient.invalidateQueries({
-        queryKey: qk.kbActivity(config, activeKbId),
+      if (now - lastWakeAtRef.current < 250) return;
+      lastWakeAtRef.current = now;
+      const isActivityBlocked = () =>
+        shellKbAccessDeniedRef.current ||
+        isTerminalAccessError(
+          queryClient.getQueryState(qk.kbActivity(config, activeKbId))?.error,
+        );
+      if (childOwnsActiveJobPollRef.current) {
+        const blockedEntries =
+          blockedJobsStateRef.current.scope === kbActivityScope
+            ? blockedJobsStateRef.current.entries
+            : [];
+        const blockedSet = new Set(blockedEntries.map(([id]) => id));
+        const hasBlockedNotFound = blockedEntries.some(
+          ([, reason]) => reason === "not_found",
+        );
+        const hasCachedActiveJob =
+          queryClient
+            .getQueryData<{ jobs: T.CompileJob[]; total: number }>(
+              qk.kbJobs(config, activeKbId),
+            )
+            ?.jobs.some((j) => {
+              if (
+                !ACTIVE_JOBS.has(j.status) ||
+                handledCompletedJobIdsRef.current.has(j.id) ||
+                blockedSet.has(j.id)
+              ) {
+                return false;
+              }
+              const detail = queryClient.getQueryData<T.CompileJob>(
+                qk.kbJob(config, j.id),
+              );
+              return !detail || ACTIVE_JOBS.has(detail.status);
+            }) ?? false;
+        if (
+          !activeJobIdRef.current &&
+          !hasCachedActiveJob &&
+          !hasBlockedNotFound &&
+          !isActivityBlocked()
+        ) {
+          void queryClient.invalidateQueries({
+            queryKey: qk.kbActivity(config, activeKbId),
+          });
+        }
+        return;
+      }
+      if (shellKbAccessDeniedRef.current) return;
+      const wakeIds = polledActiveJobIdsRef.current.filter(
+        (id) =>
+          !isTerminalAccessError(
+            queryClient.getQueryState(qk.kbJob(config, id))?.error,
+          ),
+      );
+      if (!wakeIds.length) {
+        if (!isActivityBlocked()) {
+          void queryClient.invalidateQueries({
+            queryKey: qk.kbActivity(config, activeKbId),
+          });
+        }
+        return;
+      }
+      void Promise.all(
+        wakeIds.map((id) =>
+          queryClient
+            .fetchQuery({ ...kbJobQuery(config, id), staleTime: 0 })
+            .catch(() => undefined),
+        ),
+      ).then(() => {
+        if (cancelled || childOwnsActiveJobPollRef.current) return;
+        const anyTerminalOrError = wakeIds.some((id) => {
+          const state = queryClient.getQueryState<T.CompileJob>(
+            qk.kbJob(config, id),
+          );
+          if (!state) return false;
+          if (isTerminalAccessError(state.error)) return true;
+          return (
+            state.data !== undefined && !ACTIVE_JOBS.has(state.data.status)
+          );
+        });
+        if (!anyTerminalOrError && !isActivityBlocked()) {
+          void queryClient.invalidateQueries({
+            queryKey: qk.kbActivity(config, activeKbId),
+          });
+        }
       });
     };
     window.addEventListener("focus", onWake);
     document.addEventListener("visibilitychange", onWake);
     return () => {
+      cancelled = true;
       window.removeEventListener("focus", onWake);
       document.removeEventListener("visibilitychange", onWake);
     };
-  }, [kbActivityEnabled, activeKbId, queryClient, config]);
+  }, [kbActivityEnabled, activeKbId, kbActivityScope, queryClient, config]);
 
   useEffect(() => {
-    const jobId = kbMeta.activeJobId;
-    if (!ready || !activeKbId || !jobId) return;
-    let off = false;
-    let busy = false;
-    const poll = async () => {
-      if (off || busy || document.hidden) return;
-      busy = true;
-      try {
-        const job = await api.getJob(config, jobId);
-        if (!off && !ACTIVE_JOBS.has(job.status)) {
-          queryClient.setQueryData<T.KbActivity>(
-            qk.kbActivity(config, activeKbId),
-            (prev) => (prev ? { ...prev, activeJobId: null } : prev),
-          );
-          refreshBadges();
-        }
-      } catch {
-        return;
-      } finally {
-        busy = false;
+    if (
+      !ready ||
+      !activeKbId ||
+      !kbActivityScope ||
+      childOwnsActiveJobPoll ||
+      !terminalPolledJobIdsKey
+    ) {
+      return;
+    }
+    const finishedIds = terminalPolledJobIdsKey
+      .split("|")
+      .filter((id) => !handledCompletedJobIdsRef.current.has(id));
+    if (!finishedIds.length) return;
+    const finishedSet = new Set(finishedIds);
+    for (const id of finishedIds) {
+      handledCompletedJobIdsRef.current.add(id);
+    }
+    setCompletedJobIdsState((prev) => {
+      const base = prev.scope === kbActivityScope ? prev.ids : [];
+      const next = new Set(base);
+      for (const id of finishedIds) next.add(id);
+      if (prev.scope === kbActivityScope && next.size === base.length) {
+        return prev;
       }
-    };
-    const t = window.setInterval(() => void poll(), 3000);
-    const onVis = () => {
-      if (document.visibilityState === "visible") void poll();
-    };
-    window.addEventListener("focus", onVis);
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      off = true;
-      window.clearInterval(t);
-      window.removeEventListener("focus", onVis);
-      document.removeEventListener("visibilitychange", onVis);
-    };
+      return { scope: kbActivityScope, ids: [...next] };
+    });
+    const currentTracked =
+      trackedActiveStateRef.current.scope === kbActivityScope
+        ? trackedActiveStateRef.current.ids
+        : [];
+    const remainingIds = currentTracked.filter((id) => !finishedSet.has(id));
+    setTrackedActiveState({ scope: kbActivityScope, ids: remainingIds });
+    const blockedSet =
+      blockedJobsStateRef.current.scope === kbActivityScope
+        ? new Set(blockedJobsStateRef.current.entries.map(([id]) => id))
+        : new Set<string>();
+    const nextActiveId =
+      remainingIds
+        .filter(
+          (id) =>
+            !blockedSet.has(id) &&
+            !isJobTerminalInCache(id) &&
+            !isTerminalAccessError(
+              queryClient.getQueryState(qk.kbJob(config, id))?.error,
+            ),
+        )
+        .at(-1) ?? null;
+    const prevActivityAt = queryClient.getQueryState(
+      qk.kbActivity(config, activeKbId),
+    )?.dataUpdatedAt;
+    queryClient.setQueryData<T.KbActivity>(
+      qk.kbActivity(config, activeKbId),
+      (prev) => {
+        if (!prev?.activeJobId || !finishedSet.has(prev.activeJobId)) {
+          return prev;
+        }
+        return {
+          ...prev,
+          activeJobId: nextActiveId,
+        };
+      },
+      prevActivityAt && prevActivityAt > 0
+        ? { updatedAt: prevActivityAt }
+        : undefined,
+    );
+    setCompletedJob((prev) => ({
+      kbId: activeKbId,
+      notice: {
+        jobIds: finishedIds,
+        seq: (prev?.notice.seq ?? 0) + 1,
+      },
+    }));
+    void invalidateKbData(
+      queryClient,
+      config,
+      activeKbId,
+      activeKb?.workspaceId ?? wsId,
+    );
   }, [
     ready,
     activeKbId,
-    kbMeta.activeJobId,
+    activeKb?.workspaceId,
+    wsId,
+    kbActivityScope,
+    childOwnsActiveJobPoll,
+    terminalPolledJobIdsKey,
+    isJobTerminalInCache,
     config,
     queryClient,
-    refreshBadges,
+  ]);
+
+  useEffect(() => {
+    if (completedScopeRef.current !== kbActivityScope) {
+      completedScopeRef.current = kbActivityScope;
+      handledCompletedJobIdsRef.current.clear();
+      prevActiveJobRef.current = null;
+      trackedSeededAtRef.current = 0;
+      lastProcessedActivityAtRef.current = 0;
+      if (activityResponseStartedAtRef.current.scope !== kbActivityScope) {
+        activityResponseStartedAtRef.current = {
+          scope: kbActivityScope,
+          startedAt: 0,
+        };
+      }
+      reconciledNotFoundActivityIdsRef.current.clear();
+      lastShellDeniedSigRef.current = "";
+      shellDeniedActivityUpdateCountRef.current = 0;
+      setShellKbDeniedState({ scope: kbActivityScope, denied: false });
+      setCompletedJobIdsState({ scope: kbActivityScope, ids: [] });
+      setTrackedActiveState({ scope: kbActivityScope, ids: [] });
+      setBlockedJobsState({ scope: kbActivityScope, entries: [] });
+    }
+    if (
+      !kbActivityScope ||
+      !kbActivityEnabled ||
+      !activeKbId ||
+      shellKbAccessDenied ||
+      kbActivityQ.isError ||
+      !kbActivityQ.data
+    ) {
+      return;
+    }
+    const activityUpdatedAt = kbActivityQ.dataUpdatedAt;
+    const isFreshActivity =
+      activityUpdatedAt > lastProcessedActivityAtRef.current;
+    if (isFreshActivity) {
+      lastProcessedActivityAtRef.current = Math.max(
+        lastProcessedActivityAtRef.current,
+        activityUpdatedAt,
+      );
+    }
+    const rawNextJobId = kbActivityQ.data.activeJobId ?? null;
+    const nextJobId =
+      rawNextJobId && !isJobTerminalInCache(rawNextJobId) ? rawNextJobId : null;
+    if (rawNextJobId && !nextJobId) {
+      handledCompletedJobIdsRef.current.add(rawNextJobId);
+      setCompletedJobIdsState((cur) => {
+        const base = cur.scope === kbActivityScope ? cur.ids : [];
+        if (base.includes(rawNextJobId)) {
+          return cur.scope === kbActivityScope
+            ? cur
+            : { scope: kbActivityScope, ids: base };
+        }
+        return { scope: kbActivityScope, ids: [...base, rawNextJobId] };
+      });
+      const remainingTracked =
+        trackedActiveStateRef.current.scope === kbActivityScope
+          ? trackedActiveStateRef.current.ids.filter(
+              (id) => id !== rawNextJobId,
+            )
+          : [];
+      const blockedSet =
+        blockedJobsStateRef.current.scope === kbActivityScope
+          ? new Set(blockedJobsStateRef.current.entries.map(([id]) => id))
+          : new Set<string>();
+      const fallbackActiveId =
+        remainingTracked
+          .filter(
+            (id) =>
+              !blockedSet.has(id) &&
+              !isJobTerminalInCache(id) &&
+              !isTerminalAccessError(
+                queryClient.getQueryState(qk.kbJob(config, id))?.error,
+              ),
+          )
+          .at(-1) ?? null;
+      queryClient.setQueryData<T.KbActivity>(
+        qk.kbActivity(config, activeKbId),
+        (prev) =>
+          prev && prev.activeJobId === rawNextJobId
+            ? { ...prev, activeJobId: fallbackActiveId }
+            : prev,
+        activityUpdatedAt > 0 ? { updatedAt: activityUpdatedAt } : undefined,
+      );
+      prevActiveJobRef.current = {
+        scope: kbActivityScope,
+        jobId: fallbackActiveId,
+      };
+      return;
+    }
+
+    if (nextJobId) {
+      prevActiveJobRef.current = { scope: kbActivityScope, jobId: nextJobId };
+      const currentTracked =
+        trackedActiveStateRef.current.scope === kbActivityScope
+          ? trackedActiveStateRef.current.ids
+          : [];
+      if (!currentTracked.includes(nextJobId)) {
+        trackedSeededAtRef.current = Math.max(
+          trackedSeededAtRef.current,
+          nextActivityClock(),
+        );
+      }
+      setTrackedActiveState((cur) => {
+        const base = cur.scope === kbActivityScope ? cur.ids : [];
+        if (base.includes(nextJobId)) {
+          return cur.scope === kbActivityScope
+            ? cur
+            : { scope: kbActivityScope, ids: base };
+        }
+        return { scope: kbActivityScope, ids: [...base, nextJobId] };
+      });
+      return;
+    }
+
+    const activityStartedAt =
+      activityResponseStartedAtRef.current.scope === kbActivityScope
+        ? activityResponseStartedAtRef.current.startedAt
+        : 0;
+    if (!isFreshActivity || activityStartedAt <= trackedSeededAtRef.current) {
+      return;
+    }
+
+    const prev = prevActiveJobRef.current;
+    prevActiveJobRef.current = { scope: kbActivityScope, jobId: null };
+
+    const currentTracked =
+      trackedActiveStateRef.current.scope === kbActivityScope
+        ? trackedActiveStateRef.current.ids
+        : [];
+    if (
+      (!prev || prev.scope !== kbActivityScope || !prev.jobId) &&
+      currentTracked.length === 0
+    ) {
+      return;
+    }
+    const candidateIds = new Set(currentTracked);
+    if (prev && prev.scope === kbActivityScope && prev.jobId) {
+      candidateIds.add(prev.jobId);
+    }
+    const blockedSet =
+      blockedJobsStateRef.current.scope === kbActivityScope
+        ? new Set(blockedJobsStateRef.current.entries.map(([id]) => id))
+        : new Set<string>();
+    const remainingIds = [...candidateIds].filter(
+      (id) => !blockedSet.has(id) && !handledCompletedJobIdsRef.current.has(id),
+    );
+    setTrackedActiveState({ scope: kbActivityScope, ids: [] });
+    if (!remainingIds.length) {
+      return;
+    }
+    for (const id of remainingIds) {
+      handledCompletedJobIdsRef.current.add(id);
+    }
+    setCompletedJobIdsState((cur) => {
+      const base = cur.scope === kbActivityScope ? cur.ids : [];
+      const next = new Set(base);
+      for (const id of remainingIds) next.add(id);
+      if (cur.scope === kbActivityScope && next.size === base.length) {
+        return cur;
+      }
+      return { scope: kbActivityScope, ids: [...next] };
+    });
+    setCompletedJob((cur) => ({
+      kbId: activeKbId,
+      notice: {
+        jobIds: remainingIds,
+        seq: (cur?.notice.seq ?? 0) + 1,
+      },
+    }));
+    void invalidateKbData(
+      queryClient,
+      config,
+      activeKbId,
+      activeKb?.workspaceId ?? wsId,
+      { skipActivity: true },
+    );
+  }, [
+    kbActivityScope,
+    kbActivityEnabled,
+    activeKbId,
+    activeKb?.workspaceId,
+    wsId,
+    shellKbAccessDenied,
+    kbActivityQ.isError,
+    kbActivityQ.data,
+    kbActivityQ.dataUpdatedAt,
+    isJobTerminalInCache,
+    nextActivityClock,
+    config,
+    queryClient,
+  ]);
+
+  useEffect(() => {
+    if (
+      childOwnsActiveJobPoll ||
+      !ready ||
+      !activeKbId ||
+      !kbActivityScope ||
+      !kbActivityEnabled
+    ) {
+      return;
+    }
+    const cachedJobs =
+      queryClient.getQueryData<{ jobs: T.CompileJob[]; total: number }>(
+        qk.kbJobs(config, activeKbId),
+      )?.jobs ?? [];
+    const seeded = new Set<string>();
+    if (
+      kbActivityQ.data?.activeJobId &&
+      !isJobTerminalInCache(kbActivityQ.data.activeJobId)
+    ) {
+      seeded.add(kbActivityQ.data.activeJobId);
+    }
+    for (const job of cachedJobs) {
+      if (
+        !ACTIVE_JOBS.has(job.status) ||
+        handledCompletedJobIdsRef.current.has(job.id)
+      ) {
+        continue;
+      }
+      const detail = queryClient.getQueryData<T.CompileJob>(
+        qk.kbJob(config, job.id),
+      );
+      if (detail && !ACTIVE_JOBS.has(detail.status)) continue;
+      seeded.add(job.id);
+    }
+    if (!seeded.size) return;
+    const currentTracked =
+      trackedActiveStateRef.current.scope === kbActivityScope
+        ? trackedActiveStateRef.current.ids
+        : [];
+    const currentSet = new Set(currentTracked);
+    const addedNew = [...seeded].some((id) => !currentSet.has(id));
+    const actKey = qk.kbActivity(config, activeKbId);
+    const actState = queryClient.getQueryState<T.KbActivity>(actKey);
+    if (addedNew) {
+      trackedSeededAtRef.current = Math.max(
+        trackedSeededAtRef.current,
+        nextActivityClock(),
+      );
+    }
+    setTrackedActiveState((cur) => {
+      const base = cur.scope === kbActivityScope ? cur.ids : [];
+      const next = new Set(base);
+      for (const id of seeded) next.add(id);
+      if (cur.scope === kbActivityScope && next.size === base.length) {
+        return cur;
+      }
+      return { scope: kbActivityScope, ids: [...next] };
+    });
+    if (
+      addedNew &&
+      !shellKbAccessDeniedRef.current &&
+      (actState?.fetchStatus === "fetching" || !actState?.data?.activeJobId) &&
+      !isTerminalAccessError(actState?.error)
+    ) {
+      if (actState?.fetchStatus === "fetching" && actState.data === undefined) {
+        const handoffScope = kbActivityScope;
+        void queryClient
+          .cancelQueries({ queryKey: actKey, exact: true }, { revert: false })
+          .then(() => {
+            if (
+              kbActivityScopeRef.current !== handoffScope ||
+              shellKbAccessDeniedRef.current
+            ) {
+              return;
+            }
+            return queryClient.invalidateQueries({
+              queryKey: actKey,
+              exact: true,
+            });
+          });
+      } else {
+        void queryClient.invalidateQueries({
+          queryKey: actKey,
+          exact: true,
+        });
+      }
+    }
+  }, [
+    childOwnsActiveJobPoll,
+    ready,
+    activeKbId,
+    kbActivityScope,
+    kbActivityEnabled,
+    kbActivityQ.data?.activeJobId,
+    isJobTerminalInCache,
+    nextActivityClock,
+    config,
+    queryClient,
   ]);
 
   useEffect(() => {
@@ -1362,7 +2505,7 @@ function AppContent(p: {
     onClick: () => navKb(key),
   });
 
-  const intakeBusy = Boolean(kbMeta.activeJobId);
+  const intakeBusy = Boolean(activeJobId);
 
   const kbGovTabs: SubTabItem[] =
     route.section === "kb"
@@ -2311,6 +3454,16 @@ function AppContent(p: {
           openProvenance={route.openProvenance}
           connectionId={route.connectionId}
           jobId={route.jobId}
+          activeJobId={activeJobId}
+          completedJob={completedJob?.kbId === id ? completedJob.notice : null}
+          completedJobIds={completedJobIds}
+          onJobCompleted={handleJobCompleted}
+          blockedJobs={blockedJobs}
+          onBlockJob={handleBlockJob}
+          onClearBlockedJobs={handleClearBlockedJobs}
+          kbAccessDenied={shellKbAccessDenied}
+          onRetryKbAccess={handleRetryKbAccess}
+          onKbAccessDenied={notifyShellKbAccessDenied}
           proposalId={route.proposalId}
           auditId={route.auditId}
           onSelectProposalId={(proposalId, replace) =>
@@ -2431,14 +3584,21 @@ function AppContent(p: {
           onJumpToKbJobs={goJobs}
           onJumpToKbSources={(kbId) => goKb(kbId, "sources")}
           onOpenProposalCountChange={(openProposalCount) => {
+            const activityKey = qk.kbActivity(config, id);
+            const activityState =
+              queryClient.getQueryState<T.KbActivity>(activityKey);
+            if (activityState?.data?.openProposalCount === openProposalCount) {
+              return;
+            }
             queryClient.setQueryData<T.KbActivity>(
-              qk.kbActivity(config, id),
+              activityKey,
               (prev) => {
                 if (!prev) return { ...EMPTY_META, openProposalCount };
                 return prev.openProposalCount !== openProposalCount
                   ? { ...prev, openProposalCount }
                   : prev;
               },
+              { updatedAt: activityState?.dataUpdatedAt ?? 0 },
             );
           }}
           onKbUpdated={async () => {
@@ -2464,7 +3624,7 @@ function AppContent(p: {
             deletedKbIdsRef.current.add(id);
             await Promise.all([
               queryClient.cancelQueries({
-                queryKey: qk.kbActivity(config, id),
+                queryKey: qk.kb(config, id),
               }),
               wsId
                 ? queryClient.cancelQueries({
@@ -2715,6 +3875,11 @@ function AppContent(p: {
                 kbs={kbs}
                 lockedKbId={activeKb?.id}
                 requestedKbId={activeKb?.id}
+                kbAccessDenied={activeKb ? shellKbAccessDenied : undefined}
+                onRetryKbAccess={activeKb ? handleRetryKbAccess : undefined}
+                onKbAccessDenied={
+                  activeKb ? notifyShellKbAccessDenied : undefined
+                }
                 compact
                 seedPrompt={askSeedPrompt}
                 onSeedPromptConsumed={clearAskSeedPrompt}
@@ -3025,6 +4190,26 @@ function AppContent(p: {
               tabIndex={-1}
               className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface outline-none"
             >
+              {kbRefreshFailed && inWorkspace && route.section !== "system" && (
+                <div
+                  role="alert"
+                  className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-6 py-2 text-[12.5px] text-warn max-[860px]:px-4"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    {ico(L.AlertTriangle, 14, "shrink-0")}
+                    知识库列表刷新失败，当前显示的是上次加载的数据。
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    className="bg-surface text-foreground"
+                    onClick={() => void kbsQuery.refetch()}
+                  >
+                    重试
+                  </Button>
+                </div>
+              )}
               <PageNavProvider
                 value={{
                   onOpen: isImmersive || showMobileBar ? null : openMobile,
