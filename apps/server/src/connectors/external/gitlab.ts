@@ -1,8 +1,6 @@
 import { type GitLabSyncConfig, GitLabSyncConfigSchema } from "@okf-kb/shared";
 import * as P from "./plugin.js";
 
-export { normalizeGitLabApiBaseUrl } from "./plugin.js";
-
 const DEFAULT_URL = "https://gitlab.com";
 const enc = encodeURIComponent;
 const encProj = (id: string | number) => {

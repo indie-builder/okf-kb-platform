@@ -7,7 +7,7 @@ import {
   type ContextPackResponse,
 } from "./retrieval.js";
 import type { ScenarioReport } from "./okf.js";
-import { E, arr as a, n, nni, o, s, s1, sMax, trim } from "./_z.js";
+import { E, arr as a, ew, n, nni, o, s, s1, sMax, trim } from "./_z.js";
 import type { I } from "./_z.js";
 
 const key = (s: string) =>
@@ -547,10 +547,9 @@ export const [BENCHMARK_EXECUTION_MODES, BenchmarkExecutionModeSchema] = E(
   "auto llm deterministic-sim",
 );
 export type BenchmarkExecutionMode = I<typeof BenchmarkExecutionModeSchema>;
-export const [
-  BENCHMARK_RESOLVED_EXECUTION_MODES,
-  BenchmarkResolvedExecutionModeSchema,
-] = E("claude-agent-sdk deterministic-sim");
+export const BenchmarkResolvedExecutionModeSchema = ew(
+  "claude-agent-sdk deterministic-sim",
+);
 export type BenchmarkResolvedExecutionMode = I<
   typeof BenchmarkResolvedExecutionModeSchema
 >;

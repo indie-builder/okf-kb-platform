@@ -15,9 +15,9 @@ import {
 } from "./_z.js";
 import type { I } from "./_z.js";
 
-export const [OKF_STATUSES, OkfStatusSchema] = E("draft stable deprecated");
+export const OkfStatusSchema = ew("draft stable deprecated");
 export type OkfStatus = I<typeof OkfStatusSchema>;
-export const [OKF_TRUST_TIERS, OkfTrustTierSchema] = E(
+export const OkfTrustTierSchema = ew(
   "unverified machine-confirmed human-reviewed",
 );
 export type OkfTrustTier = I<typeof OkfTrustTierSchema>;
@@ -38,14 +38,12 @@ export function scenarioBody(body: string) {
   const end = start < 0 ? -1 : body.indexOf("\n\n---", start);
   return (end < 0 ? body : body.slice(0, start) + body.slice(end + 5)).trim();
 }
-export const [DEPENDENCY_KINDS, DependencyKindSchema] = E(
+export const DependencyKindSchema = ew(
   "rule api event config data implementation exception",
 );
-export const [STEP_REF_KINDS, StepRefKindSchema] = E(
-  "page scenario shared_capability",
-);
+export const StepRefKindSchema = ew("page scenario shared_capability");
 export type StepRefKind = I<typeof StepRefKindSchema>;
-export const [STEP_DIRECTIONS, StepDirectionSchema] = E(
+export const StepDirectionSchema = ew(
   "calls publishes consumes reads writes compensates gated_by",
 );
 export type StepDirection = I<typeof StepDirectionSchema>;
@@ -57,9 +55,8 @@ const StepInput = o(
     direction: StepDirectionSchema.optional(),
   },
 );
-export const ScenarioStepInputSchema = StepInput;
 export type ScenarioStepInput = I<typeof StepInput>;
-export const [SCENARIO_CONTROL_KINDS, ScenarioControlKindSchema] = E(
+export const ScenarioControlKindSchema = ew(
   "feature_flag gray_release env config compat",
 );
 export type ScenarioControlKind = I<typeof ScenarioControlKindSchema>;
@@ -75,7 +72,7 @@ export const ScenarioBranchSchema = o(
   "condition:t500 targetChainId:t120 rationale:t500?",
 );
 export type ScenarioBranch = I<typeof ScenarioBranchSchema>;
-export const [SCENARIO_CHAIN_KINDS, ScenarioChainKindSchema] = E(
+export const ScenarioChainKindSchema = ew(
   "sync async branch compensation fallback",
 );
 export type ScenarioChainKind = I<typeof ScenarioChainKindSchema>;
@@ -97,9 +94,7 @@ export const ScenarioClaimBindingSchema = o(
   },
 );
 export type ScenarioClaimBinding = I<typeof ScenarioClaimBindingSchema>;
-export const [SCENARIO_SHARED_REF_KINDS, ScenarioSharedRefKindSchema] = E(
-  "scenario shared_capability",
-);
+export const ScenarioSharedRefKindSchema = ew("scenario shared_capability");
 export type ScenarioSharedRefKind = I<typeof ScenarioSharedRefKindSchema>;
 export const ScenarioSharedRefSchema = o(
   "id:t120 kbId:s1? page:page version:s1? role:t300 chainId:t120?",
@@ -112,7 +107,7 @@ export const ScenarioRepoBaselineSchema = o(
   "repository:t1000 sourceId:s1? branch:t200? commitSha:s1 environment:t120? configUnit:t200?",
 );
 export type ScenarioRepoBaseline = I<typeof ScenarioRepoBaselineSchema>;
-export const [SCENARIO_HYDRATION_STATES, ScenarioHydrationStateSchema] = E(
+export const ScenarioHydrationStateSchema = ew(
   "confirmed unconfirmed changed missing",
 );
 export type ScenarioHydrationState = I<typeof ScenarioHydrationStateSchema>;
@@ -275,7 +270,7 @@ export const ScenarioCompileSchema = o(
   },
 );
 export type ScenarioCompile = I<typeof ScenarioCompileSchema>;
-export const [SCENARIO_SYNTHESIS_MODES, ScenarioSynthesisModeSchema] = E(
+export const ScenarioSynthesisModeSchema = ew(
   "claude-agent-sdk deterministic-fallback",
 );
 export type ScenarioSynthesisMode = I<typeof ScenarioSynthesisModeSchema>;
@@ -315,18 +310,6 @@ export const ScenarioCandidateSchema = o(
   },
 );
 export type ScenarioCandidate = I<typeof ScenarioCandidateSchema>;
-export function scenarioVersions(r: ScenarioReport) {
-  return Object.fromEntries(
-    [
-      [r.domainPath, r.currentDomainVersion],
-      ...r.steps.map((step) => [step.page, step.currentVersion]),
-      ...r.evidence.map((ev) => [
-        ev.resource.replace(/#.*$/u, "").replace(/^\/(?=raw\/)/u, ""),
-        ev.currentVersion,
-      ]),
-    ].filter((entry): entry is [string, string] => !!entry[1]),
-  );
-}
 export const ScenarioCompilationSchema = o(
   "kbId:s1 query:s1 warnings:sA unresolved:sA uncompiled:sA",
   {
@@ -374,12 +357,7 @@ export const PageDiffSchema = o(
   "pagePath:s1 fromSha:s1 toSha:s1 unifiedDiff:s additions:nni deletions:nni beforeContent:s? afterContent:s?",
 );
 export type PageDiff = I<typeof PageDiffSchema>;
-export const RollbackPageInputSchema = o(
-  "targetSha:s1 message:msg? authorName:n120? authorEmail:email?",
-);
-export type RollbackPageInput = I<typeof RollbackPageInputSchema>;
-export const [BUNDLE_FILE_ENCODINGS, BundleFileEncodingSchema] =
-  E("utf8 base64");
+export const BundleFileEncodingSchema = ew("utf8 base64");
 export type BundleFileEncoding = I<typeof BundleFileEncodingSchema>;
 export const OkfBundleFileSchema = o(
   "path:t1024 content:s sha256:s1? sizeBytes:nni?",
@@ -504,10 +482,6 @@ export const ClaimOperationSchema = dUni("op", [
   RetractClaimOperationSchema,
 ]);
 export type ClaimOperation = I<typeof ClaimOperationSchema>;
-export const ClaimReconciliationInputSchema = o("page:s1", {
-  operations: a(ClaimOperationSchema).min(1),
-});
-export type ClaimReconciliationInput = I<typeof ClaimReconciliationInputSchema>;
 export const PageClaimsSchema = o("schemaVersion:pi pageVersion:s1", {
   claims: a(ClaimSchema),
   verification: OkfActorEventSchema.optional(),
@@ -522,13 +496,9 @@ export const InspectedClaimSchema = o("id:s1 statement:s1 evidence:s1A", {
 });
 export type InspectedClaim = I<typeof InspectedClaimSchema>;
 
-export const [DATA_SOURCE_TYPES, DataSourceTypeSchema] = E(
-  "upload git url feishu notion",
-);
+export const DataSourceTypeSchema = ew("upload git url feishu notion");
 export type DataSourceType = I<typeof DataSourceTypeSchema>;
-export const [DATA_SOURCE_STATUSES, DataSourceStatusSchema] = E(
-  "pending syncing ready error",
-);
+export const DataSourceStatusSchema = ew("pending syncing ready error");
 export type DataSourceStatus = I<typeof DataSourceStatusSchema>;
 export const DataSourceSchema = o(
   "id:s1 kbId:s1 name:s1 uri:s1? config:rec contentHash:s1? metadata:rec lastSyncedAt:s1? error:s? createdAt:s1 updatedAt:s1",
@@ -540,13 +510,11 @@ export const CreateDataSourceInputSchema = o(
   { type: DataSourceTypeSchema },
 );
 export type CreateDataSourceInput = I<typeof CreateDataSourceInputSchema>;
-export const [COMPILE_JOB_STATUSES, CompileJobStatusSchema] = E(
+export const CompileJobStatusSchema = ew(
   "pending planning generating finalizing complete failed",
 );
 export type CompileJobStatus = I<typeof CompileJobStatusSchema>;
-export const [COMPILE_JOB_TYPES, CompileJobTypeSchema] = E(
-  "compile sync verify",
-);
+export const CompileJobTypeSchema = ew("compile sync verify");
 export type CompileJobType = I<typeof CompileJobTypeSchema>;
 export const CompileJobSchema = o(
   "id:s1 kbId:s1 workspaceId:s1 totalPages:nni? completedPages:nni? currentStep:s? message:s? error:s? startedAt:s1? finishedAt:s1? createdAt:s1 updatedAt:s1",
@@ -569,19 +537,13 @@ export const TriggerCompileJobInputSchema = o(
 );
 export type TriggerCompileJobInput = I<typeof TriggerCompileJobInputSchema>;
 
-export const [ATTESTATION_VERDICTS, AttestationVerdictSchema] =
-  E("attested failed");
+export const AttestationVerdictSchema = ew("attested failed");
 export type AttestationVerdict = I<typeof AttestationVerdictSchema>;
-export const [ATTESTATION_FRESHNESS, AttestationFreshnessSchema] =
-  E("fresh stale");
+export const AttestationFreshnessSchema = ew("fresh stale");
 export type AttestationFreshness = I<typeof AttestationFreshnessSchema>;
-export const [ATTESTATION_GATE_DECISIONS, AttestationGateDecisionSchema] = E(
-  "allow warn_stale deny",
-);
+export const AttestationGateDecisionSchema = ew("allow warn_stale deny");
 export type AttestationGateDecision = I<typeof AttestationGateDecisionSchema>;
-export const [COMPUTATION_SOURCES, ComputationSourceSchema] = E(
-  "file inline missing",
-);
+export const ComputationSourceSchema = ew("file inline missing");
 export type ComputationSource = I<typeof ComputationSourceSchema>;
 export const ComputationParameterSchema = lo(
   "name:t200 type:t100 description:d1000?",
@@ -604,15 +566,11 @@ export const AttestedComputationContractSchema = o(
 export type AttestedComputationContract = I<
   typeof AttestedComputationContractSchema
 >;
-export const AttestedComputationListResponseSchema = o(
-  "kbId:s1 revisionSha:s1",
-  {
-    items: a(AttestedComputationContractSchema),
-  },
-);
-export type AttestedComputationListResponse = I<
-  typeof AttestedComputationListResponseSchema
->;
+export type AttestedComputationListResponse = {
+  kbId: string;
+  revisionSha: string;
+  items: AttestedComputationContract[];
+};
 const receiptStatus = ew("succeeded failed");
 export const RecordComputationReceiptInputSchema = o(
   "runtime:t100 jobId:t256 pagePath:t1024 computationDigest:t128 contractDigest:t128 executedArtifact:s resultHash:t128? executedAt:t100? jobLogUrl:url?",

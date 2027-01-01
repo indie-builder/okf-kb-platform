@@ -28,7 +28,6 @@ export const OkfLintWarningSchema = o(
 );
 export type OkfLintWarningDto = I<typeof OkfLintWarningSchema>;
 const preflight = o("totalClaims:nni staleCount:nni unresolvedCount:nni");
-export const KbProposalPreflightSummarySchema = preflight;
 export type KbProposalPreflightSummary = I<typeof preflight>;
 export const KbProposalSchema = o(
   "id:s1 kbId:s1 workspaceId:s1 path:s1 title:s summary:s baseVersionHash:s~ proposedMarkdown:s diffText:s proposerUserId:s~ proposerEmail:s~ proposerKeyId:s~ proposerKind:s1 reviewerUserId:s~ reviewerEmail:s~ reviewNote:s~ appliedCommitSha:s~ candidateBranch:s~? candidateCommitSha:s~? candidateBaseSha:s~? rebasedFromSha:s~? reverifiedAt:s~? createdAt:s1 updatedAt:s1 reviewedAt:s~",
@@ -71,7 +70,7 @@ export const CheckDiffRequestSchema = o(
   },
 );
 export type CheckDiffRequest = I<typeof CheckDiffRequestSchema>;
-export const [DIFF_AFFECTED_CLAIM_REASONS, DiffAffectedClaimReasonSchema] = E(
+export const DiffAffectedClaimReasonSchema = ew(
   "line_overlap file_changed file_deleted",
 );
 export type DiffAffectedClaimReason = I<typeof DiffAffectedClaimReasonSchema>;
@@ -96,7 +95,7 @@ export const CheckDiffResponseSchema = o(
 );
 export type CheckDiffResponse = I<typeof CheckDiffResponseSchema>;
 
-export const [SCENARIO_AUDIT_FINDING_KINDS, ScenarioAuditFindingKindSchema] = E(
+export const ScenarioAuditFindingKindSchema = ew(
   "unregistered_consumer unregistered_entrypoint unregistered_compensation config_control_changed repo_baseline_behind shared_dependency_changed",
 );
 export type ScenarioAuditFindingKind = I<typeof ScenarioAuditFindingKindSchema>;
@@ -109,15 +108,11 @@ export const ScenarioAuditFindingSchema = o(
   },
 );
 export type ScenarioAuditFinding = I<typeof ScenarioAuditFindingSchema>;
-export const [SCENARIO_AUDIT_MODES, ScenarioAuditModeSchema] = E(
-  "incremental full_self_audit",
-);
+export const ScenarioAuditModeSchema = ew("incremental full_self_audit");
 export type ScenarioAuditMode = I<typeof ScenarioAuditModeSchema>;
-export const [SCENARIO_AUDIT_TRIGGERS, ScenarioAuditTriggerSchema] = E(
-  "manual scheduled sync",
-);
+export const ScenarioAuditTriggerSchema = ew("manual scheduled sync");
 export type ScenarioAuditTrigger = I<typeof ScenarioAuditTriggerSchema>;
-export const [SCENARIO_AUDIT_STATUSES, ScenarioAuditStatusSchema] = E(
+export const ScenarioAuditStatusSchema = ew(
   "clean findings_detected proposed failed",
 );
 export type ScenarioAuditStatus = I<typeof ScenarioAuditStatusSchema>;

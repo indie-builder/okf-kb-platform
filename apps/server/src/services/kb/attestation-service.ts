@@ -5,22 +5,6 @@ import type { KbService } from "../kb-service.js";
 import * as u from "./text-utils.js";
 import { type AuthActor, requesterId } from "./types.js";
 
-export interface AttestationRuntimeAdapter {
-  readonly runtime: string;
-  fetchReceipt(ctx: {
-    kbId: string;
-    workspaceId: string;
-    runtime: string;
-    jobId: string;
-    contract: okf.ParsedAttestedComputation;
-  }): Promise<S.ComputationReceiptRecord | null>;
-  verifyExecution(ctx: {
-    contract: okf.ParsedAttestedComputation;
-    boundParameters: Record<string, unknown>;
-    receipt: S.ComputationReceiptRecord;
-  }): { ok: boolean; reasons: string[] };
-}
-
 const SUPPORTED_RUNTIMES: ReadonlySet<string> = new Set([
   "bigquery",
   "postgres",
@@ -31,26 +15,7 @@ const SUPPORTED_RUNTIMES: ReadonlySet<string> = new Set([
   "snowflake",
 ]);
 
-const customAdapters = new Map<string, AttestationRuntimeAdapter>();
-
 const normRuntime = (runtime: string) => runtime.trim().toLowerCase();
-
-export function registerAttestationRuntimeAdapter(
-  runtime: string,
-  adapter: AttestationRuntimeAdapter,
-): void {
-  const key = normRuntime(runtime);
-  if (!key) {
-    throw badRequest("Attestation runtime name must be non-empty.");
-  }
-  customAdapters.set(key, adapter);
-}
-
-export function unregisterAttestationRuntimeAdapter(runtime: string): boolean {
-  const key = normRuntime(runtime);
-  if (!key) return false;
-  return customAdapters.delete(key);
-}
 
 function canonicalJson(value: unknown): string {
   if (value === null || value === undefined) return "null";
@@ -264,30 +229,6 @@ function verifyBuiltInExecution(ctx: {
   }
 
   return { ok: reasons.length === 0, reasons };
-}
-
-function createStoredReceiptAdapter(
-  s: KbService,
-  runtimeKey: string,
-): AttestationRuntimeAdapter {
-  return {
-    runtime: runtimeKey,
-    fetchReceipt: ({ kbId, runtime, jobId }) =>
-      s.db.getComputationReceipt(kbId, normRuntime(runtime), jobId),
-    verifyExecution: verifyBuiltInExecution,
-  };
-}
-
-function resolveRuntimeAdapter(
-  s: KbService,
-  runtime: string,
-): AttestationRuntimeAdapter | null {
-  const key = normRuntime(runtime);
-  if (!key) return null;
-  const custom = customAdapters.get(key);
-  if (custom) return custom;
-  if (SUPPORTED_RUNTIMES.has(key)) return createStoredReceiptAdapter(s, key);
-  return null;
 }
 
 async function loadCleanCommittedSnapshot(
@@ -693,8 +634,10 @@ export async function attestComputationImpl(
     reasons.push(...paramCheck.errors);
   }
 
-  const adapter = resolveRuntimeAdapter(s, contract.runtime);
-  if (!adapter) {
+  const runtimeKey = normRuntime(contract.runtime);
+  const isSupportedRuntime =
+    Boolean(runtimeKey) && SUPPORTED_RUNTIMES.has(runtimeKey);
+  if (!isSupportedRuntime) {
     reasons.push(
       contract.runtime
         ? `Unsupported attestation runtime "${contract.runtime}".`
@@ -703,14 +646,8 @@ export async function attestComputationImpl(
   }
 
   let receipt: S.ComputationReceiptRecord | null = null;
-  if (adapter && paramCheck.ok) {
-    receipt = await adapter.fetchReceipt({
-      kbId: kb.id,
-      workspaceId: kb.workspaceId,
-      runtime: contract.runtime,
-      jobId,
-      contract,
-    });
+  if (isSupportedRuntime && paramCheck.ok) {
+    receipt = await s.db.getComputationReceipt(kb.id, runtimeKey, jobId);
     const [postHeadSha, postClean] = await Promise.all([
       st.getHeadSha(),
       st.isWorkingTreeClean(),
@@ -727,7 +664,7 @@ export async function attestComputationImpl(
         `No execution receipt found for runtime "${contract.runtime}" and jobId "${jobId}".`,
       );
     } else {
-      const verified = adapter.verifyExecution({
+      const verified = verifyBuiltInExecution({
         contract,
         boundParameters: paramCheck.bound,
         receipt,

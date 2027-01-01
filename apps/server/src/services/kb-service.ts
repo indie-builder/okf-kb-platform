@@ -85,7 +85,6 @@ import {
 } from "./storage-manager.js";
 
 export * from "./kb/types.js";
-export { normalizePagePath, scoreFaqMatch } from "./kb/text-utils.js";
 
 const INVITATION_TTL_MS = 7 * 86400_000;
 const makeVersionKey = (hash?: string) => {

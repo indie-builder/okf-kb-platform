@@ -5,7 +5,6 @@ import {
   DrawerContent as UiDrawerContent,
   DrawerDescription as UiDrawerDescription,
   DrawerTitle as UiDrawerTitle,
-  DrawerTrigger as UiDrawerTrigger,
 } from "@ui-sdk/react/drawer";
 import type * as React from "react";
 import { cn } from "@/lib/utils";
@@ -16,7 +15,6 @@ type P<T extends React.ElementType> = Omit<
 > & { className?: string };
 
 export const Drawer = UiDrawer;
-export const DrawerTrigger = UiDrawerTrigger;
 export const DrawerClose = UiDrawerClose;
 
 export const DrawerBackdrop = ({

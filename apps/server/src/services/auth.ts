@@ -12,9 +12,8 @@ import {
   tooManyRequests,
   unauthorized,
 } from "./errors.js";
-import { computeEffectivePermissions, hasMinimumRole } from "@okf-kb/shared";
+import { computeEffectivePermissions } from "@okf-kb/shared";
 
-export { hasMinimumRole } from "@okf-kb/shared";
 export const DEFAULT_WORKSPACE_ID = "ws-default";
 export const DEFAULT_WORKSPACE_SLUG = "default";
 export const DEFAULT_WORKSPACE_NAME = "Default Workspace";
@@ -707,21 +706,6 @@ export class AuthService {
   }
 }
 
-export function assertRole(auth: AuthContext, min: S.RbacRole) {
-  if (!hasMinimumRole(auth.role, min))
-    throw forbidden(
-      `Action requires role "${min}" or higher (current role: "${auth.role}").`,
-    );
-}
-export function assertWorkspaceAccess(
-  auth: AuthContext,
-  wsId: string,
-  min: S.RbacRole,
-) {
-  if (!auth.isGlobalDev && auth.workspaceId !== wsId)
-    throw wsScopeErr(auth.workspaceId, wsId);
-  assertRole(auth, min);
-}
 const MIDDLEWARE_KIND_SYMBOL = Symbol.for("okf.middleware.kind");
 type MiddlewareKind =
   | "bodySize"

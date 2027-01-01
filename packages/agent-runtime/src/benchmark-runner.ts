@@ -2,16 +2,6 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import * as U from "./_shared.js";
 import type * as T from "./types.js";
 
-export const BENCHMARK_STAGES: readonly T.BenchmarkStage[] = [
-  "understand",
-  "route",
-  "retrieve",
-  "verify",
-  "plan",
-  "code",
-  "test",
-] as const;
-
 export const BENCHMARK_AGENT_ALLOWED_TOOLS = [
   "mcp__okf-benchmark-agent__read_retrieved_context",
   "mcp__okf-benchmark-agent__read_repo_file",

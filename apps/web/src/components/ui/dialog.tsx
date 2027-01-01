@@ -5,7 +5,6 @@ import {
   DialogContent as UiDialogContent,
   DialogDescription as UiDialogDescription,
   DialogTitle as UiDialogTitle,
-  DialogTrigger as UiDialogTrigger,
 } from "@ui-sdk/react/dialog";
 import type * as React from "react";
 import { cn } from "@/lib/utils";
@@ -16,7 +15,6 @@ type P<T extends React.ElementType> = Omit<
 > & { className?: string };
 
 export const Dialog = UiDialog;
-export const DialogTrigger = UiDialogTrigger;
 export const DialogClose = UiDialogClose;
 
 export const DialogBackdrop = ({

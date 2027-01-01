@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { E, arr as a, ew, lit, lo, o, obj, pi, trim } from "./_z.js";
+import { E, arr as a, ew, lit, lo, o, obj, trim } from "./_z.js";
 import type { I } from "./_z.js";
 import { AuthTypeSchema, RbacRoleSchema } from "./tenant.js";
-export { AUTH_TYPES, AuthTypeSchema, type AuthType } from "./tenant.js";
+export { AUTH_TYPES, type AuthType } from "./tenant.js";
 
 const [errorCodes, rawErrorCodeSchema] = E(
   "bad_request validation_error unauthorized forbidden not_found conflict payload_too_large unprocessable_entity rate_limited bad_gateway service_unavailable gateway_timeout internal_error version_conflict proposal_required proposal_changed rebase_required dependency_drift",
@@ -10,38 +10,32 @@ const [errorCodes, rawErrorCodeSchema] = E(
 export const ERROR_CODES = errorCodes;
 export const ErrorCodeSchema = rawErrorCodeSchema.meta({ id: "ErrorCode" });
 export type ErrorCode = I<typeof ErrorCodeSchema>;
-export const [SORT_ORDERS, SortOrderSchema] = E("asc desc");
-export type SortOrder = I<typeof SortOrderSchema>;
-export const PaginationQuerySchema = o(
-  "page:pi? offset:nni? cursor:s1? sortBy:s1? q:s?",
-  {
-    pageSize: pi.max(100).optional(),
-    limit: pi.max(100).optional(),
-    sortOrder: SortOrderSchema.optional(),
-  },
-);
-export type PaginationQuery = I<typeof PaginationQuerySchema>;
+export type SortOrder = "asc" | "desc";
+export type PaginationQuery = {
+  page?: number;
+  offset?: number;
+  cursor?: string;
+  sortBy?: string;
+  q?: string;
+  pageSize?: number;
+  limit?: number;
+  sortOrder?: SortOrder;
+};
 export const PaginationMetaSchema = o(
   "page:pi pageSize:pi total:nni totalPages:nni hasNext:b hasPrev:b nextCursor:s~",
 );
 export type PaginationMeta = I<typeof PaginationMetaSchema>;
 
-export const [SERVER_ROLES, ServerRoleSchema] = E("all api worker");
+export const ServerRoleSchema = ew("all api worker");
 export type ServerRole = I<typeof ServerRoleSchema>;
-export const [STORAGE_MODES, StorageModeSchema] = E("postgres");
+export const StorageModeSchema = ew("postgres");
 export type StorageMode = I<typeof StorageModeSchema>;
 export const AuditLogSchema = o(
   "id:s1 workspaceId:s1 actorKeyId:s1~ actorUserId:s1~? actorEmail:s1~? action:s1 resourceType:s1 resourceId:s1~ requestId:s1~ traceId:s1~? metadata:rec createdAt:s1",
   { authType: AuthTypeSchema.optional(), actorRole: RbacRoleSchema },
 );
 export type AuditLog = I<typeof AuditLogSchema>;
-export const AuditLogRecordSchema = AuditLogSchema;
 export type AuditLogRecordDto = AuditLog;
-export const AuditLogListResponseSchema = obj({
-  logs: a(AuditLogSchema),
-  pagination: PaginationMetaSchema.optional(),
-});
-export type AuditLogListResponse = I<typeof AuditLogListResponseSchema>;
 export const HealthCheckStatusSchema = o(
   "ok:b configured:b? latencyMs:n? url:s? detail:s? backend:s? bucket:s? endpoint:s?",
 ).meta({ id: "HealthCheckStatus" });
@@ -93,13 +87,6 @@ export const DocreaderParseResponseSchema = o(
   { pages: a(DocreaderPageSchema), metadata: DocreaderMetadataSchema },
 );
 export type DocreaderParseResponse = I<typeof DocreaderParseResponseSchema>;
-const drJson = o("filename:s1 content_base64:s1 mime_type:s1?");
-export const DocreaderParseJsonRequestSchema = drJson;
-export type DocreaderParseJsonRequest = I<typeof drJson>;
-export const DocreaderHealthResponseSchema = o(
-  "status:s1 service:s1 supported_formats:s1A",
-);
-export type DocreaderHealthResponse = I<typeof DocreaderHealthResponseSchema>;
 
 export const KnowledgeRequestSchema = o(
   "id:s1 kbId:s1 question:s1 answer:s~ sourcePage:s~ createdAt:s1 updatedAt:s1",

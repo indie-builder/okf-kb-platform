@@ -1,6 +1,5 @@
 import {
   Field as UiField,
-  FieldDescription as UiFieldDescription,
   FieldError as UiFieldError,
   FieldLabel as UiFieldLabel,
 } from "@ui-sdk/react/field";
@@ -22,16 +21,6 @@ export const FieldLabel = ({ className, ...props }: P<typeof UiFieldLabel>) => (
       "text-[13px] font-medium text-foreground leading-snug",
       className,
     )}
-    {...props}
-  />
-);
-
-export const FieldDescription = ({
-  className,
-  ...props
-}: P<typeof UiFieldDescription>) => (
-  <UiFieldDescription
-    className={cn("m-0 text-xs text-muted-foreground", className)}
     {...props}
   />
 );

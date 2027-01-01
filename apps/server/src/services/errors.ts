@@ -65,13 +65,11 @@ const mkd =
   (m = def) =>
     new AppError(s, c, m);
 export const badRequest = mk(400, "bad_request");
-export const validationError = mk(422, "validation_error");
 export const conflict = mk(409, "conflict");
 export const notFound = mk1(404, "not_found");
 export const payloadTooLarge = mk1(413, "payload_too_large");
 export const tooManyRequests = mk1(429, "rate_limited");
 export const badGateway = mk1(502, "bad_gateway");
-export const serviceUnavailable = mk1(503, "service_unavailable");
 export const unauthorized = mkd(401, "unauthorized", "Unauthorized");
 export const forbidden = mkd(403, "forbidden", "Forbidden");
 export const gatewayTimeout = mkd(504, "gateway_timeout", "Request timed out.");

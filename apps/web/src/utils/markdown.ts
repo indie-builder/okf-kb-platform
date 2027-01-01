@@ -1,26 +1,3 @@
-export const OKF_TYPE_PALETTE = [
-  "#3782FF",
-  "#00C352",
-  "#4A7FF3",
-  "#F59E0B",
-  "#7C3AED",
-  "#0EA5E9",
-  "#D92D20",
-  "#EC4899",
-] as const;
-
-const TYPE_COLORS: Record<string, string> = {
-  section: "#4A7FF3",
-  overview: "#3782FF",
-  "orientation-guide": "#3782FF",
-  reference: "#00C352",
-  guide: "#10B981",
-  concept: "#7C3AED",
-  architecture: "#256FE8",
-  tutorial: "#F59E0B",
-  runbook: "#D92D20",
-  api: "#0EA5E9",
-};
 const OKF_TYPES: Record<string, string> = {
   "orientation-guide": "导览指南",
   "attested computation": "可核验计算",
@@ -77,20 +54,6 @@ export function evidenceOrigin(resource?: string) {
 }
 export const localizeSourceStatus = lookup(SRC_STATUS);
 export const localizeJobStatus = lookup(JOB_STATUS);
-
-export function colorForType(
-  type: string,
-  allTypes?: readonly string[],
-): string {
-  const known = TYPE_COLORS[type.toLowerCase()];
-  if (known) return known;
-  const idx = allTypes?.indexOf(type) ?? -1;
-  if (idx >= 0) return OKF_TYPE_PALETTE[idx % OKF_TYPE_PALETTE.length];
-  let h = 0;
-  for (let i = 0; i < type.length; i += 1)
-    h = (h * 31 + type.charCodeAt(i)) >>> 0;
-  return OKF_TYPE_PALETTE[h % OKF_TYPE_PALETTE.length];
-}
 
 export function hexToRgba(hex: string, alpha: number): string {
   const c = hex.replace("#", "");

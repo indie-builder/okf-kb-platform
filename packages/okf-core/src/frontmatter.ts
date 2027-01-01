@@ -36,7 +36,6 @@ const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/u;
 const FM_BLOCK =
   /^\ufeff?---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/u;
 const BLOCK_SCALAR_HDR = /^[|>](?:[-+][1-9]?|[1-9][-+]*|[0-9]*)$/u;
-const ACTOR_RE = /^([^\s/:]+\/\S+|[A-Za-z][A-Za-z0-9+.-]*:\S+)$/u;
 const HUMAN_ID_RE = /^[A-Za-z0-9._@-]+$/u;
 const CTRL_CHAR_RE =
   /(?:(?![\u0080-\u0084\u0086-\u009f])\p{Cc}|[\u2028\u2029])/u;
@@ -99,14 +98,9 @@ const bunYaml = (() => {
 export const OKF_VERSION = "0.3";
 export const MAX_FRONTMATTER_BYTES = 16 * 1024;
 export const MAX_YAML_NESTING_DEPTH = 64;
-export const OKF_TRUST_TIERS = [
-  "unverified",
-  "machine-confirmed",
-  "human-reviewed",
-] as const;
-export type OkfTrustTier = (typeof OKF_TRUST_TIERS)[number];
+export type OkfTrustTier =
+  "unverified" | "machine-confirmed" | "human-reviewed";
 export const OKF_GENERATED_FIELD = "okf_generated";
-export const OKF_TRANSLATION_PENDING_FIELD = "okf_translation_pending";
 export const ENGLISH_INDEX_LABELS: IndexLabels = {
   files: "Files",
   directories: "Directories",
@@ -148,11 +142,6 @@ export const readAliases = (v: unknown): string[] =>
       : [];
 export const asRecArr = (v: unknown): Record<string, unknown>[] =>
   (Array.isArray(v) ? v : isRecord(v) ? [v] : []).filter(isRecord);
-export const isValidOkfActor = (actor: unknown): actor is string => {
-  if (typeof actor !== "string") return false;
-  const s = actor.trim();
-  return Boolean(s && ACTOR_RE.test(s));
-};
 export const isReservedBundleFile = (filePath: string): boolean => {
   if (!filePath) return false;
   const leaf = filePath
@@ -534,10 +523,6 @@ export type FrontmatterIssue = { code: string; line?: number; message: string };
 export type FrontmatterValidation =
   { valid: true } | { valid: false; issues: FrontmatterIssue[] };
 export type FrontmatterRepair = { changed: boolean; content: string };
-export type PersistedFrontmatterRepair = {
-  changed: boolean;
-  validation: FrontmatterValidation;
-};
 export interface IndexLabels {
   files: string;
   directories: string;
@@ -783,48 +768,6 @@ export function validateOkfFrontmatter(content: string): FrontmatterValidation {
   for (const [k, bad, m] of checks)
     add(has(f, k) && bad(f[k]), `invalid_${k}`, m);
   return issues.length ? { issues, valid: false } : { valid: true };
-}
-export const validatePersistedFile = (
-  b: OkfStorageBackend,
-  p: string,
-): Promise<FrontmatterValidation> =>
-  b
-    .read(p)
-    .then(validateOkfFrontmatter, (e) =>
-      mkInvalid(
-        "file_read_failed",
-        `Could not read the final Markdown text: ${errMsg(e)}.`,
-      ),
-    );
-export async function repairPersistedFile(
-  b: OkfStorageBackend,
-  p: string,
-  t = "Reference",
-): Promise<PersistedFrontmatterRepair> {
-  const fail = (code: string, m: string): PersistedFrontmatterRepair => ({
-    changed: false,
-    validation: mkInvalid(code, m),
-  });
-  const c = await b.read(p).catch((e) => new Error(errMsg(e)));
-  if (c instanceof Error)
-    return fail(
-      "file_read_failed",
-      `Could not read the final Markdown text: ${c.message}.`,
-    );
-  const rep = repairOkfFrontmatter(c, p, t);
-  if (!rep.changed)
-    return { changed: false, validation: validateOkfFrontmatter(c) };
-  return b.write(p, rep.content).then(
-    async () => ({
-      changed: true,
-      validation: await validatePersistedFile(b, p),
-    }),
-    (e) =>
-      fail(
-        "file_write_failed",
-        `Could not persist repaired Markdown text: ${errMsg(e)}.`,
-      ),
-  );
 }
 export function splitFrontmatter(c: string): { block?: string; body: string } {
   const m = FM_BLOCK.exec(c);
@@ -1552,15 +1495,6 @@ const isMarkdownFile = (e: OkfFileEntry, n: string) =>
   Boolean(n) &&
   !n.startsWith(".") &&
   px.extname(n).toLowerCase() === ".md";
-async function normalizeFile(
-  b: OkfStorageBackend,
-  p: string,
-  t = ENGLISH_CONCEPT_TYPE,
-) {
-  const n = normalizeConceptContent(await b.read(p), p, t);
-  if (n.changed) await b.write(p, n.content);
-  return n.content;
-}
 async function collectDirs(
   b: OkfStorageBackend,
   dir: string,
@@ -1663,16 +1597,6 @@ export async function synchronizeWikiIndexes(
     if (ex !== next) await b.write(idx, next);
   }
   return report;
-}
-export async function migrateWikiToOkf(
-  b: OkfStorageBackend,
-  o: { rootPath?: string; conceptType?: string } = {},
-): Promise<void> {
-  for (const p of await listWikiConceptPaths(
-    b,
-    normalizeVirtualPath(o.rootPath ?? "/"),
-  ))
-    await normalizeFile(b, p, o.conceptType ?? ENGLISH_CONCEPT_TYPE);
 }
 export async function listWikiConceptPaths(
   b: OkfStorageBackend,
@@ -1811,14 +1735,4 @@ export async function synchronizeClaimsVerification(
     }
   }
   return changes;
-}
-export async function rollbackClaimsVerification(
-  store: ClaimsVerificationPageStore,
-  orig: ClaimsVerificationChanges,
-  pages: readonly string[],
-): Promise<void> {
-  for (const p of pages) {
-    const c = orig.get(p);
-    if (c !== undefined) await store.writeMarkdown(p, c);
-  }
 }

@@ -3,7 +3,6 @@ import path from "node:path";
 import { marked, type Token, type Tokens } from "marked";
 import * as FM from "./frontmatter.js";
 import {
-  FsOkfStorage,
   normalizeVirtualPath,
   normRel,
   type OkfStorageBackend,
@@ -74,8 +73,7 @@ const IGNORED_BODY_TOKEN_TYPES = new Set([
   "def",
   "checkbox",
 ]);
-export const EPISTEMIC_RELATIONS = [...FM_RELS, "links_to"] as const;
-export type EpistemicRelation = (typeof EPISTEMIC_RELATIONS)[number];
+export type EpistemicRelation = FmRel | "links_to";
 export const EPISTEMIC_EDGE_WEIGHTS: Record<EpistemicRelation, number> = {
   supersedes: 0.85,
   contradicts: 0.48,
@@ -267,8 +265,6 @@ export const isDemotedOkfStatus = (s?: string) =>
   Boolean(s && DEMOTED.has(s.trim().toLowerCase()));
 const toId = (root: string, file: string) =>
   px.relative(root, file).replace(MD_EXT, "");
-export const toNodeId = (r: string, f: string) =>
-  toId(normalizeVirtualPath(r), normalizeVirtualPath(f));
 const parseWiki = (s: string) =>
   (s.split(/\\?\|/u, 1)[0] ?? "").split("#", 1)[0]?.trim() ?? "";
 function linkTargets(body: string) {
@@ -445,13 +441,6 @@ export async function buildGraphFromStorage(
     edges,
   };
 }
-export const buildGraph = (wikiRoot: string): Promise<WikiGraph> => {
-  const r = path.resolve(wikiRoot);
-  return buildGraphFromStorage(new FsOkfStorage(r), {
-    rootName: path.basename(r),
-    rootPath: "/",
-  });
-};
 export const stripFrontmatter = (md: string): string =>
   FM.splitFrontmatter(md).body.trim();
 export const normalizeSearchText = (t: string): string =>

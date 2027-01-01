@@ -3,7 +3,6 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import * as U from "./_shared.js";
 import type * as T from "./types.js";
-export { normPath as normalizeWikiPagePath } from "./_shared.js";
 export const WIKI_PLANNER_ALLOWED_TOOLS = [
   "mcp__okf-wiki-planner__list_sources",
   "mcp__okf-wiki-planner__read_source",

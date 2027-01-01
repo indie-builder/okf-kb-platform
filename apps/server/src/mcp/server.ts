@@ -536,7 +536,7 @@ const buildCtxPrompt = (
   );
 };
 
-export { MCP_PROFILES, type McpProfile } from "@okf-kb/shared";
+export { type McpProfile } from "@okf-kb/shared";
 
 const pSet = (s: string) => new Set(s.split(" "));
 const MCP_PROFILE_TOOLS: Record<McpProfile, ReadonlySet<string> | null> = {

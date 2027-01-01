@@ -228,7 +228,6 @@ export function assertHttpBaseUrl(
   return `${parsed.origin.toLowerCase()}${parsed.pathname.replace(/\/+$/u, "")}`;
 }
 export const normalizeCanonicalBaseUrl = assertHttpBaseUrl;
-export const normalizeBaseUrl = assertHttpBaseUrl;
 export function buildCanonicalIdentityKey(
   connectorId: string,
   label: string,
@@ -786,10 +785,6 @@ async function fetchOk(u: string, i: RequestInit = {}, ms = 20_000) {
 export const fetchJson = async <T>(u: string, i?: RequestInit, ms?: number) => {
   const r = await fetchOk(u, i, ms);
   return { status: r.status, headers: r.headers, data: (await r.json()) as T };
-};
-export const fetchText = async (u: string, i?: RequestInit, ms?: number) => {
-  const r = await fetchOk(u, i, ms);
-  return { status: r.status, headers: r.headers, text: await r.text() };
 };
 
 type Keyed = readonly [string, ...unknown[]];

@@ -17,22 +17,6 @@ type P<T extends React.ElementType> = Omit<
 
 export const Sheet = UiDialog;
 
-export function SheetClose({
-  asChild = false,
-  children,
-  render,
-  ...props
-}: P<typeof UiDialogClose> & { asChild?: boolean }) {
-  if (asChild && React.isValidElement(children)) {
-    return <UiDialogClose render={render ?? children} {...props} />;
-  }
-  return (
-    <UiDialogClose render={render} {...props}>
-      {children}
-    </UiDialogClose>
-  );
-}
-
 const SIDE_CLS = {
   right:
     "inset-y-0 right-0 h-full w-3/4 border-l border-border sm:max-w-sm data-starting-style:translate-x-full data-ending-style:translate-x-full motion-reduce:data-starting-style:translate-x-0 motion-reduce:data-ending-style:translate-x-0",

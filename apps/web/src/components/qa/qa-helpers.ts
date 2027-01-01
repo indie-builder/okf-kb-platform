@@ -124,7 +124,6 @@ export const extractCitations = (m: OkfChatUIMessage): T.KbCitation[] =>
 
 type DMap = {
   "data-meta": T.ChatMetaDataPart;
-  "data-profile": T.ChatProfileDataPart;
   "data-session": T.ChatSessionDataPart;
 };
 const lastData = <K extends keyof DMap>(
@@ -138,8 +137,6 @@ const lastData = <K extends keyof DMap>(
   return null;
 };
 export const extractMeta = (m: OkfChatUIMessage) => lastData(m, "data-meta");
-export const extractProfileData = (m: OkfChatUIMessage) =>
-  lastData(m, "data-profile");
 export const extractSessionData = (m: OkfChatUIMessage) =>
   lastData(m, "data-session");
 
@@ -310,21 +307,6 @@ export const formatDurationMs = (ms?: number | null) =>
     : ms < 1000
       ? `${Math.round(ms)}ms`
       : `${(ms / 1000).toFixed(1)}s`;
-export function formatRelativeTime(iso?: string | null): string {
-  const ts = iso ? Date.parse(iso) : Number.NaN;
-  if (Number.isNaN(ts)) return "";
-  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (s < 60) return "刚刚";
-  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
-  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
-  const d = Math.floor(s / 86400);
-  return d < 7
-    ? `${d} 天前`
-    : new Date(ts).toLocaleDateString("zh-CN", {
-        month: "numeric",
-        day: "numeric",
-      });
-}
 export const extractDocSourceId = (res: string) =>
   /^doc:\/\/(src_[a-zA-Z0-9_-]+)/.exec(res.split("#")[0] ?? "")?.[1] ?? null;
 export async function copyText(text: string): Promise<boolean> {

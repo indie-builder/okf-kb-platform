@@ -1,6 +1,5 @@
 import {
   Checkbox as UiCheckbox,
-  CheckboxGroup as UiCheckboxGroup,
   CheckboxIndicator as UiCheckboxIndicator,
 } from "@ui-sdk/react/checkbox";
 import { Check } from "lucide-react";
@@ -30,6 +29,4 @@ function Checkbox({ className, ...props }: CheckboxProps) {
   );
 }
 
-const CheckboxGroup = UiCheckboxGroup;
-
-export { Checkbox, CheckboxGroup };
+export { Checkbox };

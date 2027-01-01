@@ -20,35 +20,27 @@ import { PaginationMetaSchema } from "./common.js";
 import { CompileJobSchema } from "./okf.js";
 import { KnowledgeBaseSchema } from "./tenant.js";
 
-export const [BUILTIN_CONNECTOR_TYPES, BuiltinConnectorTypeSchema] = E(
-  "github gitlab feishu lark web-crawl",
-);
-export type BuiltinConnectorType = I<typeof BuiltinConnectorTypeSchema>;
 export const ExternalConnectorTypeSchema = trim(64).regex(
   /^[a-z0-9][a-z0-9_-]*$/u,
 );
 export type ExternalConnectorType = I<typeof ExternalConnectorTypeSchema>;
-export const [SYNC_MODES, SyncModeSchema] = E("incremental full");
+export const SyncModeSchema = ew("incremental full");
 export type SyncMode = I<typeof SyncModeSchema>;
-export const [SYNC_CONNECTION_STATUSES, SyncConnectionStatusSchema] = E(
-  "active paused error",
-);
+export const SyncConnectionStatusSchema = ew("active paused error");
 export type SyncConnectionStatus = I<typeof SyncConnectionStatusSchema>;
-export const [SYNC_RUN_STATUSES, SyncRunStatusSchema] = E(
+export const SyncRunStatusSchema = ew(
   "running success partial failed canceled",
 );
 export type SyncRunStatus = I<typeof SyncRunStatusSchema>;
-export const [SYNC_TRIGGERS, SyncTriggerSchema] = E("manual schedule webhook");
+export const SyncTriggerSchema = ew("manual schedule webhook");
 export type SyncTrigger = I<typeof SyncTriggerSchema>;
-export const [CONNECTOR_CONFIG_FIELD_TYPES, ConnectorConfigFieldTypeSchema] = E(
+export const ConnectorConfigFieldTypeSchema = ew(
   "text secret url select string-list boolean",
 );
 export type ConnectorConfigFieldType = I<typeof ConnectorConfigFieldTypeSchema>;
 const cfOpt = o("value:s1 label:s1");
-export const ConnectorConfigFieldOptionSchema = cfOpt;
 export type ConnectorConfigFieldOption = I<typeof cfOpt>;
-export const [CONNECTOR_CONFIG_FIELD_GROUPS, ConnectorConfigFieldGroupSchema] =
-  E("auth scope advanced");
+export const ConnectorConfigFieldGroupSchema = ew("auth scope advanced");
 export type ConnectorConfigFieldGroup = I<
   typeof ConnectorConfigFieldGroupSchema
 >;
@@ -62,12 +54,9 @@ export const ConnectorConfigFieldSchema = o(
   },
 );
 export type ConnectorConfigField = I<typeof ConnectorConfigFieldSchema>;
-export const [CONNECTOR_PLUGIN_CATEGORIES, ConnectorPluginCategorySchema] = E(
-  "git docs cloud-drive custom",
-);
+export const ConnectorPluginCategorySchema = ew("git docs cloud-drive custom");
 export type ConnectorPluginCategory = I<typeof ConnectorPluginCategorySchema>;
 const cap = o("incremental:b browse:b deletions:b webhook:b");
-export const ConnectorPluginCapabilitiesSchema = cap;
 export type ConnectorPluginCapabilities = I<typeof cap>;
 export const ConnectorPluginManifestSchema = o(
   "name:s1 description:s uriScheme:s1",
@@ -135,7 +124,6 @@ const upSync = crSync
 export const UpdateSyncConnectionInputSchema = upSync;
 export type UpdateSyncConnectionInput = I<typeof upSync>;
 const cfgSum = lo("hasToken:b hasAppSecret:b hasWebhookSecret:b?");
-export const SyncConnectionConfigSummarySchema = cfgSum;
 export type SyncConnectionConfigSummary = I<typeof cfgSum>;
 export const ExternalSyncConnectionSchema = o(
   "id:s1 workspaceId:s1 kbId:s1 name:s1 sourceIdentityKey:s~? syncSchedule:s~ autoCompile:b autoGenerateScenarios:b? syncDeletions:b lastSyncAt:s~ lastSyncCursor:rec~ lastSyncSummary:rec~ errorMessage:s~ createdAt:s1 updatedAt:s1",
@@ -149,7 +137,7 @@ export const ExternalSyncConnectionSchema = o(
   },
 );
 export type ExternalSyncConnection = I<typeof ExternalSyncConnectionSchema>;
-export const [EXTERNAL_RESOURCE_KINDS, ExternalResourceKindSchema] = E(
+export const ExternalResourceKindSchema = ew(
   "repo project space folder file doc branch",
 );
 export type ExternalResourceKind = I<typeof ExternalResourceKindSchema>;
@@ -180,11 +168,6 @@ export type BrowseSyncResourcesInput = I<typeof BrowseSyncResourcesInputSchema>;
 const brRes = wrap("items", ExternalResourceItemSchema);
 export const BrowseSyncResourcesResponseSchema = brRes;
 export type BrowseSyncResourcesResponse = I<typeof brRes>;
-export const TriggerSyncRunInputSchema = obj({
-  syncMode: SyncModeSchema.optional(),
-  trigger: SyncTriggerSchema.optional(),
-});
-export type TriggerSyncRunInput = I<typeof TriggerSyncRunInputSchema>;
 const connList = obj({
   connections: a(ExternalSyncConnectionSchema),
   pagination: PaginationMetaSchema.optional(),
@@ -211,7 +194,6 @@ export type ProvisionCompileMode = I<typeof ProvisionCompileModeSchema>;
 const provStage = o("startedAt:s~ finishedAt:s~ detail:s~ error:s~", {
   status: ProvisionStageStatusSchema,
 });
-export const ProvisionStageSchema = provStage;
 export type ProvisionStage = I<typeof provStage>;
 const provStages = obj({
   sync: provStage,
@@ -219,7 +201,6 @@ const provStages = obj({
   scenarios: provStage,
   eval: provStage.optional(),
 });
-export const ProvisionStagesSchema = provStages;
 export type ProvisionStages = I<typeof provStages>;
 const provOp = o(
   "id:s1 workspaceId:s1 kbId:s1 connectionId:s1 sourceIdentityKey:s1 reusedKb:b reusedConnection:b syncRunId:s1~ compileJobId:s1~ evaluatedRevisionSha:s1~ evalEvaluationRunId:s1~? evalBenchmarkRunId:s1~? generatedDomainCount:nni generatedScenarioCount:nni proposalCount:nni errorMessage:s~ traceId:s1~ createdAt:s1 updatedAt:s1 finishedAt:s~",
@@ -229,7 +210,6 @@ const provOp = o(
     stages: provStages,
   },
 );
-export const ProvisioningOperationSchema = provOp;
 export type ProvisioningOperation = I<typeof provOp>;
 const provKbIn = o(
   "config:rec name:t160? description:d500? language:t32? kbId:s1? syncSchedule:t120~? autoCompile:b? autoGenerateScenarios:b? syncDeletions:b?",

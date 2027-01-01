@@ -1,8 +1,6 @@
 import {
   Menu as UiMenu,
   MenuContent as UiMenuContent,
-  MenuGroup as UiMenuGroup,
-  MenuGroupLabel as UiMenuGroupLabel,
   MenuItem as UiMenuItem,
   MenuSeparator as UiMenuSeparator,
   MenuTrigger as UiMenuTrigger,
@@ -19,8 +17,6 @@ export const DropdownMenu = ({
   modal = false,
   ...props
 }: React.ComponentProps<typeof UiMenu>) => <UiMenu modal={modal} {...props} />;
-
-export const DropdownMenuGroup = UiMenuGroup;
 
 export const DropdownMenuTrigger = ({
   className,
@@ -64,19 +60,6 @@ export const DropdownMenuItem = ({
       destructive
         ? "text-err data-highlighted:bg-err-bg data-highlighted:text-err"
         : "text-foreground data-highlighted:bg-surface-hover data-highlighted:text-foreground",
-      className,
-    )}
-    {...props}
-  />
-);
-
-export const DropdownMenuLabel = ({
-  className,
-  ...props
-}: P<typeof UiMenuGroupLabel>) => (
-  <UiMenuGroupLabel
-    className={cn(
-      "px-2.5 py-1 text-xs font-semibold text-muted-foreground",
       className,
     )}
     {...props}

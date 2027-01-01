@@ -16,12 +16,6 @@ export const CODE_CLAIMS_SCHEMA_VERSION = 1;
 export const REPOSITORY_EVIDENCE_PREFIX = "repo://";
 export const DOCUMENT_EVIDENCE_PREFIX = "doc://";
 export const WEB_EVIDENCE_PREFIX = "web://";
-export const BUILTIN_EXTERNAL_EVIDENCE_SCHEMES = [
-  "github",
-  "gitlab",
-  "feishu",
-  "lark",
-] as const;
 const RP = REPOSITORY_EVIDENCE_PREFIX;
 const DP = DOCUMENT_EVIDENCE_PREFIX;
 const WP = WEB_EVIDENCE_PREFIX;
@@ -322,14 +316,6 @@ export function parseExternalEvidenceResource(
     uri: `${scheme}://${locator}${frag ? `#${frag}` : ""}`,
   };
 }
-export const formatExternalEvidenceResource = (r: {
-  scheme: string;
-  locator: string;
-  fragment?: string;
-}) =>
-  parseExternalEvidenceResource(
-    `${r.scheme.toLowerCase()}://${r.locator}${r.fragment ? `#${r.fragment}` : ""}`,
-  ).uri;
 export function toPageLevelEvidenceResource(r: string): string {
   if (r.startsWith(RP))
     return formatRepositoryEvidenceResource({

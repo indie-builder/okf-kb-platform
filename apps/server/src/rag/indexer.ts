@@ -79,9 +79,6 @@ export function computePathBoost(
     : 1;
 }
 
-export const hashSourceChunkContent = (sourceName: string, content: string) =>
-  sha256(`${sourceName}\0${content}`);
-
 const UTF8_STRICT_DECODER = new TextDecoder("utf-8", {
   fatal: true,
   ignoreBOM: true,

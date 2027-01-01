@@ -503,16 +503,6 @@ export function prepareIncomingBundleFiles(
   return incoming;
 }
 
-export function normalizeImportFilePath(raw: string) {
-  const t = raw.trim();
-  const p = t.replaceAll("\\", "/");
-  if (!t || t.startsWith("/") || t.startsWith("\\") || badDot(p))
-    throw badRequest(`Invalid OKF import path: "${raw}"`);
-  if (!p.toLowerCase().endsWith(".md"))
-    throw badRequest(`OKF import path must end with .md: "${raw}"`);
-  return p;
-}
-
 export function normalizeMovablePagePath(raw: string) {
   const t = raw.trim().replaceAll("\\", "/").replace(/^\/+/u, "");
   if (!t) throw badRequest(`OKF page path must be a .md file path: ${raw}`);

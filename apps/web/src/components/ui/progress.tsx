@@ -3,7 +3,6 @@ import {
   ProgressIndicator as UiProgressIndicator,
   ProgressLabel as UiProgressLabel,
   ProgressTrack as UiProgressTrack,
-  ProgressValue as UiProgressValue,
 } from "@ui-sdk/react/progress";
 import type * as React from "react";
 import { cn } from "@/lib/utils";
@@ -14,7 +13,6 @@ type P<T extends React.ElementType> = Omit<
 > & { className?: string };
 
 export const ProgressLabel = UiProgressLabel;
-export const ProgressValue = UiProgressValue;
 
 export const Progress = ({ className, ...props }: P<typeof UiProgress>) => (
   <UiProgress

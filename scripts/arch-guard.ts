@@ -2943,6 +2943,1119 @@ async function checkOpenApiRouteParity() {
   };
 }
 
+const DEAD_EXPORT_SCAN_DIRS = [
+  "apps/web/src",
+  "apps/server/src",
+  "apps/cli/src",
+  "packages/shared/src",
+  "packages/okf-core/src",
+  "packages/agent-runtime/src",
+] as const;
+const DEAD_EXPORT_EXTRA_DIRS = [
+  "tests",
+  "scripts",
+  "packages/shared/scripts",
+] as const;
+const DEAD_EXPORT_EXTRA_FILES = [
+  "apps/web/vite.config.ts",
+  "apps/server/drizzle.config.ts",
+  "e2e.config.ts",
+] as const;
+const DEAD_EXPORT_ENTRY_FILES = new Set([
+  "packages/shared/src/index.ts",
+  "packages/shared/src/contract/index.ts",
+  "packages/okf-core/src/index.ts",
+  "packages/agent-runtime/src/index.ts",
+  "apps/server/src/index.ts",
+  "apps/server/src/migrate.ts",
+  "apps/server/src/import-sqlite.ts",
+  "apps/server/src/db/schema/postgres.ts",
+  "apps/cli/src/index.ts",
+  "apps/web/src/main.tsx",
+]);
+const DEAD_EXPORT_WORKSPACE_MAP: Readonly<Record<string, string | null>> = {
+  "@okf-kb/shared": "packages/shared/src/index.ts",
+  "@okf-kb/shared/okf": "packages/shared/src/okf.ts",
+  "@okf-kb/shared/client": "packages/shared/src/client.ts",
+  "@okf-kb/shared/contract": "packages/shared/src/contract/index.ts",
+  "@okf-kb/shared/client-routes": null,
+  "@okf-kb/okf-core": "packages/okf-core/src/index.ts",
+  "@okf-kb/agent-runtime": "packages/agent-runtime/src/index.ts",
+};
+const IMPORT_STMT_RE =
+  /^import[ \t]+(?:(["'])([^"']+)\1|([^;]*?)[ \t]+from[ \t]+(["'])([^"']+)\4)[ \t]*;?/gmu;
+const REEXPORT_STMT_RE =
+  /^export[ \t]+(\*(?:[ \t]+as[ \t]+([A-Za-z_$][\w$]*))?|\{([^}]*)\})[ \t]+from[ \t]+(["'])([^"']+)\4[ \t]*;?/gmu;
+const LOCAL_EXPORT_CLAUSE_RE =
+  /^export[ \t]+\{([^}]*)\}(?![ \t]+from\b)[ \t]*;?/gmu;
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  "return",
+  "case",
+  "throw",
+  "delete",
+  "void",
+  "typeof",
+  "yield",
+  "await",
+  "in",
+  "of",
+  "instanceof",
+  "new",
+  "else",
+  "do",
+]);
+const CONTROL_HEADER_KEYWORDS = new Set(["if", "while", "for", "with"]);
+const BLOCK_PRECEDING_KEYWORDS = new Set(["else", "do", "try", "finally"]);
+
+interface ParsedImport {
+  spec: string;
+  defaultLocal?: string;
+  namespaceLocal?: string;
+  named: Array<{ imported: string; local: string }>;
+  sideEffect: boolean;
+}
+
+interface ParsedReExport {
+  spec: string;
+  all: boolean;
+  namespaceAs?: string;
+  named: Array<{ orig: string; pub: string }>;
+}
+
+interface DynamicImportSite {
+  spec: string;
+  rawEnd: number;
+  bodyStart: number;
+  bodyEnd: number;
+}
+
+interface ParsedModuleInfo {
+  path: string;
+  raw: string;
+  rawExports: Set<string>;
+  localExports: Set<string>;
+  aliasLocalExports: Set<string>;
+  imports: ParsedImport[];
+  reExportAll: string[];
+  reExportNs: Map<string, string>;
+  reExportNamed: Map<string, Array<{ target: string; orig: string }>>;
+  dynamicImports: DynamicImportSite[];
+  jsNoStatic: string;
+  bodyCode: string;
+  selfCounts: Map<string, number>;
+}
+
+const isIdentStartCode = (code: number) =>
+  (code >= 65 && code <= 90) ||
+  (code >= 97 && code <= 122) ||
+  code === 95 ||
+  code === 36;
+
+const isIdentPartCode = (code: number) =>
+  isIdentStartCode(code) || (code >= 48 && code <= 57);
+
+const isWsCode = (code: number) =>
+  code === 32 || code === 9 || code === 13 || code === 10;
+
+const isMemberDotBefore = (src: string, idx: number) =>
+  idx >= 0 &&
+  src.charCodeAt(idx) === 46 &&
+  !(
+    idx >= 2 &&
+    src.charCodeAt(idx - 1) === 46 &&
+    src.charCodeAt(idx - 2) === 46
+  );
+
+function newlinesBetween(src: string, from: number, to: number): string {
+  let nl = 0;
+  let p = src.indexOf("\n", from);
+  while (p !== -1 && p < to) {
+    nl += 1;
+    p = src.indexOf("\n", p + 1);
+  }
+  return nl === 0 ? " " : "\n".repeat(nl);
+}
+
+function stripJsLiteralsAndCollectDynamicImports(src: string): {
+  code: string;
+  dynamicImports: DynamicImportSite[];
+} {
+  const n = src.length;
+  let out = "";
+  let keepFrom = 0;
+  let i = 0;
+  let braceDepth = 0;
+  const tplDepths: number[] = [];
+  const parenStack: boolean[] = [];
+  const controlCloseParens = new Set<number>();
+  const braceIsBlockStack: boolean[] = [];
+  const blockCloseBraces = new Set<number>();
+  const dynamicImports: DynamicImportSite[] = [];
+
+  const blank = (from: number, to: number) => {
+    if (from > keepFrom) out += src.slice(keepFrom, from);
+    out += newlinesBetween(src, from, to);
+    keepFrom = to;
+  };
+
+  const prevIdentBefore = (idx: number): string | null => {
+    let j = idx - 1;
+    while (j >= 0 && isWsCode(src.charCodeAt(j))) j -= 1;
+    if (j < 0 || !isIdentPartCode(src.charCodeAt(j))) return null;
+    let k = j;
+    while (k >= 0 && isIdentPartCode(src.charCodeAt(k))) k -= 1;
+    return src.slice(k + 1, j + 1);
+  };
+
+  const scanTemplate = (start: number): number => {
+    let k = start + 1;
+    while (k < n) {
+      const ch = src.charCodeAt(k);
+      if (ch === 92) {
+        k += 2;
+        continue;
+      }
+      if (ch === 96) {
+        blank(start, k + 1);
+        return k + 1;
+      }
+      if (ch === 36 && src.charCodeAt(k + 1) === 123) {
+        blank(start, k + 2);
+        tplDepths.push(braceDepth);
+        braceDepth += 1;
+        return k + 2;
+      }
+      k += 1;
+    }
+    blank(start, n);
+    return n;
+  };
+
+  const isRegexStart = (idx: number): boolean => {
+    let j = idx - 1;
+    while (j >= 0 && isWsCode(src.charCodeAt(j))) j -= 1;
+    if (j < 0) return true;
+    const ch = src.charCodeAt(j);
+    if (ch === 41) return controlCloseParens.has(j);
+    if (ch === 125) return blockCloseBraces.has(j);
+    if (
+      ch === 40 ||
+      ch === 91 ||
+      ch === 123 ||
+      ch === 58 ||
+      ch === 59 ||
+      ch === 44 ||
+      ch === 61 ||
+      ch === 33 ||
+      ch === 63 ||
+      ch === 38 ||
+      ch === 124 ||
+      ch === 43 ||
+      ch === 45 ||
+      ch === 42 ||
+      ch === 37 ||
+      ch === 94 ||
+      ch === 126 ||
+      ch === 60 ||
+      ch === 62
+    ) {
+      return true;
+    }
+    if (isIdentPartCode(ch)) {
+      let k = j;
+      while (k >= 0 && isIdentPartCode(src.charCodeAt(k))) k -= 1;
+      return REGEX_PRECEDING_KEYWORDS.has(src.slice(k + 1, j + 1));
+    }
+    return false;
+  };
+
+  while (i < n) {
+    const c = src.charCodeAt(i);
+    if (isIdentStartCode(c)) {
+      const start = i;
+      i += 1;
+      while (i < n && isIdentPartCode(src.charCodeAt(i))) i += 1;
+      if (i - start === 6 && c === 105 && src.slice(start, i) === "import") {
+        let j = start - 1;
+        while (j >= 0 && isWsCode(src.charCodeAt(j))) j -= 1;
+        if (j < 0 || src.charCodeAt(j) !== 46) {
+          const dynMatch = /^\s*\(\s*(["'])([^"']+)\1\s*\)/u.exec(src.slice(i));
+          if (dynMatch) {
+            const end = i + dynMatch[0].length;
+            const bodyStart = out.length + (start - keepFrom);
+            blank(i, end);
+            dynamicImports.push({
+              spec: dynMatch[2]!,
+              rawEnd: end,
+              bodyStart,
+              bodyEnd: out.length,
+            });
+            i = end;
+            continue;
+          }
+        }
+      }
+      continue;
+    }
+    if (c === 34 || c === 39) {
+      const start = i;
+      i += 1;
+      while (i < n) {
+        const ch = src.charCodeAt(i);
+        if (ch === 92) {
+          i += 2;
+          continue;
+        }
+        if (ch === c || ch === 10) {
+          if (ch === c) i += 1;
+          break;
+        }
+        i += 1;
+      }
+      blank(start, i);
+    } else if (c === 96) {
+      i = scanTemplate(i);
+    } else if (c === 47 && isRegexStart(i)) {
+      const start = i;
+      i += 1;
+      let inClass = false;
+      while (i < n) {
+        const ch = src.charCodeAt(i);
+        if (ch === 92) {
+          i += 2;
+          continue;
+        }
+        if (ch === 91) inClass = true;
+        else if (ch === 93) inClass = false;
+        else if (ch === 47 && !inClass) {
+          i += 1;
+          break;
+        } else if (ch === 10) {
+          break;
+        }
+        i += 1;
+      }
+      blank(start, i);
+    } else if (c === 40) {
+      const prevWord = prevIdentBefore(i);
+      parenStack.push(
+        prevWord !== null && CONTROL_HEADER_KEYWORDS.has(prevWord),
+      );
+      i += 1;
+    } else if (c === 41) {
+      if (parenStack.pop()) controlCloseParens.add(i);
+      i += 1;
+    } else if (c === 123) {
+      let j = i - 1;
+      while (j >= 0 && isWsCode(src.charCodeAt(j))) j -= 1;
+      const prevCh = j >= 0 ? src.charCodeAt(j) : -1;
+      const prevWord = prevIdentBefore(i);
+      const isBlock =
+        j < 0 ||
+        prevCh === 41 ||
+        prevCh === 59 ||
+        prevCh === 123 ||
+        prevCh === 125 ||
+        (prevWord !== null && BLOCK_PRECEDING_KEYWORDS.has(prevWord));
+      braceIsBlockStack.push(isBlock);
+      braceDepth += 1;
+      i += 1;
+    } else if (c === 125) {
+      if (
+        tplDepths.length > 0 &&
+        braceDepth - 1 === tplDepths[tplDepths.length - 1]
+      ) {
+        tplDepths.pop();
+        braceDepth -= 1;
+        i = scanTemplate(i);
+      } else {
+        if (braceIsBlockStack.pop()) blockCloseBraces.add(i);
+        braceDepth = braceDepth > 0 ? braceDepth - 1 : 0;
+        i += 1;
+      }
+    } else {
+      i += 1;
+    }
+  }
+  if (keepFrom < n) out += src.slice(keepFrom);
+  return { code: out, dynamicImports };
+}
+
+function parseNameAliasList(
+  rawList: string,
+): Array<{ orig: string; alias: string }> {
+  return rawList.split(",").flatMap((item) => {
+    const trimmed = item.trim();
+    if (!trimmed) return [];
+    const match = /^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/u.exec(
+      trimmed,
+    );
+    if (!match) return [];
+    const orig = match[1]!;
+    return [{ orig, alias: match[2] ?? orig }];
+  });
+}
+
+function splitTopLevelCommas(
+  src: string,
+  baseOffset = 0,
+): Array<{ text: string; start: number; end: number }> {
+  const parts: Array<{ text: string; start: number; end: number }> = [];
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  let segStart = 0;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src.charCodeAt(i);
+    if (ch === 40) paren += 1;
+    else if (ch === 41 && paren > 0) paren -= 1;
+    else if (ch === 91) bracket += 1;
+    else if (ch === 93 && bracket > 0) bracket -= 1;
+    else if (ch === 123) brace += 1;
+    else if (ch === 125 && brace > 0) brace -= 1;
+    else if (ch === 44 && paren === 0 && bracket === 0 && brace === 0) {
+      parts.push({
+        text: src.slice(segStart, i),
+        start: baseOffset + segStart,
+        end: baseOffset + i,
+      });
+      segStart = i + 1;
+    }
+  }
+  parts.push({
+    text: src.slice(segStart),
+    start: baseOffset + segStart,
+    end: baseOffset + src.length,
+  });
+  return parts;
+}
+
+function parseObjectBindingPattern(raw: string): {
+  all: boolean;
+  keys: string[];
+} {
+  const keys: string[] = [];
+  for (const part of splitTopLevelCommas(raw)) {
+    const trimmed = part.text.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith("...") || trimmed.startsWith("[")) {
+      return { all: true, keys: [] };
+    }
+    let paren = 0;
+    let bracket = 0;
+    let brace = 0;
+    let eqIdx = -1;
+    for (let i = 0; i < trimmed.length; i += 1) {
+      const ch = trimmed.charCodeAt(i);
+      if (ch === 40) paren += 1;
+      else if (ch === 41 && paren > 0) paren -= 1;
+      else if (ch === 91) bracket += 1;
+      else if (ch === 93 && bracket > 0) bracket -= 1;
+      else if (ch === 123) brace += 1;
+      else if (ch === 125 && brace > 0) brace -= 1;
+      else if (ch === 61 && paren === 0 && bracket === 0 && brace === 0) {
+        eqIdx = i;
+        break;
+      }
+    }
+    const lhs = (eqIdx === -1 ? trimmed : trimmed.slice(0, eqIdx)).trim();
+    let colonIdx = -1;
+    paren = 0;
+    bracket = 0;
+    brace = 0;
+    for (let i = 0; i < lhs.length; i += 1) {
+      const ch = lhs.charCodeAt(i);
+      if (ch === 40) paren += 1;
+      else if (ch === 41 && paren > 0) paren -= 1;
+      else if (ch === 91) bracket += 1;
+      else if (ch === 93 && bracket > 0) bracket -= 1;
+      else if (ch === 123) brace += 1;
+      else if (ch === 125 && brace > 0) brace -= 1;
+      else if (ch === 58 && paren === 0 && bracket === 0 && brace === 0) {
+        colonIdx = i;
+        break;
+      }
+    }
+    const key = (colonIdx === -1 ? lhs : lhs.slice(0, colonIdx)).trim();
+    if (!/^[A-Za-z_$][\w$]*$/u.test(key)) return { all: true, keys: [] };
+    keys.push(key);
+  }
+  return { all: false, keys };
+}
+
+function sliceBalancedDelim(
+  src: string,
+  openIdx: number,
+  openCode: number,
+  closeCode: number,
+): { inner: string; closeIdx: number } {
+  let depth = 0;
+  for (let i = openIdx; i < src.length; i += 1) {
+    const ch = src.charCodeAt(i);
+    if (ch === openCode) depth += 1;
+    else if (ch === closeCode) {
+      depth -= 1;
+      if (depth === 0) return { inner: src.slice(openIdx + 1, i), closeIdx: i };
+    }
+  }
+  return { inner: src.slice(openIdx + 1), closeIdx: src.length };
+}
+
+function sliceEnclosingScope(src: string, startIdx: number): string {
+  let depth = 0;
+  for (let i = startIdx; i < src.length; i += 1) {
+    const ch = src.charCodeAt(i);
+    if (ch === 123) depth += 1;
+    else if (ch === 125) {
+      if (depth === 0) return src.slice(startIdx, i);
+      depth -= 1;
+    }
+  }
+  return src.slice(startIdx);
+}
+
+function resolveModuleSpecifier(
+  fromFile: string,
+  spec: string,
+  knownFiles: ReadonlySet<string>,
+): string | null {
+  if (Object.hasOwn(DEAD_EXPORT_WORKSPACE_MAP, spec)) {
+    return DEAD_EXPORT_WORKSPACE_MAP[spec] ?? null;
+  }
+  let base: string;
+  if (spec.startsWith("@/")) {
+    base = `apps/web/src/${spec.slice(2)}`;
+  } else if (spec.startsWith(".")) {
+    base = path.posix
+      .normalize(path.posix.join(path.posix.dirname(fromFile), spec))
+      .replace(/^(packages|apps)\/([^/]+)\/dist\//u, "$1/$2/src/");
+  } else {
+    return null;
+  }
+  if (knownFiles.has(base)) return base;
+  const noJsExt = base.replace(/\.(?:mjs|cjs|js|jsx)$/u, "");
+  for (const candidate of [
+    `${noJsExt}.ts`,
+    `${noJsExt}.tsx`,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}/index.ts`,
+    `${base}/index.tsx`,
+  ]) {
+    if (knownFiles.has(candidate)) return candidate;
+  }
+  return null;
+}
+
+function countSelfIdentifiers(
+  code: string,
+  targets: ReadonlySet<string>,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  if (targets.size === 0) return counts;
+  const n = code.length;
+  let i = 0;
+  while (i < n) {
+    if (isIdentStartCode(code.charCodeAt(i))) {
+      const start = i;
+      i += 1;
+      while (i < n && isIdentPartCode(code.charCodeAt(i))) i += 1;
+      let prev = start - 1;
+      while (prev >= 0 && isWsCode(code.charCodeAt(prev))) prev -= 1;
+      if (isMemberDotBefore(code, prev)) continue;
+      let next = i;
+      while (next < n && isWsCode(code.charCodeAt(next))) next += 1;
+      if (
+        prev >= 0 &&
+        (code.charCodeAt(prev) === 123 || code.charCodeAt(prev) === 44) &&
+        code.charCodeAt(next) === 58
+      ) {
+        continue;
+      }
+      const id = code.slice(start, i);
+      if (targets.has(id)) {
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+    } else {
+      i += 1;
+    }
+  }
+  return counts;
+}
+
+function scanBindingUsages(
+  code: string,
+  localName: string,
+): { all: boolean; props: Set<string> } {
+  const props = new Set<string>();
+  const n = code.length;
+  const localLen = localName.length;
+  const localFirst = localName.charCodeAt(0);
+  let all = false;
+  let i = 0;
+  while (i < n) {
+    const ch = code.charCodeAt(i);
+    if (isIdentStartCode(ch)) {
+      const start = i;
+      i += 1;
+      while (i < n && isIdentPartCode(code.charCodeAt(i))) i += 1;
+      if (
+        i - start !== localLen ||
+        ch !== localFirst ||
+        code.slice(start, i) !== localName
+      ) {
+        continue;
+      }
+      let prev = start - 1;
+      while (prev >= 0 && isWsCode(code.charCodeAt(prev))) prev -= 1;
+      if (isMemberDotBefore(code, prev)) continue;
+      let next = i;
+      while (next < n && isWsCode(code.charCodeAt(next))) next += 1;
+      let dotIdx = -1;
+      if (code.charCodeAt(next) === 46 && code.charCodeAt(next + 1) !== 46) {
+        dotIdx = next + 1;
+      } else if (
+        code.charCodeAt(next) === 63 &&
+        code.charCodeAt(next + 1) === 46 &&
+        code.charCodeAt(next + 2) !== 46
+      ) {
+        dotIdx = next + 2;
+      }
+      if (dotIdx !== -1) {
+        let pStart = dotIdx;
+        while (pStart < n && isWsCode(code.charCodeAt(pStart))) pStart += 1;
+        if (isIdentStartCode(code.charCodeAt(pStart))) {
+          let pEnd = pStart + 1;
+          while (pEnd < n && isIdentPartCode(code.charCodeAt(pEnd))) pEnd += 1;
+          props.add(code.slice(pStart, pEnd));
+          i = pEnd;
+          continue;
+        }
+      }
+      all = true;
+      break;
+    }
+    i += 1;
+  }
+  return { all, props };
+}
+
+function findExportLine(raw: string, name: string): number {
+  const lines = raw.split(/\r?\n/u);
+  if (name === "default") {
+    const idx = lines.findIndex((line) => /\bexport\s+default\b/u.test(line));
+    return idx === -1 ? 1 : idx + 1;
+  }
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const exportLineRe = new RegExp(`^export\\b.*\\b${escaped}\\b`, "u");
+  const wordRe = new RegExp(`\\b${escaped}\\b`, "u");
+  const exactIdx = lines.findIndex((line) => exportLineRe.test(line));
+  if (exactIdx !== -1) return exactIdx + 1;
+  let inExport = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (
+      /^export\b/u.test(line) &&
+      !/^export\s+(?:type|interface|declare)\b/u.test(line)
+    ) {
+      inExport = true;
+    }
+    if (inExport) {
+      if (wordRe.test(line)) return i + 1;
+      if (/[;=]\s*$/u.test(line) || line.includes("}")) inExport = false;
+    }
+  }
+  return 1;
+}
+
+async function checkZeroDeadExports(
+  preloadedWeb: ReadonlyArray<{ path: string; text: string }>,
+) {
+  const webByPath = new Map(preloadedWeb.map((f) => [f.path, f.text]));
+  const [scanLists, extraLists, extraExists] = await Promise.all([
+    Promise.all(
+      DEAD_EXPORT_SCAN_DIRS.map((dir) =>
+        dir === "apps/web/src"
+          ? Promise.resolve(preloadedWeb.map((f) => f.path))
+          : Array.fromAsync(
+              new Bun.Glob(`${dir}/**/*.{ts,tsx}`).scan({ cwd: ROOT }),
+            ),
+      ),
+    ),
+    Promise.all(
+      DEAD_EXPORT_EXTRA_DIRS.map((dir) =>
+        Array.fromAsync(
+          new Bun.Glob(`${dir}/**/*.{ts,tsx}`).scan({ cwd: ROOT }),
+        ),
+      ),
+    ),
+    Promise.all(
+      DEAD_EXPORT_EXTRA_FILES.map((fp) =>
+        Bun.file(path.join(ROOT, fp)).exists(),
+      ),
+    ),
+  ]);
+  const scanSet = new Set(scanLists.flat());
+  const corpusFiles = [
+    ...new Set([
+      ...scanSet,
+      ...extraLists.flat(),
+      ...DEAD_EXPORT_EXTRA_FILES.filter((_, idx) => extraExists[idx]),
+    ]),
+  ].sort();
+  const knownFiles = new Set(corpusFiles);
+  const rawByFile = new Map(
+    await Promise.all(
+      corpusFiles.map(async (fp): Promise<[string, string]> => [
+        fp,
+        webByPath.get(fp) ?? (await read(fp)),
+      ]),
+    ),
+  );
+
+  const t0 = performance.now();
+  const tsTranspiler = new Bun.Transpiler({
+    loader: "ts",
+    trimUnusedImports: false,
+  });
+  const tsxTranspiler = new Bun.Transpiler({
+    loader: "tsx",
+    trimUnusedImports: false,
+  });
+
+  const modules = new Map<string, ParsedModuleInfo>();
+  for (const fp of corpusFiles) {
+    const raw = rawByFile.get(fp)!;
+    const noShebang = raw.replace(/^#![^\n]*/u, "");
+    const transpiler = fp.endsWith(".tsx") ? tsxTranspiler : tsTranspiler;
+    const rawExports = new Set(transpiler.scan(noShebang).exports);
+    const js = transpiler.transformSync(noShebang);
+    const imports: ParsedImport[] = [];
+    const parsedReExports: ParsedReExport[] = [];
+    const aliasLocalExports = new Set<string>();
+    const blankSpans: Array<[number, number]> = [];
+
+    for (const m of js.matchAll(IMPORT_STMT_RE)) {
+      blankSpans.push([m.index, m.index + m[0].length]);
+      if (m[2]) {
+        imports.push({ spec: m[2], named: [], sideEffect: true });
+        continue;
+      }
+      const spec = m[5]!;
+      let clause = (m[3] ?? "").trim();
+      const named: Array<{ imported: string; local: string }> = [];
+      let namespaceLocal: string | undefined;
+      clause = clause.replace(/\{([^}]*)\}/u, (_full, inner: string) => {
+        for (const entry of parseNameAliasList(inner)) {
+          named.push({ imported: entry.orig, local: entry.alias });
+        }
+        return "";
+      });
+      clause = clause.replace(
+        /\*\s+as\s+([A-Za-z_$][\w$]*)/u,
+        (_full, ns: string) => {
+          namespaceLocal = ns;
+          return "";
+        },
+      );
+      const defaultMatch = /([A-Za-z_$][\w$]*)/u.exec(clause);
+      imports.push({
+        spec,
+        defaultLocal: defaultMatch?.[1],
+        namespaceLocal,
+        named,
+        sideEffect: false,
+      });
+    }
+
+    for (const m of js.matchAll(REEXPORT_STMT_RE)) {
+      blankSpans.push([m.index, m.index + m[0].length]);
+      const spec = m[5]!;
+      if (m[1]!.startsWith("*")) {
+        parsedReExports.push({
+          spec,
+          all: !m[2],
+          namespaceAs: m[2],
+          named: [],
+        });
+      } else {
+        parsedReExports.push({
+          spec,
+          all: false,
+          named: parseNameAliasList(m[3] ?? "").map((entry) => ({
+            orig: entry.orig,
+            pub: entry.alias,
+          })),
+        });
+      }
+    }
+
+    for (const m of js.matchAll(LOCAL_EXPORT_CLAUSE_RE)) {
+      blankSpans.push([m.index, m.index + m[0].length]);
+      for (const entry of parseNameAliasList(m[1] ?? "")) {
+        if (entry.alias !== entry.orig) aliasLocalExports.add(entry.alias);
+      }
+    }
+
+    blankSpans.sort((a, b) => a[0] - b[0]);
+    let jsNoStatic = "";
+    let cursor = 0;
+    for (const [start, end] of blankSpans) {
+      if (start < cursor) continue;
+      jsNoStatic += js.slice(cursor, start);
+      jsNoStatic += newlinesBetween(js, start, end);
+      cursor = end;
+    }
+    jsNoStatic += js.slice(cursor);
+
+    const { code: bodyCode, dynamicImports } =
+      stripJsLiteralsAndCollectDynamicImports(jsNoStatic);
+
+    const reExportAll: string[] = [];
+    const reExportNs = new Map<string, string>();
+    const reExportNamed = new Map<
+      string,
+      Array<{ target: string; orig: string }>
+    >();
+    const localExports = new Set(rawExports);
+
+    for (const re of parsedReExports) {
+      const target = resolveModuleSpecifier(fp, re.spec, knownFiles);
+      if (re.all) {
+        if (target) reExportAll.push(target);
+      } else if (re.namespaceAs) {
+        localExports.delete(re.namespaceAs);
+        if (target) reExportNs.set(re.namespaceAs, target);
+      } else {
+        for (const entry of re.named) {
+          localExports.delete(entry.pub);
+          if (target) {
+            const list = reExportNamed.get(entry.pub) ?? [];
+            list.push({ target, orig: entry.orig });
+            reExportNamed.set(entry.pub, list);
+          }
+        }
+      }
+    }
+
+    modules.set(fp, {
+      path: fp,
+      raw,
+      rawExports,
+      localExports,
+      aliasLocalExports,
+      imports,
+      reExportAll,
+      reExportNs,
+      reExportNamed,
+      dynamicImports,
+      jsNoStatic: dynamicImports.length > 0 ? jsNoStatic : "",
+      bodyCode,
+      selfCounts: countSelfIdentifiers(bodyCode, localExports),
+    });
+  }
+
+  const hasExportMemo = new Map<string, boolean>();
+  const moduleHasExport = (
+    file: string,
+    name: string,
+    visiting: Set<string>,
+  ): boolean => {
+    const key = `${file}\0${name}`;
+    const cached = hasExportMemo.get(key);
+    if (cached !== undefined) return cached;
+    if (visiting.has(key)) return false;
+    const mod = modules.get(file);
+    if (!mod) return false;
+    if (
+      mod.localExports.has(name) ||
+      mod.reExportNamed.has(name) ||
+      mod.reExportNs.has(name)
+    ) {
+      hasExportMemo.set(key, true);
+      return true;
+    }
+    visiting.add(key);
+    const found = mod.reExportAll.some((target) =>
+      moduleHasExport(target, name, visiting),
+    );
+    visiting.delete(key);
+    hasExportMemo.set(key, found);
+    return found;
+  };
+
+  const live = new Set<string>();
+  const liveByFile = new Map<string, Set<string>>();
+  const allMarked = new Set<string>();
+  const sideEffectImported = new Set<string>();
+
+  const markLive = (file: string, name: string) => {
+    const key = `${file}\0${name}`;
+    if (live.has(key)) return;
+    const mod = modules.get(file);
+    if (!mod) return;
+    live.add(key);
+    let bucket = liveByFile.get(file);
+    if (!bucket) {
+      bucket = new Set<string>();
+      liveByFile.set(file, bucket);
+    }
+    bucket.add(name);
+    const namedEdges = mod.reExportNamed.get(name);
+    if (namedEdges) {
+      for (const edge of namedEdges) markLive(edge.target, edge.orig);
+    }
+    const nsTarget = mod.reExportNs.get(name);
+    if (nsTarget) markAllExportsLive(nsTarget);
+    if (!mod.localExports.has(name) && !namedEdges && !nsTarget) {
+      for (const target of mod.reExportAll) {
+        if (moduleHasExport(target, name, new Set())) {
+          markLive(target, name);
+        }
+      }
+    }
+  };
+
+  const markAllExportsLive = (file: string) => {
+    if (allMarked.has(file)) return;
+    allMarked.add(file);
+    const mod = modules.get(file);
+    if (!mod) return;
+    for (const name of mod.localExports) markLive(file, name);
+    for (const pub of mod.reExportNamed.keys()) markLive(file, pub);
+    for (const ns of mod.reExportNs.keys()) markLive(file, ns);
+    for (const target of mod.reExportAll) markAllExportsLive(target);
+  };
+
+  for (const mod of modules.values()) {
+    for (const imp of mod.imports) {
+      const target = resolveModuleSpecifier(mod.path, imp.spec, knownFiles);
+      if (!target) continue;
+      if (imp.sideEffect) {
+        sideEffectImported.add(target);
+        continue;
+      }
+      if (imp.defaultLocal) markLive(target, "default");
+      for (const entry of imp.named) markLive(target, entry.imported);
+      if (imp.namespaceLocal) {
+        const usage = scanBindingUsages(mod.bodyCode, imp.namespaceLocal);
+        if (usage.all) markAllExportsLive(target);
+        else for (const prop of usage.props) markLive(target, prop);
+      }
+    }
+
+    const promiseAllBindings = new Map<
+      number,
+      { lhs: string; scopeStart: number }
+    >();
+    if (mod.dynamicImports.length > 0) {
+      const paRe =
+        /\b(?:const|let|var)\s*\[([^\]]*)\]\s*=\s*await\s+Promise\.all\s*\(\s*\[/gu;
+      for (const m of mod.bodyCode.matchAll(paRe)) {
+        const lhsParts = splitTopLevelCommas(m[1] ?? "");
+        const openBracketIdx = m.index + m[0].length - 1;
+        const { inner: rhsInner, closeIdx } = sliceBalancedDelim(
+          mod.bodyCode,
+          openBracketIdx,
+          91,
+          93,
+        );
+        const rhsParts = splitTopLevelCommas(rhsInner, openBracketIdx + 1);
+        const scopeStart =
+          mod.bodyCode.charCodeAt(closeIdx + 1) === 41
+            ? closeIdx + 2
+            : closeIdx + 1;
+        for (let idx = 0; idx < rhsParts.length; idx += 1) {
+          const elem = rhsParts[idx]!;
+          const elemTrim = elem.text.trim();
+          if (!/^\(*\s*import\s*\)*$/u.test(elemTrim)) continue;
+          const lhs = lhsParts[idx]?.text.trim() ?? "";
+          const dyn = mod.dynamicImports.find(
+            (d) => d.bodyStart >= elem.start && d.bodyEnd <= elem.end,
+          );
+          if (dyn) {
+            promiseAllBindings.set(dyn.bodyStart, { lhs, scopeStart });
+          }
+        }
+      }
+    }
+
+    const applyObjectBinding = (target: string, rawObj: string) => {
+      const parsed = parseObjectBindingPattern(rawObj);
+      if (parsed.all) markAllExportsLive(target);
+      else for (const key of parsed.keys) markLive(target, key);
+    };
+
+    for (const dyn of mod.dynamicImports) {
+      const target = resolveModuleSpecifier(mod.path, dyn.spec, knownFiles);
+      if (!target) continue;
+      const bodyAfter = mod.bodyCode.slice(dyn.bodyEnd);
+      const bodyBefore = mod.bodyCode.slice(0, dyn.bodyStart);
+      const thenIdxMatch = /^\s*\.then\s*\(/u.exec(bodyAfter);
+      if (thenIdxMatch) {
+        const openParenIdx = dyn.bodyEnd + thenIdxMatch[0].length - 1;
+        const thenArgs = sliceBalancedDelim(
+          mod.bodyCode,
+          openParenIdx,
+          40,
+          41,
+        ).inner;
+        const paramIdent =
+          /^\s*(?:async\s*)?(?:\(\s*([A-Za-z_$][\w$]*)\s*\)|([A-Za-z_$][\w$]*))\s*=>/u.exec(
+            thenArgs,
+          );
+        const paramDestr = /^\s*(?:async\s*)?\(\s*\{([^}]*)\}\s*\)\s*=>/u.exec(
+          thenArgs,
+        );
+        if (paramIdent) {
+          const pName = paramIdent[1] ?? paramIdent[2]!;
+          const bodySlice = thenArgs.slice(paramIdent[0].length);
+          const usage = scanBindingUsages(bodySlice, pName);
+          if (usage.all) markAllExportsLive(target);
+          else for (const prop of usage.props) markLive(target, prop);
+        } else if (paramDestr) {
+          applyObjectBinding(target, paramDestr[1] ?? "");
+        } else {
+          markAllExportsLive(target);
+        }
+        continue;
+      }
+
+      const paBinding = promiseAllBindings.get(dyn.bodyStart);
+      if (paBinding) {
+        if (!paBinding.lhs) continue;
+        if (/^[A-Za-z_$][\w$]*$/u.test(paBinding.lhs)) {
+          const usage = scanBindingUsages(
+            sliceEnclosingScope(mod.bodyCode, paBinding.scopeStart),
+            paBinding.lhs,
+          );
+          if (usage.all) markAllExportsLive(target);
+          else for (const prop of usage.props) markLive(target, prop);
+        } else if (
+          paBinding.lhs.startsWith("{") &&
+          paBinding.lhs.endsWith("}")
+        ) {
+          applyObjectBinding(target, paBinding.lhs.slice(1, -1));
+        } else {
+          markAllExportsLive(target);
+        }
+        continue;
+      }
+
+      const wrappedAwait = /\(\s*await\s+$/u.test(bodyBefore);
+      const afterClose = wrappedAwait
+        ? /^\s*\)(.*)$/su.exec(bodyAfter)?.[1]
+        : undefined;
+      if (afterClose !== undefined) {
+        const directPropMatch = /^\s*(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)/u.exec(
+          afterClose,
+        );
+        if (directPropMatch) {
+          markLive(target, directPropMatch[1]!);
+          continue;
+        }
+        if (/^\s*(?:\?\.)?\s*\[/u.test(afterClose)) {
+          markAllExportsLive(target);
+          continue;
+        }
+      }
+
+      const awaitIdentMatch =
+        /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:\(\s*)?await\s+$/u.exec(
+          bodyBefore,
+        );
+      if (awaitIdentMatch) {
+        const usage = scanBindingUsages(
+          sliceEnclosingScope(mod.bodyCode, dyn.bodyEnd),
+          awaitIdentMatch[1]!,
+        );
+        if (usage.all) markAllExportsLive(target);
+        else for (const prop of usage.props) markLive(target, prop);
+        continue;
+      }
+
+      const awaitDestrMatch =
+        /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:\(\s*)?await\s+$/u.exec(
+          bodyBefore,
+        );
+      if (awaitDestrMatch) {
+        applyObjectBinding(target, awaitDestrMatch[1] ?? "");
+        continue;
+      }
+
+      const lvMatch = /^\s*,\s*["']([A-Za-z_$][A-Za-z0-9_$]*)["']\s*\)/u.exec(
+        mod.jsNoStatic.slice(dyn.rawEnd),
+      );
+      if (lvMatch && /\blv\s*\(\s*\(\s*\)\s*=>\s*$/u.test(bodyBefore)) {
+        markLive(target, lvMatch[1]!);
+      } else if (
+        /\blazy\s*\(\s*(?:async\s*)?\(\s*\)\s*=>\s*$/u.test(bodyBefore)
+      ) {
+        markLive(target, "default");
+      } else {
+        markAllExportsLive(target);
+      }
+    }
+  }
+
+  const errors: string[] = [];
+  let totalExports = 0;
+  for (const fp of corpusFiles) {
+    if (!scanSet.has(fp) || DEAD_EXPORT_ENTRY_FILES.has(fp)) {
+      continue;
+    }
+    const mod = modules.get(fp)!;
+    totalExports +=
+      mod.localExports.size + mod.reExportNamed.size + mod.reExportNs.size;
+    for (const name of mod.localExports) {
+      if (live.has(`${fp}\0${name}`)) continue;
+      if (
+        name !== "default" &&
+        (mod.selfCounts.get(name) ?? 0) >
+          (mod.aliasLocalExports.has(name) ? 0 : 1)
+      ) {
+        continue;
+      }
+      errors.push(
+        `${fp}:${findExportLine(mod.raw, name)}: unused dead export "${name}" — delete dead code or remove unused export`,
+      );
+    }
+    for (const pub of mod.reExportNamed.keys()) {
+      if (live.has(`${fp}\0${pub}`)) continue;
+      errors.push(
+        `${fp}:${findExportLine(mod.raw, pub)}: unused dead re-export "${pub}" — delete unused re-export`,
+      );
+    }
+    for (const ns of mod.reExportNs.keys()) {
+      if (live.has(`${fp}\0${ns}`)) continue;
+      errors.push(
+        `${fp}:${findExportLine(mod.raw, ns)}: unused dead re-export "${ns}" — delete unused re-export`,
+      );
+    }
+    if (
+      fp.startsWith("apps/web/src/components/") &&
+      mod.localExports.size +
+        mod.reExportNamed.size +
+        mod.reExportNs.size +
+        mod.reExportAll.length >
+        0 &&
+      (liveByFile.get(fp)?.size ?? 0) === 0 &&
+      !sideEffectImported.has(fp)
+    ) {
+      errors.push(
+        `${fp}:1: unused dead component file — no exported symbol is consumed outside this file`,
+      );
+    }
+  }
+
+  const ms = Math.round(performance.now() - t0);
+  return {
+    name: "zero-dead-exports",
+    detail: `scanned ${scanSet.size} src files / ${corpusFiles.length} corpus files, ${totalExports} runtime exports (${ms}ms)`,
+    errors,
+  };
+}
+
 if (import.meta.main) {
   const t0 = performance.now();
   const artifactsOnly = process.argv.includes("--artifacts");
@@ -2987,6 +4100,7 @@ if (import.meta.main) {
     ex,
     clientRoutesSource,
     sharedClientSource,
+    zeroDeadExports,
     openApiParity,
   ] = await Promise.all([
     Bun.file(path.join(ROOT, "apps/web/package.json")).json() as Promise<
@@ -3001,6 +4115,7 @@ if (import.meta.main) {
     read(".env.example"),
     checkClientRoutesSource(),
     checkSharedClientSource(),
+    checkZeroDeadExports(web),
     checkOpenApiRouteParity(),
   ]);
 
@@ -3079,6 +4194,7 @@ if (import.meta.main) {
     },
     clientRoutesSource,
     sharedClientSource,
+    zeroDeadExports,
     parity(
       "migration-table-parity",
       new Set([...schema.matchAll(/pgTable\(\s*"(\w+)"/gu)].map((m) => m[1]!)),

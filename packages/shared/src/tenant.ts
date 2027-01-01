@@ -63,7 +63,7 @@ export const AUDIT_ACTIONS: Record<string, string> = {
 
 export const [RBAC_ROLES, RbacRoleSchema] = E("owner admin editor viewer");
 export type RbacRole = I<typeof RbacRoleSchema>;
-export const [PERMISSIONS, PermissionSchema] = E(
+export const PermissionSchema = ew(
   "workspace:read workspace:update workspace:delete workspace:transfer member:manage apikey:manage audit:read kb:read kb:create kb:update kb:delete page:write source:write compile:run sync:read sync:manage attestation:record attestation:approve",
 );
 export type Permission = I<typeof PermissionSchema>;
@@ -71,8 +71,7 @@ export const [API_KEY_SCOPES, ApiKeyScopeSchema] = E(
   "kb:read kb:write kb:compile kb:admin sync:manage audit:read workspace:admin workspace:owner attestation:record attestation:approve",
 );
 export type ApiKeyScope = I<typeof ApiKeyScopeSchema>;
-export const [KNOWLEDGE_BASE_MODES, KnowledgeBaseModeSchema] =
-  E("docs code hybrid");
+export const KnowledgeBaseModeSchema = ew("docs code hybrid");
 export type KnowledgeBaseMode = I<typeof KnowledgeBaseModeSchema>;
 const scopesO = a(ApiKeyScopeSchema).optional();
 
@@ -174,31 +173,22 @@ export const ApiKeySchema = o(
   { role: RbacRoleSchema, scopes: scopesO },
 );
 export type ApiKey = I<typeof ApiKeySchema>;
-export const ApiKeyRecordSchema = ApiKeySchema;
 export type ApiKeyRecord = ApiKey;
 export const CreateApiKeyInputSchema = o(
   "name:n120 allowedKbIds:s1A? expiresAt:s1?",
   { role: RbacRoleSchema.optional(), scopes: scopesO },
 );
 export type CreateApiKeyInput = I<typeof CreateApiKeyInputSchema>;
-export const CreateApiKeyResponseSchema = o("secretKey:s1", {
-  apiKey: ApiKeySchema,
-});
-export type CreateApiKeyResponse = I<typeof CreateApiKeyResponseSchema>;
 
-export const [SYSTEM_ROLES, SystemRoleSchema] = E("platform_admin user");
+export const SystemRoleSchema = ew("platform_admin user");
 export type SystemRole = I<typeof SystemRoleSchema>;
-export const [USER_STATUSES, UserStatusSchema] = E("active disabled");
+export const UserStatusSchema = ew("active disabled");
 export type UserStatus = I<typeof UserStatusSchema>;
-export const [SESSION_CLIENT_TYPES, SessionClientTypeSchema] = E("web cli");
+export const SessionClientTypeSchema = ew("web cli");
 export type SessionClientType = I<typeof SessionClientTypeSchema>;
-export const [AUTH_REGISTRATION_MODES, AuthRegistrationModeSchema] = E(
-  "invite_only open disabled",
-);
+export const AuthRegistrationModeSchema = ew("invite_only open disabled");
 export type AuthRegistrationMode = I<typeof AuthRegistrationModeSchema>;
-export const [INVITATION_ROLES, InvitationRoleSchema] = E(
-  "admin editor viewer",
-);
+export const InvitationRoleSchema = ew("admin editor viewer");
 export type InvitationRole = I<typeof InvitationRoleSchema>;
 export const PasswordSchema = s.min(10).max(128);
 export const UserSchema = o(
@@ -235,12 +225,11 @@ export const AuthMeWorkspaceSchema = WorkspaceSchema.extend({
   permissions: a(PermissionSchema),
 });
 export type AuthMeWorkspace = I<typeof AuthMeWorkspaceSchema>;
-export const AuthMeResponseSchema = obj({
-  principal: AuthPrincipalInfoSchema,
-  user: UserSchema.nullable(),
-  workspaces: a(AuthMeWorkspaceSchema),
-});
-export type AuthMeResponse = I<typeof AuthMeResponseSchema>;
+export type AuthMeResponse = {
+  principal: AuthPrincipalInfo;
+  user: User | null;
+  workspaces: AuthMeWorkspace[];
+};
 export const SetupInputSchema = o("email:email name:t120 workspaceName:n120?", {
   password: PasswordSchema,
 });

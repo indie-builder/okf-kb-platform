@@ -52,7 +52,7 @@ const edgeDir = ew("outbound inbound");
 
 export const [KB_SEARCH_TRUST, KbSearchTrustSchema] = E("all current reviewed");
 export type KbSearchTrust = I<typeof KbSearchTrustSchema>;
-export const [KB_SEARCH_MODES, KbSearchModeSchema] = E("graph bm25 exact");
+export const KbSearchModeSchema = ew("graph bm25 exact");
 export type KbSearchMode = I<typeof KbSearchModeSchema>;
 export const EpistemicEdgeTypeSchema = ew(
   "supersedes contradicts corroborates extends complements links_to",
@@ -116,7 +116,7 @@ export const KbReadResponseSchema = o("kbId:s1 page:s1 title:s?", {
   provenance: KbReadProvenanceSchema.optional(),
 });
 export type KbReadResponse = I<typeof KbReadResponseSchema>;
-export const [CITATION_TRUST_STATUSES, CitationTrustStatusSchema] = E(
+export const CitationTrustStatusSchema = ew(
   "verified generated stale unresolved",
 );
 export type CitationTrustStatus = I<typeof CitationTrustStatusSchema>;
@@ -242,7 +242,7 @@ export const ContextPackResponseSchema = o("packedMarkdown:s warnings:sA", {
 });
 export type ContextPackResponse = I<typeof ContextPackResponseSchema>;
 
-export const [VERIFICATION_FACT_STATUSES, VerificationFactStatusSchema] = E(
+export const VerificationFactStatusSchema = ew(
   "confirmed unconfirmed_lead contradicted",
 );
 export type VerificationFactStatus = I<typeof VerificationFactStatusSchema>;
@@ -326,10 +326,9 @@ export const LedgerListResponseSchema = obj({
 });
 export type LedgerListResponse = I<typeof LedgerListResponseSchema>;
 
-export const [KB_QA_PROFILE_MODES, KbQaProfileModeSchema] = E("auto code docs");
+export const KbQaProfileModeSchema = ew("auto code docs");
 export type KbQaProfileMode = I<typeof KbQaProfileModeSchema>;
-export const [EFFECTIVE_QA_PROFILES, EffectiveQaProfileSchema] =
-  E("code docs cross-kb");
+export const EffectiveQaProfileSchema = ew("code docs cross-kb");
 export type EffectiveQaProfile = I<typeof EffectiveQaProfileSchema>;
 const profNO = EffectiveQaProfileSchema.nullable().optional();
 
@@ -361,13 +360,11 @@ export const KbQaProfileResponseSchema = o(
   },
 );
 export type KbQaProfileResponse = I<typeof KbQaProfileResponseSchema>;
-export const [CHAT_MESSAGE_ROLES, ChatMessageRoleSchema] = E(
-  "user assistant system",
-);
+export const ChatMessageRoleSchema = ew("user assistant system");
 export type ChatMessageRole = I<typeof ChatMessageRoleSchema>;
 export const [CHAT_FEEDBACK_RATINGS, ChatFeedbackRatingSchema] = E("up down");
 export type ChatFeedbackRating = I<typeof ChatFeedbackRatingSchema>;
-export const [CHAT_FEEDBACK_TAGS, ChatFeedbackTagSchema] = E(
+export const ChatFeedbackTagSchema = ew(
   "citation_inaccurate content_stale incomplete ungrounded unclear other",
 );
 export type ChatFeedbackTag = I<typeof ChatFeedbackTagSchema>;
@@ -466,19 +463,20 @@ const govIn = o("comment:d2000~?", {
 });
 export const UpdateChatFeedbackGovernanceInputSchema = govIn;
 export type UpdateChatFeedbackGovernanceInput = I<typeof govIn>;
-export const ChatRequestOptionsSchema = o(
-  "sessionId:s1? parentMessageId:s1~? strictCitation:b? verifiedOnly:b? includeMermaid:b? compareMode:b?",
-  { pathHints: a(sMax(500)).max(20).optional() },
-);
-export type ChatRequestOptions = I<typeof ChatRequestOptionsSchema>;
-export const ChatToolHitSummarySchema = o(
-  "kbId:s1 kbName:s1? page:s1 section:s1? title:s score:n",
-);
-export type ChatToolHitSummary = I<typeof ChatToolHitSummarySchema>;
-export const ChatToolOutputSchema = o("summary:s count:nni? durationMs:nn?", {
-  topHits: a(ChatToolHitSummarySchema).optional(),
-});
-export type ChatToolOutput = I<typeof ChatToolOutputSchema>;
+export type ChatToolHitSummary = {
+  kbId: string;
+  kbName?: string;
+  page: string;
+  section?: string;
+  title: string;
+  score: number;
+};
+export type ChatToolOutput = {
+  summary: string;
+  count?: number;
+  durationMs?: number;
+  topHits?: ChatToolHitSummary[];
+};
 export const ChatSessionDataPartSchema = o(
   "sessionId:s1 title:s1 userMessageId:s1 assistantMessageId:s1 parentMessageId:s~",
 );

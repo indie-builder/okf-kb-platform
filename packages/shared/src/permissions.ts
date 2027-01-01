@@ -39,8 +39,6 @@ export const SCOPE_TO_PERMISSIONS: Record<ApiKeyScope, readonly Permission[]> =
     "attestation:approve": ["attestation:approve"],
   };
 
-export const hasMinimumRole = (r: RbacRole, min: RbacRole) =>
-  ROLE_WEIGHT[r] >= ROLE_WEIGHT[min];
 export const isRoleAtMost = (r: RbacRole, max: RbacRole) =>
   ROLE_WEIGHT[r] <= ROLE_WEIGHT[max];
 export const canManageRole = (c: RbacRole, cur: RbacRole, next?: RbacRole) =>

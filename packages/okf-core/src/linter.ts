@@ -302,12 +302,6 @@ function lintFencedBody(
     });
   return out;
 }
-export const lintMermaidBlocks = (p: string, md: string): OkfLintWarning[] => {
-  const { body } = FM.splitFrontmatter(md);
-  return body.includes("```")
-    ? lintFencedBody(normRel(p), body, true, false)
-    : [];
-};
 export function scanDlpLeaks(pagePath: string, md: string): OkfLintWarning[] {
   const page = normRel(pagePath);
   const out: OkfLintWarning[] = [];
@@ -458,48 +452,6 @@ function buildCandidateEntry(c: DuplicateCheckCandidateInput): {
     }),
   };
 }
-export function detectDuplicatePagesPrepared(
-  c: DuplicateCheckCandidateInput,
-  prepared: ReadonlyArray<PreparedDuplicateEntry>,
-  o: DetectDuplicatePagesOptions = {},
-): DuplicateCandidate[] {
-  const th = o.threshold ?? 0.42;
-  const { cp, cand } = buildCandidateEntry(c);
-  return prepared
-    .flatMap((ex): DuplicateCandidate[] => {
-      if (cp !== undefined && ex.path === cp) return [];
-      const { exact, titleSim, bodySim, structSim, weighted } =
-        scoreDuplicatePair(cand, ex);
-      if (weighted < th) return [];
-      const rs = [
-        exact && "Exact normalized title/stem/alias match",
-        !exact &&
-          titleSim >= 0.3 &&
-          `Title/alias similarity ${Math.round(titleSim * 100)}%`,
-        bodySim >= 0.25 &&
-          `Content token overlap ${Math.round(bodySim * 100)}%`,
-        structSim >= 0.25 &&
-          `Heading/tag overlap ${Math.round(structSim * 100)}%`,
-      ].filter((x): x is string => Boolean(x));
-      return [
-        {
-          path: ex.path,
-          title: ex.title,
-          score: weighted,
-          reasons: rs.length
-            ? rs
-            : [`Combined similarity ${Math.round(weighted * 100)}%`],
-        },
-      ];
-    })
-    .sort((a, b) => b.score - a.score || FM.cmp(a.path, b.path))
-    .slice(0, o.limit ?? 5);
-}
-export const detectDuplicatePages = (
-  c: DuplicateCheckCandidateInput,
-  pages: ReadonlyArray<DuplicateCheckExistingPage>,
-  o?: DetectDuplicatePagesOptions,
-) => detectDuplicatePagesPrepared(c, pages.map(prepareDuplicateEntry), o);
 export function checkDuplicateSafety(
   candidate: DuplicateCheckCandidateInput,
   prepared: ReadonlyArray<PreparedDuplicateEntry>,

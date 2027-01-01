@@ -6,13 +6,7 @@ import { ConnectorPluginRegistry } from "./plugin.js";
 import { webCrawlConnectorPlugin } from "./web-crawl.js";
 
 export * from "./plugin.js";
-export { githubConnectorPlugin } from "./github.js";
-export { gitlabConnectorPlugin } from "./gitlab.js";
-export {
-  convertFeishuBlocksToMarkdown,
-  feishuConnectorPlugin,
-  larkConnectorPlugin,
-} from "./feishu.js";
+export { feishuConnectorPlugin } from "./feishu.js";
 export { webCrawlConnectorPlugin } from "./web-crawl.js";
 
 export async function createConnectorPluginRegistry(
