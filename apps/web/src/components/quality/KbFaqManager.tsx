@@ -1,9 +1,23 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { createKbFaq, deleteKbFaq, listKbFaqs, updateKbFaq } from "@/api";
+import {
+  ApiClientError,
+  createKbFaq,
+  deleteKbFaq,
+  getAuthSessionEpoch,
+  updateKbFaq,
+} from "@/api";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import type { ApiConfig, KbFaq } from "@/types";
+import {
+  captureCacheGuard,
+  invalidateQueryFamily,
+  kbFaqsQuery,
+  purgeKbCache,
+  qk,
+} from "@/lib/queries";
+import type { ApiConfig, KbFaq, KbFaqListResponse } from "@/types";
 import { formatRelativeTime } from "@/utils/markdown";
 import * as Q from "./QualitySectionShell";
 
@@ -13,6 +27,7 @@ interface KbFaqManagerProps {
   canWritePages: boolean;
   refreshSignal: number;
   onNavigateWiki?: (pagePath: string) => void;
+  onKbAccessDenied?: () => void;
   onNotify: Q.NotifyFn;
 }
 
@@ -33,19 +48,82 @@ const FAQ_F: Q.FieldSpec[] = [
   ],
 ];
 
+const isPermissionError = (error: unknown) =>
+  error instanceof ApiClientError &&
+  (error.status === 401 || error.status === 403);
+
 export function KbFaqManager(p: KbFaqManagerProps) {
   const { config, kbId, canWritePages, onNotify } = p;
+  const queryClient = useQueryClient();
   const [editor, setEditor] = useState<KbFaq | "new" | null>(null);
   const [busyId, runBusy] = Q.useBusy(onNotify);
   const [pendingDelete, setPendingDelete] = useState<KbFaq | null>(null);
+  const [modalResetKey, setModalResetKey] = useState(0);
 
-  const queue = Q.useQueue(p, "标准问答 FAQ", "", (opts) =>
-    listKbFaqs(config, kbId, opts),
+  const queue = Q.useQueue(
+    p,
+    "标准问答 FAQ",
+    "",
+    (opts) => kbFaqsQuery(config, kbId, opts),
+    undefined,
+    {
+      familyKey: qk.kbFaqs(config, kbId),
+      onError: (error) => {
+        if (!isPermissionError(error)) return;
+        purgeKbCache(queryClient, config, kbId);
+        setEditor(null);
+        setPendingDelete(null);
+        setModalResetKey((k) => k + 1);
+        p.onKbAccessDenied?.();
+      },
+    },
   );
-  const editing = editor && editor !== "new" ? editor : null;
+  const queuePermissionDenied =
+    !queue.isFetching && isPermissionError(queue.error);
+  const activeEditor = queuePermissionDenied ? null : editor;
+  const editing = activeEditor && activeEditor !== "new" ? activeEditor : null;
+  const activeDelete = queuePermissionDenied ? null : pendingDelete;
+
+  const patchKbFaqCaches = (updated: KbFaq) => {
+    queryClient
+      .getQueryCache()
+      .findAll({ queryKey: qk.kbFaqs(config, kbId) })
+      .forEach((q) => {
+        const rawParams = q.queryKey[4];
+        const enabledOnly =
+          typeof rawParams === "object" &&
+          rawParams !== null &&
+          "enabledOnly" in rawParams &&
+          rawParams.enabledOnly === true;
+        queryClient.setQueryData<KbFaqListResponse>(q.queryKey, (old) => {
+          if (!old) return old;
+          if (enabledOnly && !updated.enabled) {
+            const items = old.items.filter((row) => row.id !== updated.id);
+            if (items.length === old.items.length) return old;
+            const removed = old.items.length - items.length;
+            return {
+              ...old,
+              items,
+              pagination: old.pagination
+                ? {
+                    ...old.pagination,
+                    total: Math.max(0, old.pagination.total - removed),
+                  }
+                : old.pagination,
+            };
+          }
+          return {
+            ...old,
+            items: old.items.map((row) =>
+              row.id === updated.id ? updated : row,
+            ),
+          };
+        });
+      });
+  };
 
   const onSave = (v: Record<string, string>) => {
-    if (!canWritePages || !editor) return;
+    if (!canWritePages || !activeEditor) return;
     const similarQuestions = Array.from(
       new Set(
         (v.sim ?? "")
@@ -59,18 +137,32 @@ export function KbFaqManager(p: KbFaqManagerProps) {
     void runBusy(
       "save",
       async () => {
-        editing
-          ? await updateKbFaq(config, kbId, editing.id, {
-              ...base,
-              sourcePage: src || null,
-            })
-          : await createKbFaq(config, kbId, {
-              ...base,
-              ...(src ? { sourcePage: src } : {}),
-            });
-        if (editing) queue.refresh();
-        else queue.reset();
-        onNotify(editing ? "已更新标准问答" : "已新增标准问答", "success");
+        const canPublishCache = captureCacheGuard(config, kbId);
+        const authEpoch = getAuthSessionEpoch();
+        if (editing) {
+          const updated = await updateKbFaq(config, kbId, editing.id, {
+            ...base,
+            sourcePage: src || null,
+          });
+          if (canPublishCache()) patchKbFaqCaches(updated);
+          if (getAuthSessionEpoch() === authEpoch) {
+            void invalidateQueryFamily(queryClient, qk.kbFaqs(config, kbId));
+          }
+          if (!canPublishCache()) return;
+          onNotify("已更新标准问答", "success");
+          setEditor(null);
+          return;
+        }
+        await createKbFaq(config, kbId, {
+          ...base,
+          ...(src ? { sourcePage: src } : {}),
+        });
+        if (canPublishCache()) queue.reset();
+        if (getAuthSessionEpoch() === authEpoch) {
+          void invalidateQueryFamily(queryClient, qk.kbFaqs(config, kbId));
+        }
+        if (!canPublishCache()) return;
+        onNotify("已新增标准问答", "success");
         setEditor(null);
       },
       "保存标准问答 FAQ 失败",
@@ -81,22 +173,33 @@ export function KbFaqManager(p: KbFaqManagerProps) {
     void runBusy(
       faq.id,
       async () => {
-        await updateKbFaq(config, kbId, faq.id, { enabled });
-        queue.refresh();
+        const canPublishCache = captureCacheGuard(config, kbId);
+        const authEpoch = getAuthSessionEpoch();
+        const updated = await updateKbFaq(config, kbId, faq.id, { enabled });
+        if (canPublishCache()) patchKbFaqCaches(updated);
+        if (getAuthSessionEpoch() === authEpoch) {
+          void invalidateQueryFamily(queryClient, qk.kbFaqs(config, kbId));
+        }
+        if (!canPublishCache()) return;
         onNotify(enabled ? "已启用该 FAQ" : "已停用该 FAQ", "success");
       },
       "更新 FAQ 状态失败",
     );
 
   const onConfirmDelete = () => {
-    const t = pendingDelete;
+    const t = activeDelete;
     setPendingDelete(null);
     if (!t) return;
     void runBusy(
       t.id,
       async () => {
+        const canPublishCache = captureCacheGuard(config, kbId);
+        const authEpoch = getAuthSessionEpoch();
         await deleteKbFaq(config, kbId, t.id);
-        queue.refresh();
+        if (getAuthSessionEpoch() === authEpoch) {
+          void invalidateQueryFamily(queryClient, qk.kbFaqs(config, kbId));
+        }
+        if (!canPublishCache()) return;
         onNotify("已删除标准问答 FAQ", "info");
       },
       "删除 FAQ 失败",
@@ -199,7 +302,8 @@ export function KbFaqManager(p: KbFaqManagerProps) {
         </div>
       )}
       <Q.Modal
-        open={editor !== null}
+        key={modalResetKey}
+        open={activeEditor !== null}
         onClose={() => setEditor(null)}
         title={editing ? "编辑标准问答 FAQ" : "新增标准问答 FAQ"}
         desc="配置高频标准问答后，检索与智能问答将优先匹配并返回标准答案。"
@@ -212,12 +316,12 @@ export function KbFaqManager(p: KbFaqManagerProps) {
       />
 
       <Q.Confirm
-        open={pendingDelete !== null}
+        open={activeDelete !== null}
         onClose={() => setPendingDelete(null)}
         title="确认删除该标准问答 FAQ？"
         confirmLabel="确认删除"
         disabled={busyId !== null}
-        desc={`将永久删除「${pendingDelete?.question ?? ""}」，删除后不可恢复。`}
+        desc={`将永久删除「${activeDelete?.question ?? ""}」，删除后不可恢复。`}
         onConfirm={onConfirmDelete}
       />
     </>

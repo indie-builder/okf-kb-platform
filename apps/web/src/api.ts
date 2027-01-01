@@ -189,6 +189,8 @@ export const resetAuthSessionCaches = (): void => {
   clearApiCaches();
 };
 
+export const getAuthSessionEpoch = (): number => authSessionEpoch;
+
 function setEtagEntry(key: S, entry: { etag: S; data: unknown }) {
   etagCache.delete(key);
   etagCache.set(key, entry);
@@ -973,69 +975,131 @@ export const deleteKb = async (c: C, id: S) => {
 export const reindexKnowledgeBase = (c: C, id: S) =>
   api(c).kbs.reindex({ params: { kbId: id } });
 
-export const getPageSample = async (c: C, id: S) =>
+export const getPageSample = async (c: C, id: S, opts?: ApiReadOptions) =>
   unwrapPaginated(
     unwrap200(
-      await api(c).cachedKbRead.pages({
-        params: { kbId: id },
-        query: { pageSize: "1" },
-      }),
+      await api(c).cachedKbRead.pages(
+        {
+          params: { kbId: id },
+          query: { pageSize: "1" },
+        },
+        readCallOptions(opts),
+      ),
     ),
     "pages",
   );
-export const getSourceSample = async (c: C, id: S) =>
+export const getSourceSample = async (c: C, id: S, opts?: ApiReadOptions) =>
   unwrapPaginated(
-    await api(c).kbs.listSources({
-      params: { kbId: id },
-      query: { pageSize: "1" },
-    }),
+    await api(c).kbs.listSources(
+      {
+        params: { kbId: id },
+        query: { pageSize: "1" },
+      },
+      readCallOptions(opts),
+    ),
     "sources",
   );
 export const checkScenarioImpact = (c: C, id: S, b: T.CheckDiffRequest) =>
   api(c).kbs.checkDiff({ params: { kbId: id }, body: b });
-export const listScenarios = (c: C, id: S) =>
-  api(c).kbs.listScenarios({ params: { kbId: id } });
-export const readScenarioEvidence = (c: C, id: S, b: T.ReadScenarioEvidence) =>
-  api(c).kbs.readScenarioEvidence({ params: { kbId: id }, body: b });
+export const listScenarios = (c: C, id: S, opts?: ApiReadOptions) =>
+  api(c).kbs.listScenarios({ params: { kbId: id } }, readCallOptions(opts));
+export const readScenarioEvidence = (
+  c: C,
+  id: S,
+  b: T.ReadScenarioEvidence,
+  opts?: ApiReadOptions,
+) =>
+  api(c).kbs.readScenarioEvidence(
+    { params: { kbId: id }, body: b },
+    readCallOptions(opts),
+  );
 export const evaluateScenarios = (c: C, id: S, b: T.RunEvaluation) =>
   api(c).kbs.evaluateScenarios(
     { params: { kbId: id }, body: b },
     { context: { clear: true } },
   );
-export const getScenarioEvaluations = (c: C, id: S, page: number) =>
-  api(c).kbs.listScenarioEvaluations({
-    params: { kbId: id },
-    query: { page: String(page), pageSize: "10" },
-  });
-export const getScenarioEvaluation = (c: C, id: S, run: S) =>
-  api(c).kbs.getScenarioEvaluation({ params: { kbId: id, runId: run } });
+export const getScenarioEvaluations = (
+  c: C,
+  id: S,
+  page = 1,
+  opts?: ApiReadOptions,
+) =>
+  api(c).kbs.listScenarioEvaluations(
+    {
+      params: { kbId: id },
+      query: { page: String(page), pageSize: "10" },
+    },
+    readCallOptions(opts),
+  );
+export const getScenarioEvaluation = (
+  c: C,
+  id: S,
+  run: S,
+  opts?: ApiReadOptions,
+) =>
+  api(c).kbs.getScenarioEvaluation(
+    { params: { kbId: id, runId: run } },
+    readCallOptions(opts),
+  );
 export const runScenarioAudit = (c: C, id: S, b: T.ScenarioAuditRequest = {}) =>
   api(c).livex.runScenarioAudit(
     { params: { kbId: id }, body: b },
     { context: { clear: true } },
   );
-export const listScenarioAudits = (c: C, id: S, q: T.PaginationQuery = {}) =>
-  api(c).livex.listScenarioAudits({
-    params: { kbId: id },
-    query: toPgQuery(q),
-  });
-export const getScenarioAudit = (c: C, id: S, auditId: S) =>
-  api(c).livex.getScenarioAudit({ params: { kbId: id, auditId } });
-export const listLedgers = (c: C, id: S, q: T.ListLedgersQuery = {}) => {
+export const listScenarioAudits = (
+  c: C,
+  id: S,
+  q: T.PaginationQuery = {},
+  opts?: ApiReadOptions,
+) =>
+  api(c).livex.listScenarioAudits(
+    {
+      params: { kbId: id },
+      query: toPgQuery(q),
+    },
+    readCallOptions(opts),
+  );
+export const getScenarioAudit = (
+  c: C,
+  id: S,
+  auditId: S,
+  opts?: ApiReadOptions,
+) =>
+  api(c).livex.getScenarioAudit(
+    { params: { kbId: id, auditId } },
+    readCallOptions(opts),
+  );
+export const listLedgers = (
+  c: C,
+  id: S,
+  q: T.ListLedgersQuery = {},
+  opts?: ApiReadOptions,
+) => {
   const query = {
     ...toPgQuery(q),
     ...(optStr(q.taskKey) ? { taskKey: optStr(q.taskKey) } : {}),
     ...(q.status ? { status: q.status } : {}),
     ...(optStr(q.scenarioPath) ? { scenarioPath: optStr(q.scenarioPath) } : {}),
   };
-  return api(c).livex.listLedgers({
-    params: { kbId: id },
-    query: Object.keys(query).length ? query : undefined,
-  });
+  return api(c).livex.listLedgers(
+    {
+      params: { kbId: id },
+      query: Object.keys(query).length ? query : undefined,
+    },
+    readCallOptions(opts),
+  );
 };
-export const getLedger = (c: C, id: S, ledgerId: S) =>
-  api(c).livex.getLedger({ params: { kbId: id, ledgerId } });
-export const getBusinessGraph = (c: C, id: S, q: T.BusinessGraphQuery = {}) => {
+export const getLedger = (c: C, id: S, ledgerId: S, opts?: ApiReadOptions) =>
+  api(c).livex.getLedger(
+    { params: { kbId: id, ledgerId } },
+    readCallOptions(opts),
+  );
+export const getBusinessGraph = (
+  c: C,
+  id: S,
+  q: T.BusinessGraphQuery = {},
+  opts?: ApiReadOptions,
+) => {
   const kbIds = trimList(q.kbIds);
   const edgeTypes = trimList(q.edgeTypes);
   const nodeKinds = trimList(q.nodeKinds);
@@ -1052,22 +1116,44 @@ export const getBusinessGraph = (c: C, id: S, q: T.BusinessGraphQuery = {}) => {
     ...(edgeTypes ? { edgeTypes } : {}),
     ...(nodeKinds ? { nodeKinds } : {}),
   };
-  return api(c).livex.getBusinessGraph({
-    params: { kbId: id },
-    query: Object.keys(query).length ? query : undefined,
-  });
+  return api(c).livex.getBusinessGraph(
+    {
+      params: { kbId: id },
+      query: Object.keys(query).length ? query : undefined,
+    },
+    readCallOptions(opts),
+  );
 };
-export const analyzeImpact = (c: C, id: S, b: T.ImpactAnalysisQuery) =>
-  api(c).livex.analyzeImpact({ params: { kbId: id }, body: b });
+export const analyzeImpact = (
+  c: C,
+  id: S,
+  b: T.ImpactAnalysisQuery,
+  opts?: ApiReadOptions,
+) =>
+  api(c).livex.analyzeImpact(
+    { params: { kbId: id }, body: b },
+    readCallOptions(opts),
+  );
 export const rerunBenchmark = (c: C, id: S, b: T.RerunBenchmarkInput) =>
   api(c).livex.rerunBenchmark(
     { params: { kbId: id }, body: b },
     { context: { clear: b.save !== false } },
   );
-export const listBenchmarks = (c: C, id: S, q: T.PaginationQuery = {}) =>
-  api(c).livex.listBenchmarks({ params: { kbId: id }, query: toPgQuery(q) });
-export const getBenchmark = (c: C, id: S, runId: S) =>
-  api(c).livex.getBenchmark({ params: { kbId: id, runId } });
+export const listBenchmarks = (
+  c: C,
+  id: S,
+  q: T.PaginationQuery = {},
+  opts?: ApiReadOptions,
+) =>
+  api(c).livex.listBenchmarks(
+    { params: { kbId: id }, query: toPgQuery(q) },
+    readCallOptions(opts),
+  );
+export const getBenchmark = (c: C, id: S, runId: S, opts?: ApiReadOptions) =>
+  api(c).livex.getBenchmark(
+    { params: { kbId: id, runId } },
+    readCallOptions(opts),
+  );
 export const generateEvalSuite = (
   c: C,
   id: S,
@@ -1077,8 +1163,16 @@ export const generateEvalSuite = (
     { params: { kbId: id }, body: b },
     { context: { clear: b.save !== false || Boolean(b.runImmediately) } },
   );
-export const listEvalSuites = (c: C, id: S, q: T.PaginationQuery = {}) =>
-  api(c).livex.listEvalSuites({ params: { kbId: id }, query: toPgQuery(q) });
+export const listEvalSuites = (
+  c: C,
+  id: S,
+  q: T.PaginationQuery = {},
+  opts?: ApiReadOptions,
+) =>
+  api(c).livex.listEvalSuites(
+    { params: { kbId: id }, query: toPgQuery(q) },
+    readCallOptions(opts),
+  );
 export const runEvalSuite = (
   c: C,
   id: S,
@@ -1204,9 +1298,16 @@ export const getClaimIssues = async (c: C, id: S, opts?: ApiReadOptions) => {
   );
   return { issues: body.issues };
 };
-export const getGraph = async (c: C, id: S): Promise<T.WikiGraph> => {
+export const getGraph = async (
+  c: C,
+  id: S,
+  opts?: ApiReadOptions,
+): Promise<T.WikiGraph> => {
   const body = unwrap200(
-    await api(c).cachedKbRead.graph({ params: { kbId: id } }),
+    await api(c).cachedKbRead.graph(
+      { params: { kbId: id } },
+      readCallOptions(opts),
+    ),
   );
   if (!("edges" in body)) {
     throw new ApiClientError(500, "Unexpected compact graph response");
@@ -1226,8 +1327,13 @@ export const getClaims = async (
 };
 export const exportOkf = async (c: C, id: S) =>
   unwrap200(await api(c).kbs.exportOkf({ params: { kbId: id } }));
-export const lintKnowledgeBase = async (c: C, id: S) =>
-  unwrap200(await api(c).cachedKbRead.lint({ params: { kbId: id } }));
+export const lintKnowledgeBase = async (c: C, id: S, opts?: ApiReadOptions) =>
+  unwrap200(
+    await api(c).cachedKbRead.lint(
+      { params: { kbId: id } },
+      readCallOptions(opts),
+    ),
+  );
 export const runFactSweep = async (c: C, id: S, b: T.FactSweepInput) =>
   (
     await api(c).kbs.runFactSweep(
@@ -1452,10 +1558,15 @@ export const submitChatFeedback = async (
   );
 export const getKbQaProfile = (c: C, id: S, opts?: ApiReadOptions) =>
   api(c).kbs.getQaProfile({ params: { kbId: id } }, readCallOptions(opts));
+export type ListKnowledgeRequestsParams = Pg & {
+  scope?: "team" | "mine";
+  status?: T.RequestStatus;
+  q?: S;
+};
 export const listKnowledgeRequests = (
   c: C,
   id: S,
-  o: Pg & { scope?: "team" | "mine"; status?: T.RequestStatus; q?: S } = {},
+  o: ListKnowledgeRequestsParams = {},
   opts?: ApiReadOptions,
 ) => {
   const query = {
@@ -1507,15 +1618,17 @@ export const replyToRequest = async (
     "request",
   );
 
+export type ListKbFeedbackParams = Pg & {
+  status?: T.ChatGovernanceStatus | "pending";
+  feedbackId?: S;
+  rating?: T.ChatFeedbackRating;
+  q?: S;
+};
 export const listKbFeedback = async (
   c: C,
   id: S,
-  o: Pg & {
-    status?: T.ChatGovernanceStatus | "pending";
-    feedbackId?: S;
-    rating?: T.ChatFeedbackRating;
-    q?: S;
-  } = {},
+  o: ListKbFeedbackParams = {},
+  readOpts?: ApiReadOptions,
 ) => {
   const feedbackId = optStr(o.feedbackId);
   const query = {
@@ -1525,10 +1638,13 @@ export const listKbFeedback = async (
     ...(o.rating ? { rating: o.rating } : {}),
   };
   return unwrapPaginated(
-    await api(c).chat.listKbFeedback({
-      params: { kbId: id },
-      query: Object.keys(query).length ? query : undefined,
-    }),
+    await api(c).chat.listKbFeedback(
+      {
+        params: { kbId: id },
+        query: Object.keys(query).length ? query : undefined,
+      },
+      readCallOptions(readOpts),
+    ),
     "feedback",
   );
 };
@@ -1546,10 +1662,15 @@ export const updateKbFeedback = async (
     "feedback",
   );
 
+export type ListKbProposalsParams = Pg & {
+  status?: T.KbProposalStatus | "all";
+  q?: S;
+};
 export async function listKbProposals(
   c: C,
   id: S,
-  p: Pg & { status?: T.KbProposalStatus | "all"; q?: S } = {},
+  p: ListKbProposalsParams = {},
+  readOpts?: ApiReadOptions,
 ): Promise<T.KbProposalListResponse> {
   const query = {
     ...toPgQuery(p),
@@ -1557,10 +1678,13 @@ export async function listKbProposals(
   };
   const d: T.KbProposalListResponse | T.KbProposal[] = await api(
     c,
-  ).kbs.listProposals({
-    params: { kbId: id },
-    query: Object.keys(query).length ? query : undefined,
-  });
+  ).kbs.listProposals(
+    {
+      params: { kbId: id },
+      query: Object.keys(query).length ? query : undefined,
+    },
+    readCallOptions(readOpts),
+  );
   const items = Array.isArray(d) ? d : (d.items ?? []);
   return {
     items,
@@ -1570,9 +1694,12 @@ export async function listKbProposals(
       items.filter((i) => i.status === "open").length,
   };
 }
-export const getKbProposal = async (c: C, k: S, id: S) =>
+export const getKbProposal = async (c: C, k: S, id: S, opts?: ApiReadOptions) =>
   unwrapKey<T.KbProposal>(
-    await api(c).kbs.getProposal({ params: { kbId: k, proposalId: id } }),
+    await api(c).kbs.getProposal(
+      { params: { kbId: k, proposalId: id } },
+      readCallOptions(opts),
+    ),
     "proposal",
   );
 export const approveKbProposal = async (

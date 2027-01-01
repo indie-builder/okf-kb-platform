@@ -3319,6 +3319,9 @@ function AppContent(p: {
         wsId={wsId}
         kb={library}
         kbs={kbs}
+        kbAccessDenied={library ? shellKbAccessDenied : undefined}
+        onRetryKbAccess={library ? handleRetryKbAccess : undefined}
+        onKbAccessDenied={library ? notifyShellKbAccessDenied : undefined}
         onSelectScope={goAccess}
         onOpenPage={(kbId, page, pageSection) =>
           goKb(kbId, "wiki", { page, pageSection })

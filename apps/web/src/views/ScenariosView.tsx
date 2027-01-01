@@ -1,6 +1,21 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as I from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as api from "@/api";
+import {
+  invalidateQueryFamily,
+  isTerminalAccessError,
+  kbProposalQuery,
+  kbScenarioEvidenceQuery,
+  kbScenariosQuery,
+  pageContentQuery,
+  pageDiffQuery,
+  purgeKbCache,
+  purgeQueryData,
+  qk,
+  recoverKbCache,
+  workspaceKbsQuery,
+} from "@/lib/queries";
 import type * as T from "@/types";
 import type { KbSubView } from "@/lib/router";
 import { usePermissions } from "@/lib/auth-context";
@@ -18,16 +33,178 @@ import {
 } from "@/components/layout/PageShell";
 import { MarkdownView } from "@/components/MarkdownView";
 import * as Q from "@/components/quality/QualitySectionShell";
-import {
-  matchScenarioText,
-  scenarioBody,
-  scenarioVersions,
-} from "@okf-kb/shared";
+import { matchScenarioText, scenarioBody } from "@okf-kb/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, InputClear, InputGroup } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
+
+const STALE_CONFIRM_WARNING =
+  "内容或依赖已更新，请关闭并重新审阅最新内容后再确认发布";
+
+type ReviewedScenarioSnapshot = {
+  path: string;
+  title: string;
+  versionHash: string;
+  dependencyHashes: Record<string, string>;
+  dependencySignature: string;
+};
+
+type ConfirmPanelState =
+  | {
+      kind: "verify";
+      path: string;
+      title: string;
+      versionHash: string;
+      publish: boolean;
+      expired: boolean;
+      stepCount: number;
+      dependencyHashes: Record<string, string>;
+      dependencySignature: string;
+      kbScope: string;
+    }
+  | {
+      kind: "publish-domain";
+      path: string;
+      title: string;
+      versionHash: string;
+      scenarios: ReviewedScenarioSnapshot[];
+      kbScope: string;
+    };
+
+const scenarioDependencySignature = (r: T.ScenarioReport) =>
+  JSON.stringify({
+    state: r.state,
+    proposalId: r.proposalId ?? "",
+    domainPath: r.domainPath,
+    domainState: r.domainState,
+    domainVersion: r.domainVersion ?? "",
+    currentDomainVersion: r.currentDomainVersion ?? "",
+    reasons: r.reasons,
+    questions: r.questions,
+    steps: r.steps.map((s) => [
+      s.refKbId ?? "",
+      s.page,
+      s.version ?? "",
+      s.currentVersion ?? "",
+      s.state,
+    ]),
+    chains: (r.chains ?? []).map((c) => [
+      c.id,
+      c.steps.map((s) => [
+        s.refKbId ?? "",
+        s.page,
+        s.version ?? "",
+        s.currentVersion ?? "",
+        s.state,
+      ]),
+    ]),
+    sharedDependencies: (r.sharedDependencies ?? []).map((d) => [
+      d.id,
+      d.kbId ?? "",
+      d.page,
+      d.version ?? "",
+      d.currentVersion ?? "",
+      d.state,
+    ]),
+    claimBindings: (r.claimBindings ?? []).map((b) => [
+      b.id,
+      b.resource,
+      b.version ?? "",
+      b.revision ?? "",
+      b.currentVersion ?? "",
+      b.currentRevision ?? "",
+      b.state,
+    ]),
+    evidence: r.evidence.map((e) => [
+      e.resource,
+      e.version ?? "",
+      e.revision ?? "",
+      e.currentVersion ?? "",
+      e.currentRevision ?? "",
+      e.state,
+    ]),
+    repoBaselines: (r.repoBaselines ?? []).map((b) => [
+      b.repository,
+      b.branch ?? "",
+      b.commitSha,
+      b.environment ?? "",
+      b.configUnit ?? "",
+    ]),
+  });
+
+const collectReviewedDependencyHashes = (r: T.ScenarioReport) => {
+  const hashes: Record<string, string> = {};
+  const addPageDep = (page: string, version?: string, targetKbId?: string) => {
+    if (!version) return;
+    const depKey =
+      targetKbId && targetKbId !== r.kbId ? `${targetKbId}:${page}` : page;
+    hashes[depKey] = version;
+  };
+  const sourceKey = (resource: string) =>
+    resource.replace(/#.*$/u, "").replace(/^\/(?=raw\/)/u, "");
+  addPageDep(r.domainPath, r.currentDomainVersion);
+  r.steps.forEach((step) =>
+    addPageDep(step.page, step.currentVersion, step.refKbId),
+  );
+  (r.chains ?? []).forEach((chain) =>
+    chain.steps.forEach((step) =>
+      addPageDep(step.page, step.currentVersion, step.refKbId),
+    ),
+  );
+  (r.sharedDependencies ?? []).forEach((dep) =>
+    addPageDep(dep.page, dep.currentVersion, dep.kbId),
+  );
+  (r.claimBindings ?? []).forEach((binding) => {
+    if (!binding.currentVersion) return;
+    hashes[sourceKey(binding.resource)] = binding.currentVersion;
+  });
+  r.evidence.forEach((ev) => {
+    if (!ev.currentVersion) return;
+    hashes[sourceKey(ev.resource)] = ev.currentVersion;
+  });
+  return hashes;
+};
+
+const dependencyHashesEqual = (
+  a: Record<string, string>,
+  b: Record<string, string>,
+) => {
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.hasOwn(b, key) && a[key] === b[key])
+  );
+};
+
+const captureScenarioSnapshot = (
+  r: T.ScenarioReport,
+): ReviewedScenarioSnapshot => ({
+  path: r.path,
+  title: r.title,
+  versionHash: r.versionHash,
+  dependencyHashes: collectReviewedDependencyHashes(r),
+  dependencySignature: scenarioDependencySignature(r),
+});
+
+const scenarioMatchesSnapshot = (
+  live: T.ScenarioReport | undefined,
+  snapshot: ReviewedScenarioSnapshot,
+) =>
+  live !== undefined &&
+  live.path === snapshot.path &&
+  live.title === snapshot.title &&
+  live.versionHash === snapshot.versionHash &&
+  scenarioDependencySignature(live) === snapshot.dependencySignature &&
+  dependencyHashesEqual(
+    collectReviewedDependencyHashes(live),
+    snapshot.dependencyHashes,
+  );
+
+const isAccessDeniedError = (error: unknown): error is api.ApiClientError =>
+  error instanceof api.ApiClientError &&
+  (error.status === 401 || error.status === 403);
 
 const displayExcerpt = (text: string) =>
   text.startsWith("<untrusted-snippet ")
@@ -168,19 +345,99 @@ const hydrationBadgeVariant: Record<
   missing: "destructive",
 };
 
+function RefreshWarning(p: {
+  label: string;
+  onRetry: () => void;
+  className?: string;
+}) {
+  return (
+    <div
+      role="alert"
+      className={cn(
+        "flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn",
+        p.className,
+      )}
+    >
+      <span className="min-w-0 truncate">{p.label}</span>
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        className="h-6 shrink-0 bg-surface px-2"
+        onClick={p.onRetry}
+      >
+        重试
+      </Button>
+    </div>
+  );
+}
+
 function VersionDialog(p: {
   config: T.ApiConfig;
   kbId: string;
   page: string;
   from: string;
+  onAccessDenied?: () => void;
   close: () => void;
 }) {
-  const [diff, , loading, error] = Q.useLoad(
-    p,
-    null,
-    () => api.getPageDiff(p.config, p.kbId, p.page, p.from, "HEAD"),
-    "无法读取原先的 Git 版本。若文档已移动，请从文档历史核对。",
-  );
+  const queryClient = useQueryClient();
+  const to = "HEAD";
+  const enabled = Boolean(p.page && p.from && to);
+  const diffQuery = useQuery({
+    ...pageDiffQuery(p.config, p.kbId, p.page, p.from, to),
+    enabled,
+  });
+  const accessDenied =
+    enabled && !diffQuery.isFetching && isAccessDeniedError(diffQuery.error);
+  const accessDeniedSig = accessDenied
+    ? `${p.page}:${p.from}:${to}:${diffQuery.errorUpdatedAt}:${diffQuery.errorUpdateCount}`
+    : "";
+  const lastDeniedSigRef = useRef("");
+  const onAccessDeniedRef = useRef(p.onAccessDenied);
+  onAccessDeniedRef.current = p.onAccessDenied;
+  useEffect(() => {
+    if (!accessDeniedSig || accessDeniedSig === lastDeniedSigRef.current)
+      return;
+    lastDeniedSigRef.current = accessDeniedSig;
+    onAccessDeniedRef.current?.();
+  }, [accessDeniedSig]);
+  const terminalError =
+    enabled && diffQuery.isError && isTerminalAccessError(diffQuery.error);
+  useEffect(() => {
+    if (!enabled || !terminalError || isAccessDeniedError(diffQuery.error))
+      return;
+    purgeQueryData(
+      queryClient,
+      qk.pageDiff(p.config, p.kbId, p.page, p.from, to),
+    );
+  }, [
+    enabled,
+    terminalError,
+    diffQuery.error,
+    diffQuery.errorUpdatedAt,
+    queryClient,
+    p.config,
+    p.kbId,
+    p.page,
+    p.from,
+    to,
+  ]);
+  const diff = enabled && !terminalError ? (diffQuery.data ?? null) : null;
+  const loading =
+    enabled &&
+    !terminalError &&
+    (diffQuery.isPending || (!diff && diffQuery.isFetching));
+  const retry = () => void diffQuery.refetch();
+  const error =
+    enabled && diffQuery.isError && (!diff || terminalError) ? (
+      <PageState
+        className="border-b border-border py-6"
+        title="无法读取原先的 Git 版本。若文档已移动，请从文档历史核对。"
+        retry={retry}
+      />
+    ) : null;
+  const refreshWarning =
+    enabled && diffQuery.isError && Boolean(diff) && !terminalError;
   return (
     <Q.Modal
       open
@@ -196,6 +453,12 @@ function VersionDialog(p: {
         error ||
         (diff && (
           <>
+            {refreshWarning && (
+              <RefreshWarning
+                label="版本差异刷新失败，当前保留上次内容"
+                onRetry={retry}
+              />
+            )}
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-muted-foreground">
               <span>
                 上次核验 <code>{p.from.slice(0, 8)}</code> 至当前版本
@@ -226,21 +489,81 @@ function EvidenceDialog(p: {
   kbId: string;
   page: string;
   resource: string;
+  onAccessDenied?: () => void;
   close: () => void;
 }) {
   const [start, setStart] = useState<number>();
-  const [entry, , loading, error] = Q.useLoad(
-    p,
-    null,
-    () =>
-      api.readScenarioEvidence(p.config, p.kbId, {
-        scenario: p.page,
-        resource: p.resource,
-        startLine: start,
-      }),
-    "读取失败。请确认原始资料仍然存在。",
-    String(start),
-  );
+  const queryClient = useQueryClient();
+  const enabled = Boolean(p.page && p.resource);
+  const evidenceParams =
+    start !== undefined
+      ? { scenario: p.page, resource: p.resource, startLine: start }
+      : { scenario: p.page, resource: p.resource };
+  const evidenceQuery = useQuery({
+    ...kbScenarioEvidenceQuery(p.config, p.kbId, evidenceParams),
+    enabled,
+  });
+  const accessDenied =
+    enabled &&
+    !evidenceQuery.isFetching &&
+    isAccessDeniedError(evidenceQuery.error);
+  const accessDeniedSig = accessDenied
+    ? `${p.page}:${p.resource}:${start ?? 1}:${evidenceQuery.errorUpdatedAt}:${evidenceQuery.errorUpdateCount}`
+    : "";
+  const lastDeniedSigRef = useRef("");
+  const onAccessDeniedRef = useRef(p.onAccessDenied);
+  onAccessDeniedRef.current = p.onAccessDenied;
+  useEffect(() => {
+    if (!accessDeniedSig || accessDeniedSig === lastDeniedSigRef.current)
+      return;
+    lastDeniedSigRef.current = accessDeniedSig;
+    onAccessDeniedRef.current?.();
+  }, [accessDeniedSig]);
+  const terminalError =
+    enabled &&
+    evidenceQuery.isError &&
+    isTerminalAccessError(evidenceQuery.error);
+  useEffect(() => {
+    if (!enabled || !terminalError || isAccessDeniedError(evidenceQuery.error))
+      return;
+    purgeQueryData(
+      queryClient,
+      qk.kbScenarioEvidence(
+        p.config,
+        p.kbId,
+        start !== undefined
+          ? { scenario: p.page, resource: p.resource, startLine: start }
+          : { scenario: p.page, resource: p.resource },
+      ),
+    );
+  }, [
+    enabled,
+    terminalError,
+    evidenceQuery.error,
+    evidenceQuery.errorUpdatedAt,
+    queryClient,
+    p.config,
+    p.kbId,
+    p.page,
+    p.resource,
+    start,
+  ]);
+  const entry = enabled && !terminalError ? (evidenceQuery.data ?? null) : null;
+  const loading =
+    enabled &&
+    !terminalError &&
+    (evidenceQuery.isPending || (!entry && evidenceQuery.isFetching));
+  const retry = () => void evidenceQuery.refetch();
+  const error =
+    enabled && evidenceQuery.isError && (!entry || terminalError) ? (
+      <PageState
+        className="border-b border-border py-6"
+        title="读取失败。请确认原始资料仍然存在。"
+        retry={retry}
+      />
+    ) : null;
+  const refreshWarning =
+    enabled && evidenceQuery.isError && Boolean(entry) && !terminalError;
   return (
     <Q.Modal
       open
@@ -256,6 +579,12 @@ function EvidenceDialog(p: {
         error ||
         (entry && (
           <>
+            {refreshWarning && (
+              <RefreshWarning
+                label="原始依据刷新失败，当前保留上次内容"
+                onRetry={retry}
+              />
+            )}
             <div className="flex flex-wrap items-baseline justify-between gap-2 text-[13px] text-muted-foreground">
               <span>原始资料 · 未经核验</span>
               <span>
@@ -310,6 +639,9 @@ export function ScenariosView(p: {
   query: string;
   review: boolean;
   canWrite: boolean;
+  kbAccessDenied?: boolean;
+  onKbAccessDenied?: () => void;
+  onRetryKbAccess?: () => void;
   onChange: (
     page?: string,
     query?: string,
@@ -344,11 +676,18 @@ export function ScenariosView(p: {
   onUpdated: () => Promise<void>;
   onNotify: Q.NotifyFn;
 }) {
-  const { config, kb, canWrite } = p;
+  const {
+    config,
+    kb,
+    canWrite,
+    kbAccessDenied,
+    onKbAccessDenied,
+    onRetryKbAccess,
+  } = p;
   const { hasPermission } = usePermissions(kb.workspaceId);
   const { kbTreeCollapsed, openAskDrawer, setAskPageContext } = useShell();
   const canReadSync = hasPermission("sync:read");
-  const [panel, show] = useState<"verify" | "publish-domain" | null>(null);
+  const [panel, show] = useState<ConfirmPanelState | null>(null);
   const [diff, compare] = useState<{ page: string; from: string }>();
   const [evidence, read] = useState<{ page: string; resource: string }>();
   const [chainFilter, setChainFilter] = useState<{
@@ -358,20 +697,97 @@ export function ScenariosView(p: {
   const [date, setDate] = useState("");
   const [error, report] = useState("");
   const [busy, run] = Q.useBusy(report);
+  const queryClient = useQueryClient();
+  const kbDenied = Boolean(kbAccessDenied);
+  const [localAccessDenied, setLocalAccessDenied] = useState(false);
+  const lastCatalogDeniedSigRef = useRef("");
+  const lastContentDeniedSigRef = useRef("");
+  const lastProposalDeniedSigRef = useRef("");
+  const prevKbDeniedRef = useRef(kbDenied);
+  const kbScope = `${api.getApiConnectionScope(config)}:${kb.id}`;
+  const prevSelectedVersionRef = useRef<{
+    scope: string;
+    path: string;
+    versionHash: string;
+  } | null>(null);
   const ctx = { config, kbId: kb.id };
-  const [catalog, refresh, loading, failed] = Q.useLoad(
-    ctx,
-    null,
-    () => api.listScenarios(config, kb.id),
-    "场景加载失败",
-  );
-  const [workspaceKbs] = Q.useLoad(
-    ctx,
-    [] as T.KnowledgeBase[],
-    () => api.listKbs(config, kb.workspaceId),
-    "工作区知识库加载失败",
+  const catalogEnabled = !kbDenied && !localAccessDenied;
+  const catalogQuery = useQuery({
+    ...kbScenariosQuery(config, kb.id),
+    enabled: catalogEnabled,
+  });
+  const catalogAccessDenied =
+    catalogEnabled &&
+    !catalogQuery.isFetching &&
+    isAccessDeniedError(catalogQuery.error);
+  const catalogDeniedSig = catalogAccessDenied
+    ? `${catalogQuery.errorUpdatedAt}:${catalogQuery.errorUpdateCount}`
+    : "";
+  const catalogTerminalError =
+    catalogEnabled &&
+    catalogQuery.isError &&
+    isTerminalAccessError(catalogQuery.error);
+  useEffect(() => {
+    if (
+      !catalogEnabled ||
+      !catalogTerminalError ||
+      isAccessDeniedError(catalogQuery.error)
+    )
+      return;
+    purgeQueryData(queryClient, qk.kbScenarios(config, kb.id));
+  }, [
+    catalogEnabled,
+    catalogTerminalError,
+    catalogQuery.error,
+    catalogQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+  ]);
+  const catalogBlocked = kbDenied || localAccessDenied || catalogAccessDenied;
+  const catalog =
+    catalogBlocked || catalogTerminalError ? null : (catalogQuery.data ?? null);
+  const loading =
+    !catalogBlocked &&
+    !catalogTerminalError &&
+    (catalogQuery.isPending || (!catalog && catalogQuery.isFetching));
+  const failed =
+    !catalogBlocked &&
+    catalogQuery.isError &&
+    (!catalog || catalogTerminalError) ? (
+      <PageState
+        className="border-b border-border py-6"
+        title="场景加载失败"
+        retry={() => void catalogQuery.refetch()}
+      />
+    ) : null;
+  const catalogRefreshWarning =
+    !catalogBlocked &&
+    catalogQuery.isError &&
+    Boolean(catalog) &&
+    !catalogTerminalError;
+  const wsKbsEnabled = Boolean(kb.workspaceId) && !catalogBlocked;
+  const workspaceKbsQ = useQuery({
+    ...workspaceKbsQuery(config, kb.workspaceId),
+    enabled: wsKbsEnabled,
+  });
+  const wsKbsTerminalError =
+    wsKbsEnabled &&
+    workspaceKbsQ.isError &&
+    isTerminalAccessError(workspaceKbsQ.error);
+  useEffect(() => {
+    if (!wsKbsEnabled || !wsKbsTerminalError) return;
+    purgeQueryData(queryClient, qk.workspaceKbs(config, kb.workspaceId));
+  }, [
+    wsKbsEnabled,
+    wsKbsTerminalError,
+    workspaceKbsQ.errorUpdatedAt,
+    queryClient,
+    config,
     kb.workspaceId,
-  );
+  ]);
+  const workspaceKbs =
+    wsKbsEnabled && !wsKbsTerminalError ? (workspaceKbsQ.data ?? []) : [];
   const kbNameMap = new Map(workspaceKbs.map((item) => [item.id, item.name]));
   const all = catalog?.items ?? [];
   const term = p.query.trim().toLowerCase();
@@ -395,45 +811,413 @@ export function ScenariosView(p: {
     list.push(item);
     groups.set(item.domainPath, list);
   }
-  const active = p.page
-    ? filtered.find((c) => c.path === p.page)
-    : (filtered.find((c) => c.state === "ready") ?? filtered[0]);
+  const active = catalogBlocked
+    ? undefined
+    : p.page
+      ? filtered.find((c) => c.path === p.page)
+      : (filtered.find((c) => c.state === "ready") ?? filtered[0]);
+  const selectedDomain =
+    catalogBlocked || active
+      ? undefined
+      : domainMap.get(p.page ?? groups.keys().next().value ?? "");
+  const selected = active ?? selectedDomain;
+  const selectedPath = selected?.path ?? "";
+  const selectedVersionHash = selected?.versionHash ?? "";
+  const contentEnabled = !catalogBlocked && Boolean(selectedPath);
+  const contentQuery = useQuery({
+    ...pageContentQuery(config, kb.id, selectedPath),
+    enabled: contentEnabled,
+  });
+  const contentAccessDenied =
+    contentEnabled &&
+    !contentQuery.isFetching &&
+    isAccessDeniedError(contentQuery.error);
+  const contentDeniedSig = contentAccessDenied
+    ? `${selectedPath}:${contentQuery.errorUpdatedAt}:${contentQuery.errorUpdateCount}`
+    : "";
+  const baseAccessDenied = catalogBlocked || contentAccessDenied;
+  const proposalId = active?.proposalId ?? "";
+  const proposalEnabled = !baseAccessDenied && Boolean(proposalId);
+  const proposalQuery = useQuery({
+    ...kbProposalQuery(config, kb.id, proposalId),
+    enabled: proposalEnabled,
+  });
+  const proposalAccessDenied =
+    proposalEnabled &&
+    !proposalQuery.isFetching &&
+    isAccessDeniedError(proposalQuery.error);
+  const proposalDeniedSig = proposalAccessDenied
+    ? `${proposalId}:${proposalQuery.errorUpdatedAt}:${proposalQuery.errorUpdateCount}`
+    : "";
+  const accessDenied = baseAccessDenied || proposalAccessDenied;
   useEffect(() => {
-    if (active)
+    if (active && !accessDenied)
       setAskPageContext({
         kbId: kb.id,
         path: active.path,
         title: active.title,
       });
     return () => setAskPageContext(null);
-  }, [active, kb.id, setAskPageContext]);
-  const selectedDomain = active
-    ? undefined
-    : domainMap.get(p.page ?? groups.keys().next().value ?? "");
-  const selected = active ?? selectedDomain;
-  const [res, , pending, failure] = Q.useLoad(
-    ctx,
-    null,
-    () =>
-      selected
-        ? api.getPageContent(config, kb.id, selected.path)
-        : Promise.resolve(null),
-    "正文加载失败",
-    selected?.path + ":" + (selected?.versionHash ?? ""),
-  );
-  const [pendingProposal] = Q.useLoad(
-    ctx,
-    null as T.KbProposal | null,
-    () =>
-      active?.proposalId
-        ? api.getKbProposal(config, kb.id, active.proposalId)
-        : Promise.resolve(null),
-    "无法加载待审提案详情",
-    active?.proposalId ?? "",
-  );
+  }, [active, accessDenied, kb.id, setAskPageContext]);
+  const contentTerminalError =
+    contentEnabled &&
+    contentQuery.isError &&
+    isTerminalAccessError(contentQuery.error);
+  useEffect(() => {
+    if (
+      !contentEnabled ||
+      !contentTerminalError ||
+      isAccessDeniedError(contentQuery.error)
+    )
+      return;
+    purgeQueryData(queryClient, qk.pageContent(config, kb.id, selectedPath));
+  }, [
+    contentEnabled,
+    contentTerminalError,
+    contentQuery.error,
+    contentQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+    selectedPath,
+  ]);
+  useEffect(() => {
+    const prev = prevSelectedVersionRef.current;
+    if (!selectedPath || !selectedVersionHash) {
+      if (prev && prev.scope !== kbScope) {
+        prevSelectedVersionRef.current = null;
+      }
+      return;
+    }
+    if (
+      prev &&
+      prev.scope === kbScope &&
+      prev.path === selectedPath &&
+      prev.versionHash !== selectedVersionHash
+    ) {
+      void invalidateQueryFamily(
+        queryClient,
+        qk.pageContent(config, kb.id, selectedPath),
+      );
+    }
+    prevSelectedVersionRef.current = {
+      scope: kbScope,
+      path: selectedPath,
+      versionHash: selectedVersionHash,
+    };
+  }, [kbScope, queryClient, config, kb.id, selectedPath, selectedVersionHash]);
+  const res =
+    contentEnabled && !accessDenied && !contentTerminalError
+      ? (contentQuery.data ?? null)
+      : null;
+  const pending =
+    contentEnabled &&
+    !accessDenied &&
+    !contentTerminalError &&
+    (contentQuery.isPending || (!res && contentQuery.isFetching));
+  const failure =
+    contentEnabled &&
+    !accessDenied &&
+    contentQuery.isError &&
+    (!res || contentTerminalError) ? (
+      <PageState
+        className="border-b border-border py-6"
+        title="正文加载失败"
+        retry={() => void contentQuery.refetch()}
+      />
+    ) : null;
+  const contentRefreshWarning =
+    contentEnabled &&
+    !accessDenied &&
+    contentQuery.isError &&
+    Boolean(res) &&
+    !contentTerminalError;
+  const refresh = () => {
+    if (accessDenied) return;
+    void catalogQuery.refetch();
+    if (contentEnabled)
+      void invalidateQueryFamily(
+        queryClient,
+        qk.pageContent(config, kb.id, selectedPath),
+      );
+    if (proposalEnabled) void proposalQuery.refetch();
+  };
+  const refreshSelected = refresh;
+  const resetDeniedQueries = () => {
+    lastCatalogDeniedSigRef.current = "";
+    lastContentDeniedSigRef.current = "";
+    lastProposalDeniedSigRef.current = "";
+    setLocalAccessDenied(false);
+    prevSelectedVersionRef.current = null;
+    if (isAccessDeniedError(catalogQuery.error)) {
+      void queryClient.resetQueries({
+        queryKey: qk.kbScenarios(config, kb.id),
+        exact: true,
+      });
+    }
+    void queryClient.resetQueries({
+      queryKey: qk.kbPageContents(config, kb.id),
+      predicate: (q) => isAccessDeniedError(q.state.error),
+    });
+    void queryClient.resetQueries({
+      queryKey: [
+        api.getApiConnectionScope(config),
+        "kb",
+        kb.id,
+        "scenario-evidence",
+      ],
+      predicate: (q) => isAccessDeniedError(q.state.error),
+    });
+    void queryClient.resetQueries({
+      queryKey: [api.getApiConnectionScope(config), "kb", kb.id, "page"],
+      predicate: (q) =>
+        q.queryKey[5] === "diff" && isAccessDeniedError(q.state.error),
+    });
+    void queryClient.resetQueries({
+      queryKey: [api.getApiConnectionScope(config), "kb", kb.id, "proposal"],
+      predicate: (q) => isAccessDeniedError(q.state.error),
+    });
+  };
+  const triggerLocalAccessDenied = () => {
+    setLocalAccessDenied(true);
+    read(undefined);
+    compare(undefined);
+    show(null);
+    purgeKbCache(queryClient, config, kb.id);
+    onKbAccessDenied?.();
+  };
+  useEffect(() => {
+    lastCatalogDeniedSigRef.current = "";
+    lastContentDeniedSigRef.current = "";
+    lastProposalDeniedSigRef.current = "";
+    setLocalAccessDenied(false);
+    show(null);
+  }, [queryClient, config, kb.id]);
+  useEffect(() => {
+    const wasDenied = prevKbDeniedRef.current;
+    prevKbDeniedRef.current = kbDenied;
+    if (wasDenied && !kbDenied) {
+      lastCatalogDeniedSigRef.current = "";
+      lastContentDeniedSigRef.current = "";
+      lastProposalDeniedSigRef.current = "";
+      setLocalAccessDenied(false);
+      prevSelectedVersionRef.current = null;
+      if (isAccessDeniedError(catalogQuery.error)) {
+        void queryClient.resetQueries({
+          queryKey: qk.kbScenarios(config, kb.id),
+          exact: true,
+        });
+      }
+      void queryClient.resetQueries({
+        queryKey: qk.kbPageContents(config, kb.id),
+        predicate: (q) => isAccessDeniedError(q.state.error),
+      });
+      void queryClient.resetQueries({
+        queryKey: [
+          api.getApiConnectionScope(config),
+          "kb",
+          kb.id,
+          "scenario-evidence",
+        ],
+        predicate: (q) => isAccessDeniedError(q.state.error),
+      });
+      void queryClient.resetQueries({
+        queryKey: [api.getApiConnectionScope(config), "kb", kb.id, "page"],
+        predicate: (q) =>
+          q.queryKey[5] === "diff" && isAccessDeniedError(q.state.error),
+      });
+      void queryClient.resetQueries({
+        queryKey: [api.getApiConnectionScope(config), "kb", kb.id, "proposal"],
+        predicate: (q) => isAccessDeniedError(q.state.error),
+      });
+    }
+  }, [kbDenied, catalogQuery.error, queryClient, config, kb.id]);
+  useEffect(() => {
+    if (
+      !catalogDeniedSig ||
+      catalogDeniedSig === lastCatalogDeniedSigRef.current
+    )
+      return;
+    lastCatalogDeniedSigRef.current = catalogDeniedSig;
+    setLocalAccessDenied(true);
+    read(undefined);
+    compare(undefined);
+    show(null);
+    purgeKbCache(queryClient, config, kb.id);
+    onKbAccessDenied?.();
+  }, [catalogDeniedSig, queryClient, config, kb.id, onKbAccessDenied]);
+  useEffect(() => {
+    if (
+      !contentDeniedSig ||
+      contentDeniedSig === lastContentDeniedSigRef.current
+    )
+      return;
+    lastContentDeniedSigRef.current = contentDeniedSig;
+    setLocalAccessDenied(true);
+    read(undefined);
+    compare(undefined);
+    show(null);
+    purgeKbCache(queryClient, config, kb.id);
+    onKbAccessDenied?.();
+  }, [contentDeniedSig, queryClient, config, kb.id, onKbAccessDenied]);
+  useEffect(() => {
+    if (
+      !proposalDeniedSig ||
+      proposalDeniedSig === lastProposalDeniedSigRef.current
+    )
+      return;
+    lastProposalDeniedSigRef.current = proposalDeniedSig;
+    setLocalAccessDenied(true);
+    read(undefined);
+    compare(undefined);
+    show(null);
+    purgeKbCache(queryClient, config, kb.id);
+    onKbAccessDenied?.();
+  }, [proposalDeniedSig, queryClient, config, kb.id, onKbAccessDenied]);
+  useEffect(() => {
+    if (!accessDenied) return;
+    read(undefined);
+    compare(undefined);
+    show(null);
+  }, [accessDenied]);
+  const proposalTerminalError =
+    proposalEnabled &&
+    proposalQuery.isError &&
+    isTerminalAccessError(proposalQuery.error);
+  useEffect(() => {
+    if (
+      !proposalEnabled ||
+      !proposalTerminalError ||
+      isAccessDeniedError(proposalQuery.error)
+    )
+      return;
+    purgeQueryData(queryClient, qk.kbProposal(config, kb.id, proposalId));
+  }, [
+    proposalEnabled,
+    proposalTerminalError,
+    proposalQuery.error,
+    proposalQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+    proposalId,
+  ]);
+  const pendingProposal =
+    proposalEnabled && !proposalTerminalError
+      ? (proposalQuery.data ?? null)
+      : null;
+  const proposalRefreshWarning =
+    proposalEnabled &&
+    proposalQuery.isError &&
+    Boolean(pendingProposal) &&
+    !proposalTerminalError;
+  const wsKbsRefreshWarning =
+    wsKbsEnabled &&
+    workspaceKbsQ.isError &&
+    Boolean(workspaceKbsQ.data) &&
+    !wsKbsTerminalError;
   const current =
     selected && res?.page.path === selected.path ? res.page : null;
   const loaded = current && current.versionHash === selected?.versionHash;
+  const bodyReady =
+    Boolean(loaded) &&
+    !pending &&
+    !contentQuery.isFetching &&
+    !catalogQuery.isFetching &&
+    !catalogQuery.isError &&
+    !contentQuery.isError;
+  const isSnapshotDrifted = (
+    snapshot: ConfirmPanelState,
+    liveCatalog: T.ScenarioList | null,
+    livePage: T.OkfPage | null,
+    liveSelectedPath: string,
+    liveBusy: boolean,
+  ) => {
+    if (
+      snapshot.kbScope !== kbScope ||
+      accessDenied ||
+      catalogBlocked ||
+      catalogTerminalError ||
+      contentTerminalError ||
+      liveBusy ||
+      !liveCatalog ||
+      !livePage ||
+      liveSelectedPath !== snapshot.path ||
+      livePage.path !== snapshot.path ||
+      livePage.versionHash !== snapshot.versionHash
+    )
+      return true;
+    if (snapshot.kind === "verify") {
+      const liveScenario = liveCatalog.items.find(
+        (item) => item.path === snapshot.path,
+      );
+      return !scenarioMatchesSnapshot(liveScenario, snapshot);
+    }
+    const liveDomain = liveCatalog.domains.find(
+      (item) => item.path === snapshot.path,
+    );
+    if (
+      !liveDomain ||
+      liveDomain.title !== snapshot.title ||
+      liveDomain.versionHash !== snapshot.versionHash ||
+      liveDomain.state !== "draft"
+    )
+      return true;
+    const liveScenarios = liveCatalog.items
+      .filter((item) => item.domainPath === snapshot.path)
+      .sort((a, b) => a.path.localeCompare(b.path));
+    return (
+      liveScenarios.length !== snapshot.scenarios.length ||
+      snapshot.scenarios.some(
+        (expected, i) => !scenarioMatchesSnapshot(liveScenarios[i], expected),
+      )
+    );
+  };
+  const panelCatalogState = queryClient.getQueryState(
+    qk.kbScenarios(config, kb.id),
+  );
+  const panelContentState = panel
+    ? queryClient.getQueryState(qk.pageContent(config, kb.id, panel.path))
+    : undefined;
+  const panelDrifted =
+    panel !== null &&
+    isSnapshotDrifted(
+      panel,
+      catalog,
+      current,
+      selectedPath,
+      pending ||
+        catalogQuery.isFetching ||
+        contentQuery.isFetching ||
+        catalogQuery.isError ||
+        contentQuery.isError ||
+        Boolean(panelCatalogState?.isInvalidated) ||
+        panelCatalogState?.fetchStatus === "fetching" ||
+        Boolean(panelContentState?.isInvalidated) ||
+        panelContentState?.fetchStatus === "fetching",
+    );
+  const hasLiveSnapshotDrift = (snapshot: ConfirmPanelState) => {
+    const catalogKey = kbScenariosQuery(config, kb.id).queryKey;
+    const contentKey = pageContentQuery(config, kb.id, snapshot.path).queryKey;
+    const liveCatalogState = queryClient.getQueryState(catalogKey);
+    const liveContentState = queryClient.getQueryState(contentKey);
+    return isSnapshotDrifted(
+      snapshot,
+      queryClient.getQueryData(catalogKey) ?? null,
+      queryClient.getQueryData(contentKey)?.page ?? null,
+      selectedPath,
+      pending ||
+        catalogQuery.isFetching ||
+        contentQuery.isFetching ||
+        liveCatalogState?.status === "error" ||
+        liveContentState?.status === "error" ||
+        Boolean(liveCatalogState?.isInvalidated) ||
+        liveCatalogState?.fetchStatus === "fetching" ||
+        Boolean(liveContentState?.isInvalidated) ||
+        liveContentState?.fetchStatus === "fetching",
+    );
+  };
+  const showStaleWarning = panelDrifted || error === STALE_CONFIRM_WARNING;
   const go = (path?: string) => p.onChange(path, p.query, p.review);
   const openExternalWiki = (
     targetKbId: string,
@@ -457,8 +1241,18 @@ export function ScenariosView(p: {
   };
   const change = async (path: string) => {
     show(null);
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: qk.kbScenarios(config, kb.id),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: qk.kbPageContents(config, kb.id),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: qk.kbPages(config, kb.id),
+      }),
+    ]);
     await p.onUpdated();
-    refresh();
     p.onChange(path, "", false, true);
   };
   const request = (
@@ -557,7 +1351,7 @@ export function ScenariosView(p: {
               variant="ghost"
               size="icon-sm"
               aria-label="刷新场景"
-              disabled={loading}
+              disabled={catalogQuery.isFetching}
               onClick={refresh}
             >
               <I.RefreshCw size={13} />
@@ -716,11 +1510,28 @@ export function ScenariosView(p: {
           {canWrite && selectedDomain.state === "draft" && (
             <div className="flex flex-wrap gap-2">
               <Button
-                disabled={!loaded}
+                disabled={!bodyReady}
                 size="sm"
                 onClick={() => {
-                  show("publish-domain");
+                  if (
+                    !bodyReady ||
+                    !current ||
+                    current.path !== selectedDomain.path ||
+                    current.versionHash !== selectedDomain.versionHash
+                  )
+                    return;
                   report("");
+                  show({
+                    kind: "publish-domain",
+                    path: selectedDomain.path,
+                    title: selectedDomain.title,
+                    versionHash: selectedDomain.versionHash,
+                    scenarios: all
+                      .filter((item) => item.domainPath === selectedDomain.path)
+                      .map(captureScenarioSnapshot)
+                      .sort((a, b) => a.path.localeCompare(b.path)),
+                    kbScope,
+                  });
                 }}
               >
                 核验并发布业务域
@@ -728,20 +1539,28 @@ export function ScenariosView(p: {
             </div>
           )}
         </div>
-        {pending ? (
+        {pending || (!loaded && contentQuery.isFetching) ? (
           <PageLoading />
         ) : (
           failure ||
           (!loaded ? (
-            <PageState title="内容已变化" retry={refresh} />
+            <PageState title="内容已变化" retry={refreshSelected} />
           ) : (
-            <MarkdownView
-              markdown={current.markdown}
-              compact
-              omitLeadingTitle={selectedDomain.title}
-              currentPath={selectedDomain.path}
-              onNavigateWiki={p.onOpenPage}
-            />
+            <>
+              {contentRefreshWarning && (
+                <RefreshWarning
+                  label="正文刷新失败，当前保留上次内容"
+                  onRetry={() => void contentQuery.refetch()}
+                />
+              )}
+              <MarkdownView
+                markdown={current.markdown}
+                compact
+                omitLeadingTitle={selectedDomain.title}
+                currentPath={selectedDomain.path}
+                onNavigateWiki={p.onOpenPage}
+              />
+            </>
           ))
         )}
         {selectedDomain.aliases.length > 0 && (
@@ -850,11 +1669,25 @@ export function ScenariosView(p: {
               {canWrite && canVerify && active.state !== "ready" && (
                 <Button
                   size="sm"
-                  disabled={!loaded}
+                  disabled={!bodyReady}
                   onClick={() => {
+                    if (
+                      !bodyReady ||
+                      !current ||
+                      current.path !== active.path ||
+                      current.versionHash !== active.versionHash
+                    )
+                      return;
                     setDate("");
                     report("");
-                    show("verify");
+                    show({
+                      kind: "verify",
+                      ...captureScenarioSnapshot(active),
+                      publish,
+                      expired: active.reasons.includes("expired"),
+                      stepCount: active.steps.length,
+                      kbScope,
+                    });
                   }}
                 >
                   <I.CheckCheck size={15} />
@@ -897,8 +1730,21 @@ export function ScenariosView(p: {
           </div>
         </div>
 
+        {wsKbsRefreshWarning && (
+          <RefreshWarning
+            label="工作区知识库名称刷新失败，当前保留上次内容"
+            onRetry={() => void workspaceKbsQ.refetch()}
+          />
+        )}
+
         {activeProposal?.candidateBranch && (
           <div className="space-y-2 rounded-[8px] border border-accent-border bg-accent/65 px-4 py-3 text-xs text-foreground">
+            {proposalRefreshWarning && (
+              <RefreshWarning
+                label="待审提案刷新失败，当前保留上次内容"
+                onRetry={() => void proposalQuery.refetch()}
+              />
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <I.GitBranch
@@ -972,14 +1818,21 @@ export function ScenariosView(p: {
             </div>
           </div>
         )}
-        {pending ? (
+        {pending || (!loaded && contentQuery.isFetching) ? (
           <PageLoading label="正在加载业务规则" />
         ) : (
           failure ||
           (!loaded ? (
-            <PageState title="文档版本已变化" retry={refresh} />
+            <PageState title="文档版本已变化" retry={refreshSelected} />
           ) : (
             <div className="min-w-0 text-sm leading-7 text-foreground">
+              {contentRefreshWarning && (
+                <RefreshWarning
+                  className="mb-3"
+                  label="正文刷新失败，当前保留上次内容"
+                  onRetry={() => void contentQuery.refetch()}
+                />
+              )}
               <MarkdownView
                 markdown={scenarioBody(stripFrontmatter(current.markdown))}
                 currentPath={active.path}
@@ -1678,6 +2531,34 @@ export function ScenariosView(p: {
     </div>
   );
 
+  if (accessDenied) {
+    return (
+      <PageShell>
+        <PageHeader
+          title="业务场景"
+          icon={<I.Route size={17} />}
+          meta={kb.name}
+        />
+        <PageState
+          title="没有访问权限"
+          description="当前账号没有查看此知识库业务场景的权限，请联系工作区管理员或重试。"
+          retry={() => {
+            resetDeniedQueries();
+            onRetryKbAccess?.();
+            void recoverKbCache(queryClient, config, kb.id);
+          }}
+        />
+      </PageShell>
+    );
+  }
+
+  const isEmptyCatalog =
+    !loading &&
+    !failed &&
+    !all.length &&
+    !domains.length &&
+    !catalog?.invalid.length;
+
   return (
     <PageShell>
       <PageHeader
@@ -1734,82 +2615,121 @@ export function ScenariosView(p: {
                 </span>
               </Button>
             </>
+          ) : isEmptyCatalog ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="刷新场景"
+              disabled={catalogQuery.isFetching}
+              onClick={refresh}
+            >
+              <I.RefreshCw size={14} />
+            </Button>
           ) : undefined
         }
       />
       {loading ? (
         <PageLoading />
       ) : (
-        failed ||
-        (!all.length && !domains.length && !catalog?.invalid.length ? (
-          <>
-            <KnowledgeModeBar active="scenarios" variant="strip" />
-            <PageState
-              title="还没有业务场景"
-              icon={<I.Route size={20} />}
-              description="业务域与场景由 CLI / MCP 自动同步接入并编纂生成。你可以先查阅 OKF 文档、查看同步连接状态，或提交知识需求。"
-            >
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => p.onView("wiki")}
-              >
-                查阅文档
-              </Button>
-              {canReadSync && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => p.onView("sync")}
-                >
-                  查看同步状态
-                </Button>
-              )}
-              {request}
-            </PageState>
-          </>
-        ) : (
-          <div className="@container/scenes flex min-h-0 min-w-0 flex-1">
-            <div
-              className={cn(
-                "grid min-h-0 w-full min-w-0 @max-[780px]/scenes:grid-cols-1",
-                kbTreeCollapsed
-                  ? "grid-cols-1"
-                  : "grid-cols-[244px_minmax(0,1fr)]",
-              )}
-            >
-              {!kbTreeCollapsed && index}
-              {detail || domainDetail || (
+        failed || (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {catalogRefreshWarning && (
+              <RefreshWarning
+                className="shrink-0 rounded-none border-x-0 border-t-0"
+                label="场景列表刷新失败，当前保留上次内容"
+                onRetry={refresh}
+              />
+            )}
+            {!all.length && !domains.length && !catalog?.invalid.length ? (
+              <>
+                <KnowledgeModeBar active="scenarios" variant="strip" />
                 <PageState
-                  className="@max-[780px]/scenes:hidden"
-                  title={
-                    p.page
-                      ? "这个场景已移除或不在当前筛选范围"
-                      : "没有可显示的场景"
-                  }
-                  description="调整筛选条件或从左侧重新选择。"
-                />
-              )}
-            </div>
+                  title="还没有业务场景"
+                  icon={<I.Route size={20} />}
+                  description="业务域与场景由 CLI / MCP 自动同步接入并编纂生成。你可以先查阅 OKF 文档、查看同步连接状态，或提交知识需求。"
+                >
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => p.onView("wiki")}
+                  >
+                    查阅文档
+                  </Button>
+                  {canReadSync && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => p.onView("sync")}
+                    >
+                      查看同步状态
+                    </Button>
+                  )}
+                  {request}
+                </PageState>
+              </>
+            ) : (
+              <div className="@container/scenes flex min-h-0 min-w-0 flex-1">
+                <div
+                  className={cn(
+                    "grid min-h-0 w-full min-w-0 @max-[780px]/scenes:grid-cols-1",
+                    kbTreeCollapsed
+                      ? "grid-cols-1"
+                      : "grid-cols-[244px_minmax(0,1fr)]",
+                  )}
+                >
+                  {!kbTreeCollapsed && index}
+                  {detail || domainDetail || (
+                    <PageState
+                      className="@max-[780px]/scenes:hidden"
+                      title={
+                        p.page
+                          ? "这个场景已移除或不在当前筛选范围"
+                          : "没有可显示的场景"
+                      }
+                      description="调整筛选条件或从左侧重新选择。"
+                    />
+                  )}
+                </div>
+              </div>
+            )}
           </div>
-        ))
+        )
       )}
       {diff && (
-        <VersionDialog {...ctx} {...diff} close={() => compare(undefined)} />
+        <VersionDialog
+          {...ctx}
+          {...diff}
+          onAccessDenied={triggerLocalAccessDenied}
+          close={() => compare(undefined)}
+        />
       )}
       {evidence && (
-        <EvidenceDialog {...ctx} {...evidence} close={() => read(undefined)} />
+        <EvidenceDialog
+          {...ctx}
+          {...evidence}
+          onAccessDenied={triggerLocalAccessDenied}
+          close={() => read(undefined)}
+        />
       )}
-      {panel === "publish-domain" && selectedDomain && (
+      {panel?.kind === "publish-domain" && (
         <Q.Modal
           open
           busy={!!busy}
           title="发布业务域"
-          desc={`确认「${selectedDomain.title}」的业务边界与维护人。发布后，场景可以引用这版业务域。`}
+          desc={`确认「${panel.title}」的业务边界与维护人。发布后，场景可以引用这版业务域。`}
           closeLabel="关闭发布"
           onClose={onClose}
         >
-          {error && (
+          {showStaleWarning && (
+            <p
+              role="alert"
+              className="flex items-start gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-[13px] leading-relaxed text-warn"
+            >
+              <I.AlertCircle size={15} className="mt-0.5 shrink-0" />
+              <span>{STALE_CONFIRM_WARNING}</span>
+            </p>
+          )}
+          {error && error !== STALE_CONFIRM_WARNING && (
             <p role="alert" className="text-sm text-destructive">
               {error}
             </p>
@@ -1820,43 +2740,48 @@ export function ScenariosView(p: {
             </Button>
             <Button
               size="sm"
-              disabled={!!busy}
-              data-agent-confirm={`核验并发布业务域「${selectedDomain.title}」`}
-              onClick={() =>
+              disabled={!!busy || showStaleWarning}
+              data-agent-confirm={`核验并发布业务域「${panel.title}」`}
+              onClick={() => {
+                const snapshot = panel;
                 void run(
                   "domain",
                   async () => {
+                    if (hasLiveSnapshotDrift(snapshot)) {
+                      report(STALE_CONFIRM_WARNING);
+                      return;
+                    }
                     await api.verifyPage(config, kb.id, {
-                      page: selectedDomain.path,
+                      page: snapshot.path,
                       publish: true,
-                      expectedVersionHash: selectedDomain.versionHash,
+                      expectedVersionHash: snapshot.versionHash,
                     });
                     p.onNotify("业务域已发布", "success");
-                    await change(selectedDomain.path);
+                    await change(snapshot.path);
                   },
                   "业务域发布失败",
-                )
-              }
+                );
+              }}
             >
               确认发布
             </Button>
           </div>
         </Q.Modal>
       )}
-      {panel === "verify" && active && (
+      {panel?.kind === "verify" && (
         <Q.Modal
           open
           busy={!!busy}
-          title={publish ? "核验并发布场景" : "重新核验场景"}
+          title={panel.publish ? "核验并发布场景" : "重新核验场景"}
           desc="确认已逐项核对业务规则与关联文档。系统将记录你的身份和本次核验的文档版本。"
           closeLabel="关闭核验"
-          onClose={() => show(null)}
+          onClose={onClose}
         >
           <p className="text-sm font-medium wrap-anywhere">
-            {active.title} · {active.steps.length} 个步骤
+            {panel.title} · {panel.stepCount} 个步骤
           </p>
           <label className="flex flex-col gap-1 text-[13px]">
-            下次复核日期{!active.reasons.includes("expired") && "（选填）"}
+            下次复核日期{!panel.expired && "（选填）"}
             <Input
               type="date"
               aria-label="下次复核日期"
@@ -1864,7 +2789,16 @@ export function ScenariosView(p: {
               onValueChange={setDate}
             />
           </label>
-          {error && (
+          {showStaleWarning && (
+            <p
+              role="alert"
+              className="flex items-start gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-[13px] leading-relaxed text-warn"
+            >
+              <I.AlertCircle size={15} className="mt-0.5 shrink-0" />
+              <span>{STALE_CONFIRM_WARNING}</span>
+            </p>
+          )}
+          {error && error !== STALE_CONFIRM_WARNING && (
             <p role="alert" className="text-[13px] text-destructive">
               {error}
             </p>
@@ -1873,41 +2807,46 @@ export function ScenariosView(p: {
             <Button
               size="sm"
               variant="ghost"
-              onClick={() => show(null)}
+              onClick={onClose}
               disabled={!!busy}
             >
               取消
             </Button>
             <Button
               size="sm"
-              disabled={!!busy || (!date && active.reasons.includes("expired"))}
+              disabled={!!busy || showStaleWarning || (!date && panel.expired)}
               data-agent-confirm={
-                publish
-                  ? `核验并发布业务场景「${active.title}」`
-                  : `重新核验业务场景「${active.title}」`
+                panel.publish
+                  ? `核验并发布业务场景「${panel.title}」`
+                  : `重新核验业务场景「${panel.title}」`
               }
-              onClick={() =>
+              onClick={() => {
+                const snapshot = panel;
                 void run(
                   "verify",
                   async () => {
+                    if (hasLiveSnapshotDrift(snapshot)) {
+                      report(STALE_CONFIRM_WARNING);
+                      return;
+                    }
                     await api.verifyPage(config, kb.id, {
-                      page: active.path,
-                      publish: publish || undefined,
-                      expectedVersionHash: active.versionHash,
-                      expectedDependencies: scenarioVersions(active),
+                      page: snapshot.path,
+                      publish: snapshot.publish || undefined,
+                      expectedVersionHash: snapshot.versionHash,
+                      expectedDependencies: snapshot.dependencyHashes,
                       staleAfter: date || undefined,
                     });
                     p.onNotify(
-                      publish ? "已核验并发布场景" : "场景核验已更新",
+                      snapshot.publish ? "已核验并发布场景" : "场景核验已更新",
                       "success",
                     );
-                    await change(active.path);
+                    await change(snapshot.path);
                   },
                   "核验失败，请重新检查当前版本",
-                )
-              }
+                );
+              }}
             >
-              {busy ? "正在核验…" : publish ? "确认发布" : "确认核验"}
+              {busy ? "正在核验…" : panel.publish ? "确认发布" : "确认核验"}
             </Button>
           </div>
         </Q.Modal>

@@ -28,7 +28,19 @@ import {
 } from "lucide-react";
 import type { ComponentProps } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { analyzeImpact, getBusinessGraph, getGraph } from "@/api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ApiClientError, getApiConnectionScope } from "@/api";
+import {
+  isTerminalAccessError,
+  kbBusinessGraphQuery,
+  kbImpactQuery,
+  kbWikiGraphQuery,
+  purgeKbCache,
+  purgeQueryData,
+  purgeQueryFamily,
+  qk,
+  recoverKbCache,
+} from "@/lib/queries";
 import {
   PageHeader,
   PageShell,
@@ -76,7 +88,6 @@ import type {
   BusinessGraphResponse,
   BusinessNodeKind,
   GraphDirection,
-  ImpactAnalysisResponse,
   ImpactedConsumer,
   ImpactTargetKind,
   KnowledgeBase,
@@ -97,6 +108,9 @@ interface GraphRouteExtras {
 interface GraphViewProps {
   config: ApiConfig;
   kb: KnowledgeBase;
+  kbAccessDenied?: boolean;
+  onKbAccessDenied?: () => void;
+  onRetryKbAccess?: () => void;
   initialMode?: "links" | "business";
   initialScope?: "kb" | "workspace";
   initialRoot?: string;
@@ -139,7 +153,6 @@ type ActiveImpactQuery = {
   targetKind: ImpactTargetKind;
   direction: GraphDirection;
   maxDepth: 1 | 2 | 3 | 4;
-  nonce: number;
 };
 
 type SimNode = {
@@ -333,6 +346,8 @@ const normalizeTargetKind = (v?: string): ImpactTargetKind =>
   v && IMPACT_TARGET_KIND_SET.has(v) ? (v as ImpactTargetKind) : "auto";
 const normalizeDirection = (v?: string): GraphDirection =>
   v === "forward" || v === "both" || v === "reverse" ? v : "reverse";
+const isAccessDeniedError = (err: unknown) =>
+  err instanceof ApiClientError && (err.status === 401 || err.status === 403);
 const tint = (color: string, a: number) => ({
   backgroundColor: md.hexToRgba(color, a),
   color,
@@ -864,6 +879,9 @@ export function GraphView(p: GraphViewProps) {
   const {
     config,
     kb,
+    kbAccessDenied,
+    onKbAccessDenied,
+    onRetryKbAccess,
     initialMode,
     initialScope,
     initialRoot,
@@ -931,15 +949,24 @@ export function GraphView(p: GraphViewProps) {
       ? window.matchMedia("(min-width: 861px)").matches
       : true,
   );
+  const queryClient = useQueryClient();
+  const deniedScope = `${getApiConnectionScope(config)}\0${kb.id}`;
+  const [localDeniedScope, setLocalDeniedScope] = useState<string | null>(null);
+  const lastDeniedSigRef = useRef("");
+  const shellKbDenied = Boolean(kbAccessDenied);
+  const prevShellDeniedRef = useRef(shellKbDenied);
+  const prevDeniedScopeRef = useRef(deniedScope);
+  const accessDenied = shellKbDenied || localDeniedScope === deniedScope;
+  const impactFamilyKey = useMemo(
+    () =>
+      [getApiConnectionScope(config), "kb", kb.id, "graph", "impact"] as const,
+    [config, kb.id],
+  );
   const [mode, setMode] = useState<GraphMode>(() =>
     initialMode === "business" || Boolean(initialTrimmedTarget)
       ? "business"
       : "wiki",
   );
-  const [graph, setGraph] = useState<WikiGraph | null>(null);
-  const [bizGraph, setBizGraph] = useState<BusinessGraphResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [failure, setFailure] = useState("");
   const [hovered, setHovered] = useState<SimNode | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [copiedRepoKey, setCopiedRepoKey] = useState<string | null>(null);
@@ -970,15 +997,9 @@ export function GraphView(p: GraphViewProps) {
             targetKind: normalizeTargetKind(initialTargetKind),
             direction: normalizeDirection(initialDirection),
             maxDepth: normalizeImpactDepth(initialImpactDepth),
-            nonce: 1,
           }
         : null,
   );
-  const [impactState, setImpactState] = useState<{
-    loading: boolean;
-    error: string;
-    data: ImpactAnalysisResponse | null;
-  }>({ loading: false, error: "", data: null });
 
   const [ui, setUi] = useState({
     search: "",
@@ -1001,9 +1022,6 @@ export function GraphView(p: GraphViewProps) {
   const simRef = useRef(createSim());
   const needsFitRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
-  const wikiReqSeqRef = useRef(0);
-  const bizReqSeqRef = useRef(0);
-  const impactReqSeqRef = useRef(0);
   const modeRef = useRef<GraphMode>(mode);
   modeRef.current = mode;
   const activeImpactRef = useRef<ActiveImpactQuery | null>(activeImpact);
@@ -1124,76 +1142,301 @@ export function GraphView(p: GraphViewProps) {
     s.rafId = window.requestAnimationFrame(tick);
   }, []);
 
-  const loadWikiGraph = useCallback(() => {
-    const reqSeq = ++wikiReqSeqRef.current;
-    bizReqSeqRef.current += 1;
-    impactReqSeqRef.current += 1;
-    setLoading(true);
-    setFailure("");
-    void getGraph(config, kb.id).then(
-      (data) => {
-        if (reqSeq !== wikiReqSeqRef.current) return;
-        setGraph(data);
-        setUi((s) => ({
-          ...s,
-          selectedId:
-            s.selectedId && data.nodes.some((n) => n.id === s.selectedId)
-              ? s.selectedId
-              : null,
-        }));
-        setLoading(false);
-      },
-      (e: unknown) => {
-        if (reqSeq !== wikiReqSeqRef.current) return;
-        setFailure(e instanceof Error ? e.message : "请检查连接后重试。");
-        setLoading(false);
-      },
-    );
-  }, [config, kb.id]);
-
-  const loadBizGraph = useCallback(() => {
-    const reqSeq = ++bizReqSeqRef.current;
-    wikiReqSeqRef.current += 1;
-    setLoading(true);
-    setFailure("");
-    void getBusinessGraph(config, kb.id, {
+  const bizQueryParams = useMemo(
+    () => ({
       includeWorkspace: bizOpts.includeWorkspace,
       depth: bizOpts.depth,
       ...(bizOpts.rootId ? { rootId: bizOpts.rootId } : {}),
       ...(bizOpts.edgeTypes.length ? { edgeTypes: bizOpts.edgeTypes } : {}),
-    }).then(
-      (data) => {
-        if (reqSeq !== bizReqSeqRef.current) return;
-        setBizGraph(data);
-        setUi((s) => ({
-          ...s,
-          selectedId:
-            s.selectedId && data.nodes.some((n) => n.id === s.selectedId)
-              ? s.selectedId
-              : null,
-        }));
-        setLoading(false);
-      },
-      (e: unknown) => {
-        if (reqSeq !== bizReqSeqRef.current) return;
-        setFailure(e instanceof Error ? e.message : "无法加载业务知识图谱。");
-        setLoading(false);
-      },
+    }),
+    [
+      bizOpts.includeWorkspace,
+      bizOpts.depth,
+      bizOpts.rootId,
+      bizOpts.edgeTypes,
+    ],
+  );
+
+  const wikiGraphQuery = useQuery({
+    ...kbWikiGraphQuery(config, kb.id),
+    enabled: !accessDenied && mode === "wiki",
+  });
+  const bizGraphQuery = useQuery({
+    ...kbBusinessGraphQuery(config, kb.id, bizQueryParams),
+    enabled: !accessDenied && mode === "business",
+  });
+  const { refetch: refetchWikiGraph } = wikiGraphQuery;
+  const { refetch: refetchBizGraph } = bizGraphQuery;
+
+  const impactTarget = activeImpact?.target.trim() ?? "";
+  const impactEnabled =
+    !accessDenied && mode === "business" && Boolean(impactTarget);
+  const impactParams = useMemo(
+    () => ({
+      target: impactTarget,
+      targetKind: activeImpact?.targetKind ?? "auto",
+      direction: activeImpact?.direction ?? "reverse",
+      maxDepth: activeImpact?.maxDepth ?? 3,
+      includeWorkspace: bizOpts.includeWorkspace,
+    }),
+    [
+      impactTarget,
+      activeImpact?.targetKind,
+      activeImpact?.direction,
+      activeImpact?.maxDepth,
+      bizOpts.includeWorkspace,
+    ],
+  );
+  const impactQuery = useQuery({
+    ...kbImpactQuery(config, kb.id, impactParams),
+    enabled: impactEnabled,
+  });
+  const { refetch: refetchImpact } = impactQuery;
+
+  const wikiTerminal =
+    wikiGraphQuery.isError && isTerminalAccessError(wikiGraphQuery.error);
+  const bizTerminal =
+    bizGraphQuery.isError && isTerminalAccessError(bizGraphQuery.error);
+  const impactTerminal =
+    impactEnabled &&
+    impactQuery.isError &&
+    isTerminalAccessError(impactQuery.error);
+  const wikiDeniedNow =
+    !accessDenied &&
+    mode === "wiki" &&
+    !wikiGraphQuery.isFetching &&
+    wikiGraphQuery.isError &&
+    isAccessDeniedError(wikiGraphQuery.error);
+  const bizDeniedNow =
+    !accessDenied &&
+    mode === "business" &&
+    !bizGraphQuery.isFetching &&
+    bizGraphQuery.isError &&
+    isAccessDeniedError(bizGraphQuery.error);
+  const impactDeniedNow =
+    impactEnabled &&
+    !impactQuery.isFetching &&
+    impactQuery.isError &&
+    isAccessDeniedError(impactQuery.error);
+  const kbDenied =
+    accessDenied || wikiDeniedNow || bizDeniedNow || impactDeniedNow;
+
+  const graph = kbDenied || wikiTerminal ? null : (wikiGraphQuery.data ?? null);
+  const bizGraph =
+    kbDenied || bizTerminal ? null : (bizGraphQuery.data ?? null);
+  const activeGraphQuery = mode === "wiki" ? wikiGraphQuery : bizGraphQuery;
+  const activeGraphData = mode === "wiki" ? graph : bizGraph;
+  const activeGraphTerminal = mode === "wiki" ? wikiTerminal : bizTerminal;
+  const graphBusy = !kbDenied && activeGraphQuery.isFetching;
+  const loading =
+    !kbDenied &&
+    (activeGraphQuery.isPending || activeGraphQuery.isFetching) &&
+    activeGraphData === null;
+  const failure =
+    !kbDenied &&
+    !activeGraphQuery.isFetching &&
+    activeGraphQuery.isError &&
+    (activeGraphData === null || activeGraphTerminal)
+      ? activeGraphQuery.error instanceof Error &&
+        activeGraphQuery.error.message.trim()
+        ? activeGraphQuery.error.message
+        : mode === "wiki"
+          ? "请检查连接后重试。"
+          : "无法加载业务知识图谱。"
+      : "";
+  const graphRefreshWarning =
+    !kbDenied &&
+    !activeGraphQuery.isFetching &&
+    activeGraphQuery.isError &&
+    !activeGraphTerminal &&
+    activeGraphData !== null
+      ? activeGraphQuery.error instanceof Error &&
+        activeGraphQuery.error.message.trim()
+        ? activeGraphQuery.error.message
+        : "图谱刷新失败，当前保留上次加载的数据。"
+      : "";
+
+  const impactData =
+    impactEnabled && !kbDenied && !impactTerminal
+      ? (impactQuery.data ?? null)
+      : null;
+  const impactLoading =
+    !kbDenied && impactEnabled && impactQuery.isFetching && impactData === null;
+  const impactRefreshing =
+    !kbDenied && impactEnabled && impactQuery.isFetching && impactData !== null;
+  const impactError =
+    !kbDenied &&
+    impactEnabled &&
+    !impactQuery.isFetching &&
+    impactQuery.isError &&
+    (impactData === null || impactTerminal)
+      ? impactQuery.error instanceof Error && impactQuery.error.message.trim()
+        ? impactQuery.error.message
+        : "影响分析失败"
+      : "";
+  const impactRefreshWarning =
+    !kbDenied &&
+    impactEnabled &&
+    !impactQuery.isFetching &&
+    impactQuery.isError &&
+    !impactTerminal &&
+    impactData !== null
+      ? impactQuery.error instanceof Error && impactQuery.error.message.trim()
+        ? impactQuery.error.message
+        : "影响分析刷新失败，当前保留上次结果。"
+      : "";
+
+  useEffect(() => {
+    if (prevDeniedScopeRef.current === deniedScope) return;
+    prevDeniedScopeRef.current = deniedScope;
+    lastDeniedSigRef.current = "";
+    setLocalDeniedScope(null);
+  }, [deniedScope]);
+
+  useEffect(() => {
+    const wasShellDenied = prevShellDeniedRef.current;
+    prevShellDeniedRef.current = shellKbDenied;
+    if (wasShellDenied && !shellKbDenied) {
+      lastDeniedSigRef.current = "";
+      setLocalDeniedScope(null);
+      void queryClient.resetQueries({
+        queryKey: qk.kbWikiGraph(config, kb.id),
+        predicate: (q) => isAccessDeniedError(q.state.error),
+      });
+      void queryClient.resetQueries({
+        queryKey: qk.kbBusinessGraph(config, kb.id),
+        predicate: (q) => isAccessDeniedError(q.state.error),
+      });
+      void queryClient.resetQueries({
+        queryKey: impactFamilyKey,
+        predicate: (q) => isAccessDeniedError(q.state.error),
+      });
+    }
+  }, [shellKbDenied, queryClient, config, kb.id, impactFamilyKey]);
+
+  useEffect(() => {
+    if (!shellKbDenied) return;
+    simRef.current.nodes = [];
+    simRef.current.edges = [];
+    setHovered(null);
+    patch({ selectedId: null });
+  }, [shellKbDenied, patch]);
+
+  const deniedParts: string[] = [];
+  if (wikiDeniedNow) {
+    deniedParts.push(
+      `wiki:${wikiGraphQuery.errorUpdatedAt}:${wikiGraphQuery.errorUpdateCount}`,
     );
+  }
+  if (bizDeniedNow) {
+    deniedParts.push(
+      `biz:${bizGraphQuery.errorUpdatedAt}:${bizGraphQuery.errorUpdateCount}`,
+    );
+  }
+  if (impactDeniedNow) {
+    deniedParts.push(
+      `impact:${impactQuery.errorUpdatedAt}:${impactQuery.errorUpdateCount}`,
+    );
+  }
+  const deniedSig = deniedParts.join("|");
+
+  useEffect(() => {
+    if (!deniedSig || deniedSig === lastDeniedSigRef.current) return;
+    lastDeniedSigRef.current = deniedSig;
+    purgeQueryFamily(queryClient, qk.kbWikiGraph(config, kb.id));
+    purgeQueryFamily(queryClient, qk.kbBusinessGraph(config, kb.id));
+    purgeQueryFamily(queryClient, impactFamilyKey);
+    purgeKbCache(queryClient, config, kb.id);
+    simRef.current.nodes = [];
+    simRef.current.edges = [];
+    setHovered(null);
+    patch({ selectedId: null });
+    setLocalDeniedScope(deniedScope);
+    onKbAccessDenied?.();
   }, [
+    deniedSig,
+    queryClient,
     config,
     kb.id,
-    bizOpts.includeWorkspace,
-    bizOpts.depth,
-    bizOpts.rootId,
-    bizOpts.edgeTypes,
+    impactFamilyKey,
+    deniedScope,
+    patch,
+    onKbAccessDenied,
   ]);
+
+  useEffect(() => {
+    if (!wikiTerminal || wikiDeniedNow) return;
+    purgeQueryData(queryClient, qk.kbWikiGraph(config, kb.id));
+    if (modeRef.current === "wiki") {
+      simRef.current.nodes = [];
+      simRef.current.edges = [];
+      setHovered(null);
+      patch({ selectedId: null });
+    }
+  }, [
+    wikiTerminal,
+    wikiDeniedNow,
+    wikiGraphQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+    patch,
+  ]);
+
+  useEffect(() => {
+    if (!bizTerminal || bizDeniedNow) return;
+    purgeQueryData(
+      queryClient,
+      qk.kbBusinessGraph(config, kb.id, bizQueryParams),
+    );
+    if (modeRef.current === "business") {
+      simRef.current.nodes = [];
+      simRef.current.edges = [];
+      setHovered(null);
+      patch({ selectedId: null });
+    }
+  }, [
+    bizTerminal,
+    bizDeniedNow,
+    bizGraphQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+    bizQueryParams,
+    patch,
+  ]);
+
+  useEffect(() => {
+    if (!impactTerminal || impactDeniedNow) return;
+    purgeQueryData(queryClient, qk.kbImpact(config, kb.id, impactParams));
+  }, [
+    impactTerminal,
+    impactDeniedNow,
+    impactQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+    impactParams,
+  ]);
+
+  useEffect(() => {
+    if (mode === "wiki" && graph) {
+      setUi((s) =>
+        s.selectedId && !graph.nodes.some((n) => n.id === s.selectedId)
+          ? { ...s, selectedId: null }
+          : s,
+      );
+    } else if (mode === "business" && bizGraph) {
+      setUi((s) =>
+        s.selectedId && !bizGraph.nodes.some((n) => n.id === s.selectedId)
+          ? { ...s, selectedId: null }
+          : s,
+      );
+    }
+  }, [mode, graph, bizGraph]);
 
   useEffect(
     () => () => {
-      wikiReqSeqRef.current += 1;
-      bizReqSeqRef.current += 1;
-      impactReqSeqRef.current += 1;
       if (copyTimerRef.current !== null)
         window.clearTimeout(copyTimerRef.current);
     },
@@ -1298,12 +1541,10 @@ export function GraphView(p: GraphViewProps) {
             targetKind: nextKind,
             direction: nextDir,
             maxDepth: nextImpactDepth,
-            nonce: (cur?.nonce ?? 0) + 1,
           });
           setBizPanel("impact");
           setMobilePane("impact");
         } else {
-          impactReqSeqRef.current += 1;
           setActiveImpact(null);
           setImpactDraft((d) => ({
             ...d,
@@ -1312,7 +1553,6 @@ export function GraphView(p: GraphViewProps) {
             direction: nextDir,
             maxDepth: nextImpactDepth,
           }));
-          setImpactState({ loading: false, error: "", data: null });
           patch({ selectedId: null });
         }
       }
@@ -1329,15 +1569,10 @@ export function GraphView(p: GraphViewProps) {
     patch,
   ]);
 
-  useEffect(() => {
-    if (mode === "wiki") loadWikiGraph();
-    else loadBizGraph();
-  }, [mode, loadWikiGraph, loadBizGraph]);
-
   const reloadCurrent = useCallback(() => {
-    if (mode === "wiki") loadWikiGraph();
-    else loadBizGraph();
-  }, [mode, loadWikiGraph, loadBizGraph]);
+    if (mode === "wiki") void refetchWikiGraph();
+    else void refetchBizGraph();
+  }, [mode, refetchWikiGraph, refetchBizGraph]);
 
   useEffect(() => {
     const sim = simRef.current;
@@ -1541,36 +1776,6 @@ export function GraphView(p: GraphViewProps) {
       ? (bizNodeMap.get(ui.selectedId) ?? null)
       : null;
 
-  useEffect(() => {
-    if (mode !== "business" || !activeImpact || !activeImpact.target.trim()) {
-      impactReqSeqRef.current += 1;
-      setImpactState({ loading: false, error: "", data: null });
-      return;
-    }
-    const reqSeq = ++impactReqSeqRef.current;
-    setImpactState((prev) => ({ loading: true, error: "", data: prev.data }));
-    void analyzeImpact(config, kb.id, {
-      target: activeImpact.target.trim(),
-      targetKind: activeImpact.targetKind,
-      direction: activeImpact.direction,
-      maxDepth: activeImpact.maxDepth,
-      includeWorkspace: bizOpts.includeWorkspace,
-    }).then(
-      (res) => {
-        if (reqSeq !== impactReqSeqRef.current) return;
-        setImpactState({ loading: false, error: "", data: res });
-      },
-      (e: unknown) => {
-        if (reqSeq !== impactReqSeqRef.current) return;
-        setImpactState({
-          loading: false,
-          error: e instanceof Error ? e.message : "影响分析失败",
-          data: null,
-        });
-      },
-    );
-  }, [mode, config, kb.id, activeImpact, bizOpts.includeWorkspace]);
-
   const triggerImpactQuery = (
     target: string,
     targetKind: ImpactTargetKind,
@@ -1587,13 +1792,24 @@ export function GraphView(p: GraphViewProps) {
       direction,
       maxDepth,
     }));
-    setActiveImpact((prev) => ({
+    const nextQuery: ActiveImpactQuery = {
       target: trimmed,
       targetKind,
       direction,
       maxDepth,
-      nonce: (prev?.nonce ?? 0) + 1,
-    }));
+    };
+    const cur = activeImpactRef.current;
+    if (
+      cur &&
+      cur.target === nextQuery.target &&
+      cur.targetKind === nextQuery.targetKind &&
+      cur.direction === nextQuery.direction &&
+      cur.maxDepth === nextQuery.maxDepth
+    ) {
+      void refetchImpact();
+    } else {
+      setActiveImpact(nextQuery);
+    }
     setBizPanel("impact");
     if (!isDesktop) setMobilePane("impact");
     if (sync)
@@ -1894,9 +2110,7 @@ export function GraphView(p: GraphViewProps) {
     setFilterOpen(false);
     patch({ selectedId: null, search: "" });
     if (nextMode === "wiki") {
-      impactReqSeqRef.current += 1;
       setActiveImpact(null);
-      setImpactState({ loading: false, error: "", data: null });
       if (mobilePane === "impact") setMobilePane("list");
     }
     setMode(nextMode);
@@ -2132,16 +2346,14 @@ export function GraphView(p: GraphViewProps) {
               variant="ghost"
               size="icon-sm"
               aria-label="重新分析影响"
-              disabled={impactState.loading}
-              onClick={() =>
-                setActiveImpact((prev) =>
-                  prev ? { ...prev, nonce: prev.nonce + 1 } : prev,
-                )
-              }
+              disabled={impactLoading || impactRefreshing}
+              onClick={() => void refetchImpact()}
             >
               <RefreshCw
                 size={12}
-                className={impactState.loading ? "animate-spin" : ""}
+                className={
+                  impactLoading || impactRefreshing ? "animate-spin" : ""
+                }
                 aria-hidden
               />
             </Button>
@@ -2326,9 +2538,7 @@ export function GraphView(p: GraphViewProps) {
                   onValueChange={(target) => {
                     setImpactDraft((d) => ({ ...d, target }));
                     if (!target.trim()) {
-                      impactReqSeqRef.current += 1;
                       setActiveImpact(null);
-                      setImpactState({ loading: false, error: "", data: null });
                       patch({ selectedId: null });
                       syncRoute({ target: "" });
                     }
@@ -2358,13 +2568,7 @@ export function GraphView(p: GraphViewProps) {
                       activeImpact.target === impactDraft.target.trim()
                     ) {
                       setActiveImpact((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              targetKind: nextKind,
-                              nonce: prev.nonce + 1,
-                            }
-                          : prev,
+                        prev ? { ...prev, targetKind: nextKind } : prev,
                       );
                       syncRoute({ targetKind: nextKind });
                     }
@@ -2398,13 +2602,7 @@ export function GraphView(p: GraphViewProps) {
                     setImpactDraft((d) => ({ ...d, maxDepth: nextDepth }));
                     if (activeImpact) {
                       setActiveImpact((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              maxDepth: nextDepth,
-                              nonce: prev.nonce + 1,
-                            }
-                          : prev,
+                        prev ? { ...prev, maxDepth: nextDepth } : prev,
                       );
                     }
                     syncRoute({ impactDepth: nextDepth });
@@ -2437,9 +2635,7 @@ export function GraphView(p: GraphViewProps) {
                   setImpactDraft((d) => ({ ...d, direction: v }));
                   if (activeImpact) {
                     setActiveImpact((prev) =>
-                      prev
-                        ? { ...prev, direction: v, nonce: prev.nonce + 1 }
-                        : prev,
+                      prev ? { ...prev, direction: v } : prev,
                     );
                     syncRoute({ direction: v });
                   }
@@ -2459,64 +2655,86 @@ export function GraphView(p: GraphViewProps) {
                 type="submit"
                 size="xs"
                 className="min-w-[82px]"
-                disabled={!impactDraft.target.trim() || impactState.loading}
+                disabled={
+                  !impactDraft.target.trim() ||
+                  impactLoading ||
+                  impactRefreshing
+                }
               >
-                {impactState.loading ? "分析中…" : "分析影响"}
+                {impactLoading || impactRefreshing ? "分析中…" : "分析影响"}
               </Button>
             </div>
           </form>
 
           <section aria-live="polite" className="space-y-3 text-xs">
-            {impactState.loading ? (
+            {impactRefreshWarning && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+              >
+                <span className="min-w-0 truncate" title={impactRefreshWarning}>
+                  影响分析刷新失败，当前保留上次结果。
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="h-6 shrink-0 bg-surface px-2"
+                  onClick={() => void refetchImpact()}
+                >
+                  重试
+                </Button>
+              </div>
+            )}
+            {impactLoading ? (
               <div className="space-y-2 py-2">
                 <Skeleton className="h-5 w-2/3" />
                 <Skeleton className="h-14 w-full" />
                 <Skeleton className="h-14 w-full" />
               </div>
-            ) : impactState.error ? (
+            ) : impactError ? (
               <p role="alert" className="m-0 text-xs text-destructive">
-                {impactState.error}
+                {impactError}
               </p>
-            ) : impactState.data ? (
+            ) : impactData ? (
               <>
                 <div className="flex flex-wrap items-center gap-1">
                   <Badge variant="accent">
-                    {DIRECTION_LABEL[impactState.data.direction]}
+                    {DIRECTION_LABEL[impactData.direction]}
                   </Badge>
                   <Badge variant="outline" className="tabular-nums">
-                    起点 {impactState.data.resolvedNodeIds.length}
+                    起点 {impactData.resolvedNodeIds.length}
                   </Badge>
                   <Badge variant="outline" className="tabular-nums">
-                    业务域 {impactState.data.impactedDomains.length}
+                    业务域 {impactData.impactedDomains.length}
                   </Badge>
                   <Badge variant="outline" className="tabular-nums">
-                    场景 {impactState.data.impactedScenarios.length}
+                    场景 {impactData.impactedScenarios.length}
                   </Badge>
                   <Badge variant="outline" className="tabular-nums">
-                    调用/消费方 {impactState.data.impactedConsumers.length}
+                    调用/消费方 {impactData.impactedConsumers.length}
                   </Badge>
                   <Badge variant="outline" className="tabular-nums">
-                    共享能力{" "}
-                    {impactState.data.impactedSharedCapabilities.length}
+                    共享能力 {impactData.impactedSharedCapabilities.length}
                   </Badge>
                   <Badge variant="outline" className="tabular-nums">
-                    仓库 {impactState.data.impactedRepos.length}
+                    仓库 {impactData.impactedRepos.length}
                   </Badge>
                 </div>
 
-                {!impactState.data.resolvedNodeIds.length && (
+                {!impactData.resolvedNodeIds.length && (
                   <p className="m-0 rounded-[8px] border border-border bg-surface-subtle px-3 py-2.5 text-xs text-muted-foreground">
                     在当前图谱范围内未匹配到目标节点。可尝试勾选「跨库工作区」或切换目标类型后重新分析。
                   </p>
                 )}
 
-                {!!impactState.data.impactedDomains.length && (
+                {!!impactData.impactedDomains.length && (
                   <div className="space-y-1.5">
                     <h3 className="m-0 text-xs font-semibold tabular-nums text-foreground">
-                      受影响业务域（{impactState.data.impactedDomains.length}）
+                      受影响业务域（{impactData.impactedDomains.length}）
                     </h3>
                     <div className="flex flex-wrap gap-1.5">
-                      {impactState.data.impactedDomains.map((d) => (
+                      {impactData.impactedDomains.map((d) => (
                         <div
                           key={d.nodeId}
                           className="inline-flex max-w-full items-center gap-0.5 rounded-[6px] border border-accent-border bg-accent text-xs font-medium text-accent-foreground"
@@ -2574,13 +2792,13 @@ export function GraphView(p: GraphViewProps) {
                   </div>
                 )}
 
-                {!!impactState.data.impactedScenarios.length && (
+                {!!impactData.impactedScenarios.length && (
                   <div className="space-y-1.5">
                     <h3 className="m-0 text-xs font-semibold tabular-nums text-foreground">
-                      受影响场景（{impactState.data.impactedScenarios.length}）
+                      受影响场景（{impactData.impactedScenarios.length}）
                     </h3>
                     <div className="divide-y divide-border-subtle rounded-[8px] border border-border">
-                      {impactState.data.impactedScenarios.map((sc) => (
+                      {impactData.impactedScenarios.map((sc) => (
                         <div
                           key={sc.nodeId}
                           className="space-y-1.5 px-2.5 py-2"
@@ -2663,14 +2881,14 @@ export function GraphView(p: GraphViewProps) {
                   </div>
                 )}
 
-                {!!impactState.data.impactedConsumers.length && (
+                {!!impactData.impactedConsumers.length && (
                   <div className="space-y-1.5">
                     <h3 className="m-0 text-xs font-semibold tabular-nums text-foreground">
-                      调用方 / MQ 消费方（
-                      {impactState.data.impactedConsumers.length}）
+                      调用方 / MQ 消费方（{impactData.impactedConsumers.length}
+                      ）
                     </h3>
                     <div className="divide-y divide-border-subtle rounded-[8px] border border-border">
-                      {impactState.data.impactedConsumers.map((item) => {
+                      {impactData.impactedConsumers.map((item) => {
                         const docClickable = canOpenConsumer(item);
                         const inGraph = bizNodeMap.has(item.nodeId);
                         const isCross = Boolean(
@@ -2791,75 +3009,73 @@ export function GraphView(p: GraphViewProps) {
                   </div>
                 )}
 
-                {!!impactState.data.impactedSharedCapabilities.length && (
+                {!!impactData.impactedSharedCapabilities.length && (
                   <div className="space-y-1.5">
                     <h3 className="m-0 text-xs font-semibold tabular-nums text-foreground">
                       受影响共享能力（
-                      {impactState.data.impactedSharedCapabilities.length}）
+                      {impactData.impactedSharedCapabilities.length}）
                     </h3>
                     <div className="flex flex-wrap gap-1.5">
-                      {impactState.data.impactedSharedCapabilities.map(
-                        (cap) => (
-                          <div
-                            key={cap.nodeId}
-                            className="inline-flex max-w-full items-center gap-0.5 rounded-[6px] border border-ok-border bg-ok-bg text-xs font-medium text-ok"
+                      {impactData.impactedSharedCapabilities.map((cap) => (
+                        <div
+                          key={cap.nodeId}
+                          className="inline-flex max-w-full items-center gap-0.5 rounded-[6px] border border-ok-border bg-ok-bg text-xs font-medium text-ok"
+                        >
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            title={`${cap.kbId}/${cap.path}`}
+                            onClick={() =>
+                              cap.kbId === kb.id
+                                ? openWikiPage(cap.path)
+                                : openExternalWiki(cap.kbId, cap.path)
+                            }
+                            className="h-auto min-w-0 shrink justify-start gap-1 rounded-[6px] px-2 py-1 text-left text-xs font-medium text-ok hover:bg-[#D1FAE5]/70 hover:text-ok hover:underline"
                           >
+                            <span className="truncate">{cap.title}</span>
+                            {cap.kbId !== kb.id && (
+                              <span className="shrink-0 opacity-85">
+                                ({cap.kbName ?? cap.kbId})
+                              </span>
+                            )}
+                            <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-85">
+                              {cap.hops}跳
+                            </span>
+                            {cap.kbId !== kb.id && (
+                              <ArrowUpRight
+                                size={11}
+                                className="shrink-0"
+                                aria-hidden
+                              />
+                            )}
+                          </Button>
+                          {bizNodeMap.has(cap.nodeId) && (
                             <Button
                               type="button"
                               variant="ghost"
-                              size="xs"
-                              title={`${cap.kbId}/${cap.path}`}
-                              onClick={() =>
-                                cap.kbId === kb.id
-                                  ? openWikiPage(cap.path)
-                                  : openExternalWiki(cap.kbId, cap.path)
-                              }
-                              className="h-auto min-w-0 shrink justify-start gap-1 rounded-[6px] px-2 py-1 text-left text-xs font-medium text-ok hover:bg-[#D1FAE5]/70 hover:text-ok hover:underline"
+                              size="icon-sm"
+                              aria-label={`在图谱中定位 ${cap.title}`}
+                              title="在图谱中定位"
+                              onClick={() => locateOnCanvas(cap.nodeId)}
+                              className="size-6 shrink-0 rounded-none rounded-r-[6px] border-l border-ok-border text-ok hover:bg-[#D1FAE5] hover:text-ok"
                             >
-                              <span className="truncate">{cap.title}</span>
-                              {cap.kbId !== kb.id && (
-                                <span className="shrink-0 opacity-85">
-                                  ({cap.kbName ?? cap.kbId})
-                                </span>
-                              )}
-                              <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-85">
-                                {cap.hops}跳
-                              </span>
-                              {cap.kbId !== kb.id && (
-                                <ArrowUpRight
-                                  size={11}
-                                  className="shrink-0"
-                                  aria-hidden
-                                />
-                              )}
+                              <Crosshair size={11} aria-hidden />
                             </Button>
-                            {bizNodeMap.has(cap.nodeId) && (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-sm"
-                                aria-label={`在图谱中定位 ${cap.title}`}
-                                title="在图谱中定位"
-                                onClick={() => locateOnCanvas(cap.nodeId)}
-                                className="size-6 shrink-0 rounded-none rounded-r-[6px] border-l border-ok-border text-ok hover:bg-[#D1FAE5] hover:text-ok"
-                              >
-                                <Crosshair size={11} aria-hidden />
-                              </Button>
-                            )}
-                          </div>
-                        ),
-                      )}
+                          )}
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}
 
-                {!!impactState.data.impactedRepos.length && (
+                {!!impactData.impactedRepos.length && (
                   <div className="space-y-1.5">
                     <h3 className="m-0 text-xs font-semibold tabular-nums text-foreground">
-                      涉及代码仓库（{impactState.data.impactedRepos.length}）
+                      涉及代码仓库（{impactData.impactedRepos.length}）
                     </h3>
                     <div className="flex flex-col gap-1.5">
-                      {impactState.data.impactedRepos.map((repo) => {
+                      {impactData.impactedRepos.map((repo) => {
                         const copyKey = `repo:${repo.nodeId}`;
                         const copied = copiedRepoKey === copyKey;
                         return (
@@ -2911,12 +3127,11 @@ export function GraphView(p: GraphViewProps) {
                   </div>
                 )}
 
-                {!!impactState.data.traversalPaths.length && (
+                {!!impactData.traversalPaths.length && (
                   <Collapsible>
                     <CollapsibleTrigger className="group justify-between font-medium text-foreground">
                       <span className="tabular-nums">
-                        跳数追溯路径（{impactState.data.traversalPaths.length}{" "}
-                        条）
+                        跳数追溯路径（{impactData.traversalPaths.length} 条）
                       </span>
                       <ChevronDown
                         size={13}
@@ -2926,7 +3141,7 @@ export function GraphView(p: GraphViewProps) {
                     </CollapsibleTrigger>
                     <CollapsiblePanel className="bg-surface-subtle p-2.5">
                       <div className="space-y-1.5 font-mono text-[11px] text-text-secondary">
-                        {impactState.data.traversalPaths.map((tp) => {
+                        {impactData.traversalPaths.map((tp) => {
                           const pathKey = `${tp.targetNodeId}->${tp.impactedNodeId}:${tp.hops}:${tp.steps.map((s) => `${s.from}:${s.edgeType}:${s.to}`).join("|")}`;
                           return (
                             <div key={pathKey} className="wrap-anywhere">
@@ -2960,15 +3175,15 @@ export function GraphView(p: GraphViewProps) {
                   </Collapsible>
                 )}
 
-                {impactState.data.resolvedNodeIds.length > 0 &&
-                  !impactState.data.impactedDomains.length &&
-                  !impactState.data.impactedScenarios.length &&
-                  !impactState.data.impactedConsumers.length &&
-                  !impactState.data.impactedSharedCapabilities.length &&
-                  !impactState.data.impactedRepos.length && (
+                {impactData.resolvedNodeIds.length > 0 &&
+                  !impactData.impactedDomains.length &&
+                  !impactData.impactedScenarios.length &&
+                  !impactData.impactedConsumers.length &&
+                  !impactData.impactedSharedCapabilities.length &&
+                  !impactData.impactedRepos.length && (
                     <p className="m-0 text-xs text-muted-foreground">
-                      在当前方向（{DIRECTION_LABEL[impactState.data.direction]}
-                      ）和 {activeImpact?.maxDepth ?? impactDraft.maxDepth}{" "}
+                      在当前方向（{DIRECTION_LABEL[impactData.direction]}）和{" "}
+                      {activeImpact?.maxDepth ?? impactDraft.maxDepth}{" "}
                       跳内没有更多受影响节点。
                     </p>
                   )}
@@ -3898,16 +4113,16 @@ export function GraphView(p: GraphViewProps) {
       tip="刷新图谱"
       variant="outline"
       size="icon-sm"
-      aria-disabled={loading}
-      className={loading ? "opacity-50" : undefined}
+      aria-disabled={graphBusy}
+      className={graphBusy ? "opacity-50" : undefined}
       onClick={() => {
-        if (!loading) reloadCurrent();
+        if (!graphBusy) reloadCurrent();
       }}
       aria-label="刷新知识图谱"
     >
       <RefreshCw
         size={13}
-        className={loading ? "animate-spin" : ""}
+        className={graphBusy ? "animate-spin" : ""}
         aria-hidden
       />
     </TipBtn>
@@ -3915,6 +4130,26 @@ export function GraphView(p: GraphViewProps) {
 
   const workspaceBody = (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {graphRefreshWarning && (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn"
+        >
+          <span className="min-w-0 truncate" title={graphRefreshWarning}>
+            {mode === "wiki" ? "知识图谱" : "业务知识图谱"}
+            刷新失败，当前保留上次加载的数据。
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="h-6 shrink-0 bg-surface px-2"
+            onClick={reloadCurrent}
+          >
+            重试
+          </Button>
+        </div>
+      )}
       {!isDesktop && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-4 py-2">
           {mode === "business" ? (
@@ -4015,6 +4250,42 @@ export function GraphView(p: GraphViewProps) {
       </div>
     </div>
   );
+
+  const handleRetryKbAccess = () => {
+    lastDeniedSigRef.current = "";
+    setLocalDeniedScope(null);
+    void queryClient.resetQueries({
+      queryKey: qk.kbWikiGraph(config, kb.id),
+      predicate: (q) => isAccessDeniedError(q.state.error),
+    });
+    void queryClient.resetQueries({
+      queryKey: qk.kbBusinessGraph(config, kb.id),
+      predicate: (q) => isAccessDeniedError(q.state.error),
+    });
+    void queryClient.resetQueries({
+      queryKey: impactFamilyKey,
+      predicate: (q) => isAccessDeniedError(q.state.error),
+    });
+    onRetryKbAccess?.();
+    void recoverKbCache(queryClient, config, kb.id);
+  };
+
+  if (kbDenied) {
+    return (
+      <PageShell>
+        <PageHeader
+          icon={mode === "wiki" ? <Network size={16} /> : <Layers size={16} />}
+          title={mode === "wiki" ? "知识图谱" : "业务知识图谱"}
+          meta={kb.name}
+        />
+        <PageState
+          title="没有访问权限"
+          description="当前账号没有查看此知识库图谱数据的权限，请联系工作区管理员或重试。"
+          retry={handleRetryKbAccess}
+        />
+      </PageShell>
+    );
+  }
 
   return (
     <PageShell>

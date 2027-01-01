@@ -1,4 +1,10 @@
 import {
+  type QueryKey,
+  type UseQueryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import {
   ChevronLeft,
   ChevronRight,
   FileText,
@@ -15,6 +21,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { ApiClientError } from "@/api";
 import {
   PageLoading,
   PageState,
@@ -28,6 +35,11 @@ import { Input, InputClear, InputGroup } from "@/components/ui/input";
 import * as S from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  isTerminalAccessError,
+  purgeQueryData,
+  purgeQueryFamily,
+} from "@/lib/queries";
 import type { ApiConfig, PaginationMeta } from "@/types";
 
 export type NotifyFn = (m: string, t?: "info" | "success" | "error") => void;
@@ -71,81 +83,155 @@ export function useBusy(notify: NotifyFn) {
   return [busyId, run, setBusyId] as const;
 }
 
-export function useLoad<T>(
-  ctx: Ctx,
-  init: T,
-  load: () => Promise<T>,
-  fb: string,
-  loadKey = "",
-  delay = 0,
-) {
-  const [data, setData] = useState<T>(init);
-  const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
-  const [attempt, retry] = useState(0);
-  const ref = useRef(load);
-  ref.current = load;
-  useEffect(() => {
-    const fetchData = ref.current;
-    setFailed(false);
-    let ok = true;
-    setLoading(true);
-    const timer = window.setTimeout(
-      () =>
-        void fetchData()
-          .then((v) => ok && setData(v))
-          .catch(() => ok && setFailed(true))
-          .finally(() => ok && setLoading(false)),
-      delay,
-    );
-    return () => {
-      ok = false;
-      window.clearTimeout(timer);
-    };
-  }, [ctx.config, ctx.kbId, ctx.refreshSignal, loadKey, delay, attempt]);
-  const failure = failed && (
-    <PageState
-      className="border-b border-border py-6"
-      title={fb}
-      retry={() => retry((n) => n + 1)}
-    />
-  );
-  return [data, () => retry((n) => n + 1), loading, failure] as const;
-}
-
-export function useQueue<T extends { pagination?: PaginationMeta }>(
+export function useQueue<
+  T extends { pagination?: PaginationMeta },
+  TQueryKey extends QueryKey = QueryKey,
+>(
   ctx: Ctx,
   name: string,
   filter: string,
-  load: (opts: { page: number; pageSize: number; q?: string }) => Promise<T>,
+  buildQuery: (opts: {
+    page: number;
+    pageSize: number;
+    q?: string;
+  }) => UseQueryOptions<T, Error, T, TQueryKey>,
   empty = `暂无${name}`,
+  options?: {
+    enabled?: boolean;
+    familyKey?: readonly unknown[];
+    onError?: (error: unknown) => void;
+  },
 ) {
+  const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [loc, move] = useState({ filter, page: 1 });
   const page = loc.filter === filter ? loc.page : 1;
   const goto = (page: number) => move({ filter, page });
-  const [data, refresh, loading, failure] = useLoad<T | null>(
-    ctx,
-    null,
-    () => load({ page, pageSize: 20, q: query.trim() || undefined }),
-    "无法加载" + name,
-    JSON.stringify([filter, query, page]),
-    query ? 220 : 0,
-  );
+  useEffect(() => {
+    if (query === "") {
+      setDebouncedQuery("");
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedQuery(query), 220);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+  const queryOpts = buildQuery({
+    page,
+    pageSize: 20,
+    q: debouncedQuery.trim() || undefined,
+  });
+  const enabled = (options?.enabled ?? true) && (queryOpts.enabled ?? true);
+  const q = useQuery({ ...queryOpts, enabled });
+  const terminalError = isTerminalAccessError(q.error);
+  const permissionError =
+    q.error instanceof ApiClientError &&
+    (q.error.status === 401 || q.error.status === 403);
+  const data = terminalError ? null : (q.data ?? null);
+  const queryKeyRef = useRef(queryOpts.queryKey);
+  queryKeyRef.current = queryOpts.queryKey;
+  const queryKeyHash = JSON.stringify(queryOpts.queryKey);
+  const familyKeyRef = useRef(options?.familyKey);
+  familyKeyRef.current = options?.familyKey;
+  const familyKeyHash = options?.familyKey
+    ? JSON.stringify(options.familyKey)
+    : "";
+  useEffect(() => {
+    if (!terminalError || q.isFetching) return;
+    if (permissionError && familyKeyRef.current) {
+      purgeQueryFamily(queryClient, familyKeyRef.current);
+      return;
+    }
+    purgeQueryData(queryClient, queryKeyRef.current);
+  }, [
+    queryClient,
+    queryKeyHash,
+    familyKeyHash,
+    terminalError,
+    permissionError,
+    q.isFetching,
+  ]);
+  const onErrorRef = useRef(options?.onError);
+  onErrorRef.current = options?.onError;
+  const lastErrorSigRef = useRef("");
+  useEffect(() => {
+    if (!enabled || q.isFetching || !q.error || q.errorUpdatedAt <= 0) return;
+    const sig = `${queryKeyHash}:${q.errorUpdatedAt}`;
+    if (lastErrorSigRef.current === sig) return;
+    lastErrorSigRef.current = sig;
+    onErrorRef.current?.(q.error);
+  }, [enabled, q.isFetching, q.error, q.errorUpdatedAt, queryKeyHash]);
+  const prevRefreshRef = useRef(ctx.refreshSignal);
+  const refetchRef = useRef(q.refetch);
+  refetchRef.current = q.refetch;
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+  useEffect(() => {
+    if (prevRefreshRef.current === ctx.refreshSignal) return;
+    prevRefreshRef.current = ctx.refreshSignal;
+    if (enabledRef.current) void refetchRef.current();
+  }, [ctx.refreshSignal]);
+  const loading = enabled && (q.isPending || (!data && q.isFetching));
+  const isFetching = q.isFetching;
+  const canStepBackOnFailure = page > 1 && !permissionError;
+  const failure =
+    enabled && !q.isFetching && q.isError && (!data || terminalError) ? (
+      <PageState
+        className="border-b border-border py-6"
+        title={"无法加载" + name}
+        retry={() => void q.refetch()}
+      >
+        {canStepBackOnFailure && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => goto(page - 1)}
+          >
+            <ChevronLeft size={14} aria-hidden />
+            上一页
+          </Button>
+        )}
+      </PageState>
+    ) : null;
+  const refreshWarning =
+    q.isError && Boolean(data) && !terminalError ? (
+      <div
+        role="alert"
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn md:px-6"
+      >
+        <span
+          className="min-w-0 truncate"
+          title={errMsg(q.error, `无法加载${name}`)}
+        >
+          {`${name}刷新失败，当前保留上次内容`}
+        </span>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          className="h-6 shrink-0 bg-surface px-2"
+          onClick={() => void q.refetch()}
+        >
+          重试
+        </Button>
+      </div>
+    ) : null;
   const pager = data?.pagination;
   useEffect(() => {
     if (
       !loading &&
-      !failure &&
+      !q.isError &&
       pager &&
       pager.page === page &&
       page > 1 &&
       pager.totalPages < page
     )
       move({ filter, page: Math.max(1, pager.totalPages) });
-  }, [filter, page, pager, loading, failure]);
+  }, [filter, page, pager, loading, q.isError]);
   const change = (value: string) => {
     setQuery(value);
+    if (value === "") setDebouncedQuery("");
     goto(1);
   };
   const search = (
@@ -209,47 +295,55 @@ export function useQueue<T extends { pagination?: PaginationMeta }>(
       )
     ));
   const toolbar = (filter?: N, action?: N, onRefresh?: () => void) => (
-    <PageToolbar
-      className="sticky top-0 z-[1]"
-      left={
-        <>
-          {filter}
-          {search}
-          {onRefresh && (
-            <Button
-              variant="ghost"
-              size="icon"
-              disabled={loading}
-              aria-label={`刷新${name}`}
-              onClick={onRefresh}
-            >
-              <RefreshCw size={15} />
-            </Button>
-          )}
-        </>
-      }
-      right={
-        <>
-          {count}
-          {controls}
-          {action}
-        </>
-      }
-    />
+    <>
+      <PageToolbar
+        className="sticky top-0 z-[1]"
+        left={
+          <>
+            {filter}
+            {search}
+            {onRefresh && (
+              <Button
+                variant="ghost"
+                size="icon"
+                disabled={loading || isFetching}
+                aria-label={`刷新${name}`}
+                onClick={onRefresh}
+              >
+                <RefreshCw size={15} />
+              </Button>
+            )}
+          </>
+        }
+        right={
+          <>
+            {count}
+            {controls}
+            {action}
+          </>
+        }
+      />
+      {refreshWarning}
+    </>
   );
   return {
     data,
     query,
     state,
     loading,
+    isFetching,
+    error: q.error,
+    isError: q.isError,
     failure,
+    refreshWarning,
     search,
     controls,
     toolbar,
-    refresh,
+    refresh: () => void q.refetch(),
     reset: () => {
-      change("");
-      refresh();
+      setQuery("");
+      setDebouncedQuery("");
+      move({ filter: "", page: 1 });
     },
   };
 }

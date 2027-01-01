@@ -1,11 +1,15 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
-import { lintKnowledgeBase } from "@/api";
-import type {
-  ApiConfig,
-  OkfLintReportResponse,
-  OkfLintWarningCode,
-} from "@/types";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { PageState } from "@/components/layout/PageShell";
+import { Button } from "@/components/ui/button";
+import {
+  isTerminalAccessError,
+  kbLintQuery,
+  purgeQueryData,
+  qk,
+} from "@/lib/queries";
+import type { ApiConfig, OkfLintWarningCode } from "@/types";
 import { normalizeWikiPath } from "@/utils/markdown";
 import * as Q from "./QualitySectionShell";
 
@@ -50,19 +54,35 @@ interface KbLintHealthProps {
 }
 
 export function KbLintHealth(p: KbLintHealthProps) {
+  const queryClient = useQueryClient();
   const [expanded, setExpanded] = useState(false);
   const issueCb = useRef(p.onIssueCountChange);
   issueCb.current = p.onIssueCountChange;
-  const [report, , loading, failure] = Q.useLoad<OkfLintReportResponse | null>(
-    p,
-    null,
-    async () => {
-      const r = await lintKnowledgeBase(p.config, p.kbId);
-      issueCb.current?.(r.warnings.length + r.wantedPages.length);
-      return r;
-    },
-    "加载规范体检结果失败",
-  );
+  const lintQuery = useQuery(kbLintQuery(p.config, p.kbId));
+  const terminalError = isTerminalAccessError(lintQuery.error);
+  const report = terminalError ? null : (lintQuery.data ?? null);
+  const loading = lintQuery.isPending;
+
+  useEffect(() => {
+    if (terminalError) {
+      purgeQueryData(queryClient, qk.kbLint(p.config, p.kbId));
+    }
+  }, [queryClient, p.config, p.kbId, terminalError]);
+
+  useEffect(() => {
+    if (report) {
+      issueCb.current?.(report.warnings.length + report.wantedPages.length);
+    }
+  }, [report]);
+
+  const prevRefreshRef = useRef(p.refreshSignal);
+  const refetchRef = useRef(lintQuery.refetch);
+  refetchRef.current = lintQuery.refetch;
+  useEffect(() => {
+    if (prevRefreshRef.current === p.refreshSignal) return;
+    prevRefreshRef.current = p.refreshSignal;
+    void refetchRef.current();
+  }, [p.refreshSignal]);
 
   const warnings = report?.warnings ?? [];
   const wanted = report?.wantedPages ?? [];
@@ -180,43 +200,78 @@ export function KbLintHealth(p: KbLintHealthProps) {
     />
   );
 
-  if (failure) return failure;
+  if (lintQuery.isError && (!report || terminalError)) {
+    return (
+      <PageState
+        className="border-b border-border py-6"
+        title="加载规范体检结果失败"
+        retry={() => void lintQuery.refetch()}
+      />
+    );
+  }
+
+  const refreshWarning =
+    lintQuery.isError && report && !terminalError ? (
+      <div
+        role="alert"
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn md:px-6"
+      >
+        <span
+          className="min-w-0 truncate"
+          title={Q.errMsg(lintQuery.error, "加载规范体检结果失败")}
+        >
+          规范体检刷新失败，当前保留上次内容
+        </span>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          className="h-6 shrink-0 bg-surface px-2"
+          onClick={() => void lintQuery.refetch()}
+        >
+          重试
+        </Button>
+      </div>
+    ) : null;
 
   return (
-    <Q.QualitySectionShell
-      title="规范体检"
-      loading={loading && report === null}
-      collapsed={!warnings.length && !wanted.length}
-      leadDot="bg-ok-dot"
-      empty={
-        <>
-          全部通过（<span className="font-mono tabular-nums">{pageCount}</span>{" "}
-          篇文档）
-        </>
-      }
-      summary={summary}
-      toggle={[
-        expanded,
-        () => setExpanded((v) => !v),
-        hasCritical ? "bg-err-dot" : "bg-warn-dot",
-        chev,
-      ]}
-    >
-      {expanded && (
-        <div className="divide-y divide-border border-t border-border">
-          {groups.map(([key, hdr, count, rows]) => (
-            <div key={key} className="bg-surface">
-              <div className={SUB_HDR}>
-                {hdr}
-                <span className={`${Q.CLS.mono} text-muted-foreground`}>
-                  {count}
-                </span>
+    <>
+      {refreshWarning}
+      <Q.QualitySectionShell
+        title="规范体检"
+        loading={loading && report === null}
+        collapsed={!warnings.length && !wanted.length}
+        leadDot="bg-ok-dot"
+        empty={
+          <>
+            全部通过（
+            <span className="font-mono tabular-nums">{pageCount}</span> 篇文档）
+          </>
+        }
+        summary={summary}
+        toggle={[
+          expanded,
+          () => setExpanded((v) => !v),
+          hasCritical ? "bg-err-dot" : "bg-warn-dot",
+          chev,
+        ]}
+      >
+        {expanded && (
+          <div className="divide-y divide-border border-t border-border">
+            {groups.map(([key, hdr, count, rows]) => (
+              <div key={key} className="bg-surface">
+                <div className={SUB_HDR}>
+                  {hdr}
+                  <span className={`${Q.CLS.mono} text-muted-foreground`}>
+                    {count}
+                  </span>
+                </div>
+                <div className="divide-y divide-border-subtle">{rows}</div>
               </div>
-              <div className="divide-y divide-border-subtle">{rows}</div>
-            </div>
-          ))}
-        </div>
-      )}
-    </Q.QualitySectionShell>
+            ))}
+          </div>
+        )}
+      </Q.QualitySectionShell>
+    </>
   );
 }

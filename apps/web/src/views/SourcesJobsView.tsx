@@ -2778,6 +2778,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                 onNavigateWiki={goWiki}
                 onFeedbackUpdated={onBadgesChanged}
                 onFaqCreated={() => onNavigateSection("faq")}
+                onKbAccessDenied={onKbAccessDenied}
               />
             )}
             {section === "faq" && (
@@ -2786,6 +2787,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                 canWritePages={canGovern}
                 refreshSignal={s.sig.faq}
                 onNavigateWiki={(path) => goWiki(path, false)}
+                onKbAccessDenied={onKbAccessDenied}
               />
             )}
             {section === "quality" && !pages.length && healthBody}

@@ -570,6 +570,9 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
           props.onBadgesChanged();
           props.onRequestScope(true, true);
         }}
+        kbAccessDenied={props.kbAccessDenied}
+        onRetryKbAccess={props.onRetryKbAccess}
+        onKbAccessDenied={props.onKbAccessDenied}
       />,
     );
   if (activeView === "graph")
@@ -597,6 +600,9 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         }
         onOpenExternalWikiPage={props.onOpenExternalWikiPage}
         onOpenExternalScenario={props.onOpenExternalScenario}
+        kbAccessDenied={props.kbAccessDenied}
+        onRetryKbAccess={props.onRetryKbAccess}
+        onKbAccessDenied={props.onKbAccessDenied}
       />,
     );
   if (activeView === "requests")
@@ -734,6 +740,9 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         }
         onBadgesChanged={props.onBadgesChanged}
         onNotify={onNotify}
+        kbAccessDenied={props.kbAccessDenied}
+        onRetryKbAccess={props.onRetryKbAccess}
+        onKbAccessDenied={props.onKbAccessDenied}
       />,
     );
 
@@ -760,6 +769,9 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         }
         onOpenExternalWikiPage={props.onOpenExternalWikiPage}
         onNotify={onNotify}
+        kbAccessDenied={props.kbAccessDenied}
+        onRetryKbAccess={props.onRetryKbAccess}
+        onKbAccessDenied={props.onKbAccessDenied}
       />,
     );
 
@@ -786,6 +798,9 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
           props.onRequestScope(Boolean(mine), true, requestId)
         }
         onNotify={onNotify}
+        kbAccessDenied={props.kbAccessDenied}
+        onRetryKbAccess={props.onRetryKbAccess}
+        onKbAccessDenied={props.onKbAccessDenied}
       />,
     );
 

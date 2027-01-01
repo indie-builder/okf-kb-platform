@@ -1,5 +1,13 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as I from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import * as api from "@/api";
 import {
   PageHeader,
@@ -21,6 +29,21 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  captureCacheGuard,
+  invalidateQueryFamily,
+  isKbPageWriteDenied,
+  isTerminalAccessError,
+  kbAuditQuery,
+  kbAuditsQuery,
+  purgeKbCache,
+  purgeKbPageWriteCaches,
+  purgeQueryData,
+  purgeQueryFamily,
+  qk,
+  recoverKbCache,
+  subscribeKbPageWriteDenied,
+} from "@/lib/queries";
 import { cn, middleTruncate } from "@/lib/utils";
 import type {
   ApiConfig,
@@ -30,7 +53,6 @@ import type {
   ScenarioAuditFinding,
   ScenarioAuditFindingKind,
   ScenarioAuditMode,
-  ScenarioAuditRun,
   ScenarioAuditStatus,
   ScenarioAuditTrigger,
 } from "@/types";
@@ -45,6 +67,9 @@ export interface AuditsViewProps {
   kb: KnowledgeBase;
   canWrite: boolean;
   selectedAuditId?: string;
+  kbAccessDenied?: boolean;
+  onKbAccessDenied?: () => void;
+  onRetryKbAccess?: () => void;
   onSelectAuditId?: (auditId?: string, replace?: boolean) => void;
   onOpenProposal: (proposalId: string) => void;
   onOpenRequests: () => void;
@@ -129,6 +154,10 @@ const DIFF_HEADER_RE = /^(diff --git |--- a\/|\+\+\+ b\/|@@ -\d+)/mu;
 const errMsg = (err: unknown, fallback: string) =>
   err instanceof Error && err.message.trim() ? err.message : fallback;
 
+const isAccessDeniedError = (err: unknown) =>
+  err instanceof api.ApiClientError &&
+  (err.status === 401 || err.status === 403);
+
 const parseCrossKbResource = (resource?: string) => {
   if (!resource || resource.includes("://")) return null;
   const idx = resource.indexOf(":");
@@ -162,11 +191,16 @@ const formatSideEffectNotice = (
   return `执行前说明：本次将以「${modeLabel}」执行只读扫描，仅保存本次审计记录，不创建候选分支提案也不上报缺口工单。`;
 };
 
+const AUDIT_LIST_PARAMS = { page: 1, pageSize: 50 };
+
 export function AuditsView({
   config,
   kb,
   canWrite,
   selectedAuditId,
+  kbAccessDenied,
+  onKbAccessDenied,
+  onRetryKbAccess,
   onSelectAuditId,
   onOpenProposal,
   onOpenRequests,
@@ -177,27 +211,16 @@ export function AuditsView({
   onBadgesChanged,
   onNotify,
 }: AuditsViewProps) {
+  const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<"audit" | "diff">("audit");
   const [auditMode, setAuditMode] =
     useState<ScenarioAuditMode>("full_self_audit");
   const [autoPropose, setAutoPropose] = useState(true);
   const [escalateGaps, setEscalateGaps] = useState(true);
 
-  const [history, setHistory] = useState<ScenarioAuditRun[]>([]);
-  const [historyTotal, setHistoryTotal] = useState(0);
-  const [historyLoaded, setHistoryLoaded] = useState(false);
-  const [historyLoading, setHistoryLoading] = useState(true);
-  const [historyRefreshing, setHistoryRefreshing] = useState(false);
-  const [historyError, setHistoryError] = useState("");
-  const [historyAttempt, setHistoryAttempt] = useState(0);
-
   const [localSelectedId, setLocalSelectedId] = useState<string | undefined>(
     selectedAuditId,
   );
-  const [detailRun, setDetailRun] = useState<ScenarioAuditRun | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailError, setDetailError] = useState("");
-  const [detailAttempt, setDetailAttempt] = useState(0);
   const [kindFilter, setKindFilter] = useState<
     ScenarioAuditFindingKind | "all"
   >("all");
@@ -215,23 +238,87 @@ export function AuditsView({
   const [diffResult, setDiffResult] = useState<CheckDiffResponse | null>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
 
-  const historySeqRef = useRef(0);
-  const detailSeqRef = useRef(0);
   const runSeqRef = useRef(0);
-  const diffSeqRef = useRef(0);
-  const mountedRef = useRef(true);
+  const driftSeqRef = useRef(0);
   const prevKbIdRef = useRef(kb.id);
   const prevSelectedPropRef = useRef(selectedAuditId);
   const copyTimerRef = useRef<number | null>(null);
+  const deniedScope = `${api.getApiConnectionScope(config)}\0${kb.id}`;
+  const [localDeniedScope, setLocalDeniedScope] = useState<string | null>(null);
+  const lastDeniedSigRef = useRef("");
+  const shellKbDenied = Boolean(kbAccessDenied);
+  const prevShellDeniedRef = useRef(shellKbDenied);
+  const prevDeniedScopeRef = useRef(deniedScope);
+  const accessDenied = shellKbDenied || localDeniedScope === deniedScope;
+  const persistedPageWriteDenied = useSyncExternalStore(
+    subscribeKbPageWriteDenied,
+    () => isKbPageWriteDenied(config, kb.id),
+    () => false,
+  );
+  const effectiveCanWrite = canWrite && !persistedPageWriteDenied;
+  const auditDetailFamilyKey = useMemo(
+    () => [api.getApiConnectionScope(config), "kb", kb.id, "audit"] as const,
+    [config, kb.id],
+  );
+
+  const clearDriftState = useCallback(() => {
+    driftSeqRef.current += 1;
+    setDiffBusy(false);
+    setDiffError("");
+    setDiffResult(null);
+    setCopiedPrompt(false);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
+
+  const triggerKbDenied = useCallback(() => {
+    clearDriftState();
+    purgeQueryFamily(queryClient, qk.kbAudits(config, kb.id));
+    purgeQueryFamily(queryClient, auditDetailFamilyKey);
+    purgeKbCache(queryClient, config, kb.id);
+    setLocalDeniedScope(deniedScope);
+    onKbAccessDenied?.();
+  }, [
+    clearDriftState,
+    queryClient,
+    config,
+    kb.id,
+    auditDetailFamilyKey,
+    deniedScope,
+    onKbAccessDenied,
+  ]);
 
   useEffect(() => {
-    mountedRef.current = true;
+    if (prevDeniedScopeRef.current === deniedScope) return;
+    prevDeniedScopeRef.current = deniedScope;
+    lastDeniedSigRef.current = "";
+    setLocalDeniedScope(null);
+    clearDriftState();
+  }, [deniedScope, clearDriftState]);
+
+  useEffect(() => {
+    const wasShellDenied = prevShellDeniedRef.current;
+    prevShellDeniedRef.current = shellKbDenied;
+    if (wasShellDenied && !shellKbDenied) {
+      lastDeniedSigRef.current = "";
+      setLocalDeniedScope(null);
+      void queryClient.resetQueries({
+        queryKey: qk.kbAudits(config, kb.id),
+        predicate: (q) => isAccessDeniedError(q.state.error),
+      });
+      void queryClient.resetQueries({
+        queryKey: auditDetailFamilyKey,
+        predicate: (q) => isAccessDeniedError(q.state.error),
+      });
+    }
+  }, [shellKbDenied, queryClient, config, kb.id, auditDetailFamilyKey]);
+
+  useEffect(() => {
     return () => {
-      mountedRef.current = false;
-      historySeqRef.current += 1;
-      detailSeqRef.current += 1;
       runSeqRef.current += 1;
-      diffSeqRef.current += 1;
+      driftSeqRef.current += 1;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -241,10 +328,8 @@ export function AuditsView({
 
   useEffect(
     () => () => {
-      historySeqRef.current += 1;
-      detailSeqRef.current += 1;
       runSeqRef.current += 1;
-      diffSeqRef.current += 1;
+      driftSeqRef.current += 1;
     },
     [kb.id],
   );
@@ -252,30 +337,16 @@ export function AuditsView({
   useEffect(() => {
     if (prevKbIdRef.current === kb.id) return;
     prevKbIdRef.current = kb.id;
-    historySeqRef.current += 1;
-    detailSeqRef.current += 1;
     runSeqRef.current += 1;
-    diffSeqRef.current += 1;
-    setHistory([]);
-    setHistoryTotal(0);
-    setHistoryLoaded(false);
-    setHistoryLoading(true);
-    setHistoryError("");
-    setDetailRun(null);
-    setDetailError("");
-    setDetailLoading(false);
     setLocalSelectedId(selectedAuditId);
     setKindFilter("all");
     setRunningAudit(false);
     setAuditError("");
     setDiffText("");
     setDiffRepo("");
-    setDiffBusy(false);
-    setDiffError("");
-    setDiffResult(null);
-    setCopiedPrompt(false);
+    clearDriftState();
     setMobilePane(selectedAuditId ? "detail" : "list");
-  }, [kb.id, selectedAuditId]);
+  }, [kb.id, selectedAuditId, clearDriftState]);
 
   useEffect(() => {
     if (prevSelectedPropRef.current === selectedAuditId) return;
@@ -287,77 +358,152 @@ export function AuditsView({
     }
   }, [selectedAuditId]);
 
-  const fetchHistory = useCallback(
-    (background: boolean) => {
-      const seq = ++historySeqRef.current;
-      if (background) setHistoryRefreshing(true);
-      else {
-        setHistoryLoading(true);
-        setHistoryError("");
-      }
-      void api
-        .listScenarioAudits(config, kb.id, { page: 1, pageSize: 50 })
-        .then(
-          (res) => {
-            if (historySeqRef.current !== seq || !mountedRef.current) return;
-            setHistory(res.items);
-            setHistoryTotal(res.pagination.total);
-            setHistoryLoaded(true);
-            setHistoryError("");
-            setHistoryLoading(false);
-            setHistoryRefreshing(false);
-          },
-          (err: unknown) => {
-            if (historySeqRef.current !== seq || !mountedRef.current) return;
-            const msg = errMsg(err, "无法加载自查记录");
-            setHistoryError(msg);
-            setHistoryLoading(false);
-            setHistoryRefreshing(false);
-            if (background) onNotify(msg, "error");
-          },
-        );
-    },
-    [config, kb.id, onNotify],
-  );
-
-  useEffect(() => {
-    fetchHistory(false);
-  }, [fetchHistory, historyAttempt]);
+  const historyQuery = useQuery({
+    ...kbAuditsQuery(config, kb.id, AUDIT_LIST_PARAMS),
+    enabled: !accessDenied,
+  });
+  const { refetch: refetchHistory } = historyQuery;
+  const historyTerminal =
+    historyQuery.isError && isTerminalAccessError(historyQuery.error);
+  const historyDeniedNow =
+    !accessDenied &&
+    !historyQuery.isFetching &&
+    historyQuery.isError &&
+    isAccessDeniedError(historyQuery.error);
+  const historyRaw = historyTerminal ? undefined : historyQuery.data;
 
   const effectiveAuditId =
     selectedAuditId !== undefined
       ? selectedAuditId
-      : (localSelectedId ?? history[0]?.id);
+      : (localSelectedId ?? historyRaw?.items[0]?.id);
+
+  const detailQuery = useQuery({
+    ...kbAuditQuery(config, kb.id, effectiveAuditId ?? ""),
+    enabled: !accessDenied && Boolean(effectiveAuditId),
+  });
+  const { refetch: refetchDetail } = detailQuery;
+  const detailTerminal =
+    Boolean(effectiveAuditId) &&
+    detailQuery.isError &&
+    isTerminalAccessError(detailQuery.error);
+  const detailDeniedNow =
+    !accessDenied &&
+    Boolean(effectiveAuditId) &&
+    !detailQuery.isFetching &&
+    detailQuery.isError &&
+    isAccessDeniedError(detailQuery.error);
+  const kbDenied = accessDenied || historyDeniedNow || detailDeniedNow;
+  const historyData = kbDenied ? undefined : historyRaw;
+  const history = useMemo(() => historyData?.items ?? [], [historyData]);
+  const historyTotal = historyData?.pagination.total ?? 0;
+  const historyLoaded = historyData !== undefined;
+  const historyLoading =
+    !kbDenied &&
+    (historyQuery.isPending || historyQuery.isFetching) &&
+    !historyLoaded;
+  const historyRefreshing =
+    !kbDenied && historyQuery.isFetching && historyLoaded;
+  const historyError =
+    !kbDenied &&
+    !historyQuery.isFetching &&
+    historyQuery.isError &&
+    (!historyLoaded || historyTerminal)
+      ? errMsg(historyQuery.error, "无法加载自查记录")
+      : "";
+  const historyRefreshWarning =
+    !kbDenied &&
+    !historyQuery.isFetching &&
+    historyQuery.isError &&
+    !historyTerminal &&
+    historyLoaded
+      ? errMsg(historyQuery.error, "自查历史刷新失败，当前显示上次加载的数据。")
+      : "";
+
+  const detailRun =
+    kbDenied || detailTerminal ? null : (detailQuery.data ?? null);
+  const detailLoading =
+    !kbDenied &&
+    Boolean(effectiveAuditId) &&
+    detailQuery.isFetching &&
+    !detailRun;
+  const detailRefreshing =
+    !kbDenied &&
+    Boolean(effectiveAuditId) &&
+    detailQuery.isFetching &&
+    Boolean(detailRun);
+  const detailError =
+    !kbDenied &&
+    Boolean(effectiveAuditId) &&
+    !detailQuery.isFetching &&
+    detailQuery.isError &&
+    (!detailRun || detailTerminal)
+      ? errMsg(
+          detailQuery.error,
+          "无法加载该自查记录，可能不存在或当前账号无权访问",
+        )
+      : "";
+  const detailRefreshWarning =
+    !kbDenied &&
+    Boolean(effectiveAuditId) &&
+    !detailQuery.isFetching &&
+    detailQuery.isError &&
+    !detailTerminal &&
+    Boolean(detailRun)
+      ? errMsg(detailQuery.error, "自查详情刷新失败，当前显示上次加载的数据。")
+      : "";
+
+  const deniedParts: string[] = [];
+  if (historyDeniedNow) {
+    deniedParts.push(
+      `audits:${historyQuery.errorUpdatedAt}:${historyQuery.errorUpdateCount}`,
+    );
+  }
+  if (detailDeniedNow) {
+    deniedParts.push(
+      `audit:${effectiveAuditId ?? ""}:${detailQuery.errorUpdatedAt}:${detailQuery.errorUpdateCount}`,
+    );
+  }
+  const deniedSig = deniedParts.join("|");
+
+  useEffect(() => {
+    if (!kbDenied) return;
+    clearDriftState();
+  }, [kbDenied, clearDriftState]);
+
+  useEffect(() => {
+    if (!deniedSig || deniedSig === lastDeniedSigRef.current) return;
+    lastDeniedSigRef.current = deniedSig;
+    triggerKbDenied();
+  }, [deniedSig, triggerKbDenied]);
+
+  useEffect(() => {
+    if (!historyTerminal || historyDeniedNow) return;
+    purgeQueryData(queryClient, qk.kbAudits(config, kb.id, AUDIT_LIST_PARAMS));
+  }, [
+    historyTerminal,
+    historyDeniedNow,
+    historyQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+  ]);
+
+  useEffect(() => {
+    if (!detailTerminal || detailDeniedNow || !effectiveAuditId) return;
+    purgeQueryData(queryClient, qk.kbAudit(config, kb.id, effectiveAuditId));
+  }, [
+    detailTerminal,
+    detailDeniedNow,
+    detailQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+    effectiveAuditId,
+  ]);
 
   useEffect(() => {
     setKindFilter("all");
-    if (!effectiveAuditId) {
-      detailSeqRef.current += 1;
-      setDetailRun(null);
-      setDetailError("");
-      setDetailLoading(false);
-      return;
-    }
-    const seq = ++detailSeqRef.current;
-    setDetailError("");
-    setDetailLoading(true);
-    void api.getScenarioAudit(config, kb.id, effectiveAuditId).then(
-      (run) => {
-        if (detailSeqRef.current !== seq || !mountedRef.current) return;
-        setDetailRun(run);
-        setDetailError("");
-        setDetailLoading(false);
-      },
-      (err: unknown) => {
-        if (detailSeqRef.current !== seq || !mountedRef.current) return;
-        setDetailRun(null);
-        setDetailError(
-          errMsg(err, "无法加载该自查记录，可能不存在或当前账号无权访问"),
-        );
-        setDetailLoading(false);
-      },
-    );
-  }, [config, kb.id, effectiveAuditId, detailAttempt]);
+  }, [effectiveAuditId]);
 
   const visibleHistory = useMemo(() => {
     if (
@@ -372,9 +518,9 @@ export function AuditsView({
   const activeRun = useMemo(() => {
     if (!effectiveAuditId) return null;
     if (detailRun?.id === effectiveAuditId) return detailRun;
-    if (detailError) return null;
+    if (detailError || detailTerminal) return null;
     return history.find((item) => item.id === effectiveAuditId) ?? null;
-  }, [effectiveAuditId, detailRun, detailError, history]);
+  }, [effectiveAuditId, detailRun, detailError, detailTerminal, history]);
 
   const activeRepoCount = useMemo(() => {
     if (!activeRun) return 0;
@@ -407,37 +553,64 @@ export function AuditsView({
 
   const selectRun = (auditId?: string, replace?: boolean) => {
     setLocalSelectedId(auditId);
-    setDetailError("");
     if (auditId) setMobilePane("detail");
     else setMobilePane("list");
     onSelectAuditId?.(auditId, replace);
   };
 
   const handleRunAudit = () => {
-    if (!canWrite || runningAudit) return;
+    if (!effectiveCanWrite || runningAudit) return;
     const runSeq = ++runSeqRef.current;
+    const reqConfig = config;
+    const reqKbId = kb.id;
+    const canPublishCache = captureCacheGuard(reqConfig, reqKbId);
+    const authEpoch = api.getAuthSessionEpoch();
     setActiveTab("audit");
     setAuditError("");
     setRunningAudit(true);
     void api
-      .runScenarioAudit(config, kb.id, {
+      .runScenarioAudit(reqConfig, reqKbId, {
         mode: auditMode,
         autoPropose,
         escalateGaps,
       })
       .then(
         (next) => {
-          if (runSeqRef.current !== runSeq || !mountedRef.current) return;
-          detailSeqRef.current += 1;
-          setDetailRun(next);
-          setDetailError("");
-          setDetailLoading(false);
-          setHistory((prev) => [
-            next,
-            ...prev.filter((item) => item.id !== next.id),
-          ]);
-          setHistoryTotal((prev) => prev + 1);
-          setHistoryLoaded(true);
+          if (canPublishCache()) {
+            queryClient.setQueryData(
+              qk.kbAudit(reqConfig, reqKbId, next.id),
+              next,
+            );
+          }
+          if (api.getAuthSessionEpoch() === authEpoch) {
+            void Promise.all([
+              invalidateQueryFamily(
+                queryClient,
+                qk.kbAudits(reqConfig, reqKbId),
+              ),
+              invalidateQueryFamily(
+                queryClient,
+                qk.kbAudit(reqConfig, reqKbId, next.id),
+              ),
+              invalidateQueryFamily(
+                queryClient,
+                qk.kbProposals(reqConfig, reqKbId),
+              ),
+              invalidateQueryFamily(
+                queryClient,
+                qk.kbRequests(reqConfig, reqKbId),
+              ),
+              invalidateQueryFamily(
+                queryClient,
+                qk.kbScenarios(reqConfig, reqKbId),
+              ),
+              invalidateQueryFamily(
+                queryClient,
+                qk.kbActivity(reqConfig, reqKbId),
+              ),
+            ]);
+          }
+          if (runSeqRef.current !== runSeq || !canPublishCache()) return;
           setLocalSelectedId(next.id);
           setKindFilter("all");
           setMobilePane("detail");
@@ -449,18 +622,27 @@ export function AuditsView({
               : `${AUDIT_MODE_LABELS[next.mode]}完成，未发现漂移异常`,
             next.summary.totalFindings > 0 ? "info" : "success",
           );
-          fetchHistory(true);
         },
         (err: unknown) => {
-          if (runSeqRef.current !== runSeq || !mountedRef.current) return;
+          if (
+            api.getAuthSessionEpoch() === authEpoch &&
+            err instanceof api.ApiClientError
+          ) {
+            if (err.status === 403) {
+              purgeKbPageWriteCaches(queryClient, reqConfig, reqKbId);
+            } else if (err.status === 401) {
+              purgeKbCache(queryClient, reqConfig, reqKbId);
+              onKbAccessDenied?.();
+            }
+          }
+          if (runSeqRef.current !== runSeq || !canPublishCache()) return;
           const msg = errMsg(err, "自查执行失败，请检查仓库同步状态后重试");
           setAuditError(msg);
           onNotify(msg, "error");
         },
       )
       .finally(() => {
-        if (runSeqRef.current === runSeq && mountedRef.current)
-          setRunningAudit(false);
+        if (runSeqRef.current === runSeq) setRunningAudit(false);
       });
   };
 
@@ -478,13 +660,14 @@ export function AuditsView({
   );
 
   const handleCheckDiff = () => {
-    if (diffBusy || !diffText.trim()) return;
-    const diffSeq = ++diffSeqRef.current;
+    if (diffBusy || kbDenied || !diffText.trim()) return;
+    const driftSeq = ++driftSeqRef.current;
+    const reqKbId = kb.id;
     setDiffError("");
     setDiffBusy(true);
     setCopiedPrompt(false);
     void api
-      .checkScenarioImpact(config, kb.id, {
+      .checkScenarioImpact(config, reqKbId, {
         repository: diffRepo.trim() || undefined,
         includePrompt: true,
         ...(isUnifiedDiff
@@ -493,7 +676,7 @@ export function AuditsView({
       })
       .then(
         (res) => {
-          if (diffSeqRef.current !== diffSeq || !mountedRef.current) return;
+          if (driftSeqRef.current !== driftSeq) return;
           setDiffResult(res);
           setDiffError("");
           onNotify(
@@ -504,15 +687,18 @@ export function AuditsView({
           );
         },
         (err: unknown) => {
-          if (diffSeqRef.current !== diffSeq || !mountedRef.current) return;
+          if (driftSeqRef.current !== driftSeq) return;
+          if (isAccessDeniedError(err)) {
+            triggerKbDenied();
+            return;
+          }
           const msg = errMsg(err, "漂移检测失败，请核对 Diff 格式或路径范围");
           setDiffError(msg);
           onNotify(msg, "error");
         },
       )
       .finally(() => {
-        if (diffSeqRef.current === diffSeq && mountedRef.current)
-          setDiffBusy(false);
+        if (driftSeqRef.current === driftSeq) setDiffBusy(false);
       });
   };
 
@@ -525,19 +711,16 @@ export function AuditsView({
     }
     void navigator.clipboard.writeText(text).then(
       () => {
-        if (!mountedRef.current) return;
         setCopiedPrompt(true);
         onNotify("已复制修复提示词", "success");
         if (copyTimerRef.current !== null)
           window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = window.setTimeout(() => {
-          if (!mountedRef.current) return;
           setCopiedPrompt(false);
           copyTimerRef.current = null;
         }, 2000);
       },
       () => {
-        if (!mountedRef.current) return;
         onNotify("复制失败，请手动选中文本复制", "error");
       },
     );
@@ -550,6 +733,42 @@ export function AuditsView({
     auditMode === "incremental" ? "执行增量扫描" : "执行全量自查";
   const initialSplitLoading =
     historyLoading && !historyLoaded && !detailRun && !detailError;
+
+  const handleRetryKbAccess = () => {
+    lastDeniedSigRef.current = "";
+    setLocalDeniedScope(null);
+    void queryClient.resetQueries({
+      queryKey: qk.kbAudits(config, kb.id),
+      predicate: (q) => isAccessDeniedError(q.state.error),
+    });
+    void queryClient.resetQueries({
+      queryKey: auditDetailFamilyKey,
+      predicate: (q) => isAccessDeniedError(q.state.error),
+    });
+    onRetryKbAccess?.();
+    void recoverKbCache(queryClient, config, kb.id);
+  };
+
+  if (kbDenied) {
+    return (
+      <PageShell>
+        <PageHeader
+          icon={<I.ShieldAlert size={17} />}
+          title="自查与漂移"
+          meta={
+            <span className="truncate text-[12px] text-muted-foreground">
+              {kb.name}
+            </span>
+          }
+        />
+        <PageState
+          title="没有访问权限"
+          description="当前账号没有查看此知识库自查与漂移数据的权限，请联系工作区管理员或重试。"
+          retry={handleRetryKbAccess}
+        />
+      </PageShell>
+    );
+  }
 
   return (
     <PageShell>
@@ -593,7 +812,7 @@ export function AuditsView({
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
         >
           <div className="shrink-0 border-b border-border-subtle bg-surface-subtle px-6 py-3 max-[860px]:px-4">
-            {canWrite ? (
+            {effectiveCanWrite ? (
               <div className="flex flex-col gap-2">
                 <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5 text-[13px] text-text-secondary">
                   <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
@@ -713,7 +932,7 @@ export function AuditsView({
             <PageState
               title="未能加载自查记录"
               description={historyError}
-              retry={() => setHistoryAttempt((n) => n + 1)}
+              retry={() => void refetchHistory()}
             />
           ) : (
             <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -741,7 +960,7 @@ export function AuditsView({
                     size="icon-sm"
                     aria-label="刷新自查历史"
                     disabled={historyLoading || historyRefreshing}
-                    onClick={() => fetchHistory(true)}
+                    onClick={() => void refetchHistory()}
                   >
                     <I.RefreshCw
                       size={13}
@@ -753,8 +972,49 @@ export function AuditsView({
                   </Button>
                 </div>
 
+                {historyRefreshWarning && (
+                  <div
+                    role="alert"
+                    className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+                  >
+                    <span
+                      className="min-w-0 truncate"
+                      title={historyRefreshWarning}
+                    >
+                      列表刷新失败，当前保留上次内容
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="h-6 shrink-0 bg-surface px-2"
+                      onClick={() => void refetchHistory()}
+                    >
+                      重试
+                    </Button>
+                  </div>
+                )}
+
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
-                  {!visibleHistory.length ? (
+                  {historyError && !history.length ? (
+                    <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
+                      <p className="m-0 text-[13px] font-medium text-foreground">
+                        未能加载自查历史
+                      </p>
+                      <p className="m-0 text-xs leading-5 text-muted-foreground">
+                        {historyError}
+                      </p>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className="mt-1"
+                        onClick={() => void refetchHistory()}
+                      >
+                        重试
+                      </Button>
+                    </div>
+                  ) : !visibleHistory.length ? (
                     <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
                       <div className="flex size-10 items-center justify-center rounded-[10px] border border-border bg-surface-subtle text-muted-foreground">
                         <I.ShieldAlert size={18} aria-hidden />
@@ -763,7 +1023,7 @@ export function AuditsView({
                         暂无自查记录
                       </p>
                       <p className="m-0 text-xs leading-5 text-muted-foreground">
-                        {canWrite
+                        {effectiveCanWrite
                           ? "确认上方扫描选项后，点击「执行全量自查」扫描未登记消费方、配置开关漂移与仓库基线落后。"
                           : "当前知识库尚无自查记录。"}
                       </p>
@@ -861,7 +1121,7 @@ export function AuditsView({
                           ? `${detailError}（记录标识：${middleTruncate(effectiveAuditId, 32)}）`
                           : detailError
                       }
-                      retry={() => setDetailAttempt((n) => n + 1)}
+                      retry={() => void refetchDetail()}
                     >
                       <Button
                         type="button"
@@ -880,13 +1140,35 @@ export function AuditsView({
                     icon={<I.ShieldAlert size={20} />}
                     title="尚未产生自查报告"
                     description={
-                      canWrite
+                      effectiveCanWrite
                         ? "确认上方自查选项后，点击「执行全量自查」扫描已接入代码仓库、运行时开关和跨库共享依赖。"
                         : "当前知识库尚无历史自查记录。"
                     }
                   />
                 ) : (
                   <div className="mx-auto flex w-full max-w-[980px] flex-col gap-5 px-6 py-5 max-[860px]:px-4">
+                    {detailRefreshWarning && (
+                      <div
+                        role="alert"
+                        className="flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+                      >
+                        <span
+                          className="min-w-0 truncate"
+                          title={detailRefreshWarning}
+                        >
+                          详情刷新失败，当前保留上次加载的内容。
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="h-6 shrink-0 bg-surface px-2"
+                          onClick={() => void refetchDetail()}
+                        >
+                          重试
+                        </Button>
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle pb-4">
                       <div className="flex min-w-0 flex-col gap-1.5">
                         <div className="flex items-center gap-2 md:hidden">
@@ -914,13 +1196,14 @@ export function AuditsView({
                             {AUDIT_MODE_LABELS[activeRun.mode]} ·{" "}
                             {AUDIT_TRIGGER_LABELS[activeRun.trigger]}
                           </h2>
-                          {detailLoading && detailRun?.id !== activeRun.id && (
-                            <I.Loader2
-                              size={13}
-                              className="animate-spin text-muted-foreground"
-                              aria-label="正在同步详情"
-                            />
-                          )}
+                          {(detailLoading || detailRefreshing) &&
+                            detailRun?.id !== activeRun.id && (
+                              <I.Loader2
+                                size={13}
+                                className="animate-spin text-muted-foreground"
+                                aria-label="正在同步详情"
+                              />
+                            )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">

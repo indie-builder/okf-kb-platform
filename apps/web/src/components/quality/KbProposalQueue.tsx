@@ -1,4 +1,9 @@
 import {
+  type UseQueryResult,
+  useQueries,
+  useQueryClient,
+} from "@tanstack/react-query";
+import {
   AlertTriangle,
   ArrowUpRight,
   Check,
@@ -11,22 +16,33 @@ import {
   RotateCcw,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiClientError,
   approveKbProposal,
-  getKbProposal,
-  listKbProposals,
+  getApiConnectionScope,
+  getAuthSessionEpoch,
   rebaseProposal,
   rejectKbProposal,
 } from "@/api";
-import { PageLoading } from "@/components/layout/PageShell";
+import { PageLoading, PageState } from "@/components/layout/PageShell";
 import * as AD from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import * as D from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  captureCacheGuard,
+  invalidateKbData,
+  invalidateQueryFamily,
+  isTerminalAccessError,
+  kbProposalQuery,
+  kbProposalsQuery,
+  purgeQueryData,
+  purgeQueryFamily,
+  qk,
+} from "@/lib/queries";
 import { cn, middleTruncate } from "@/lib/utils";
 import type { ApiConfig, KbProposal, KbProposalStatus } from "@/types";
 import { formatRelativeTime, normalizeWikiPath } from "@/utils/markdown";
@@ -38,12 +54,6 @@ type BusyState = {
   id: string;
   action: "approve" | "rebase" | "reject";
 };
-
-type DeepLinkState =
-  | { status: "idle" }
-  | { status: "loading"; id: string }
-  | { status: "loaded"; id: string; proposal: KbProposal }
-  | { status: "error"; id: string; message: string };
 
 type RebaseOutcome =
   | {
@@ -88,6 +98,10 @@ const CLOSED: Record<
   rejected: ["bg-err-dot", "已驳回", "font-medium text-err"],
   superseded: ["bg-muted-foreground", "已替代", "text-muted-foreground"],
 };
+
+const isPermissionError = (error: unknown) =>
+  error instanceof ApiClientError &&
+  (error.status === 401 || error.status === 403);
 
 const isScenarioPath = (path: string) => {
   const norm = normalizeWikiPath(path);
@@ -181,6 +195,7 @@ export interface KbProposalQueueProps {
 
 export function KbProposalQueue(p: KbProposalQueueProps) {
   const { config, kbId, canWritePages, onNotify, selectedProposalId } = p;
+  const queryClient = useQueryClient();
   const [filter, setFilter] = useState<ProposalFilter>("open");
   const [expanded, setExpanded] = useState<Set<string>>(
     () => new Set(selectedProposalId ? [selectedProposalId] : []),
@@ -194,13 +209,14 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
     Record<string, RebaseOutcome>
   >({});
   const [recentMerged, setRecentMerged] = useState<KbProposal | null>(null);
-  const [deepState, setDeepState] = useState<DeepLinkState>({ status: "idle" });
-  const [deepRetry, setDeepRetry] = useState(0);
+  const [permissionError, setPermissionError] = useState<Error | null>(null);
+  const [failedDetailIds, setFailedDetailIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const openCb = useRef(p.onOpenCountChange);
   openCb.current = p.onOpenCountChange;
-  const deepSeqRef = useRef(0);
   const prevKbIdRef = useRef(kbId);
   const lastLocalSelectRef = useRef<string | null>(null);
   const selectedCardRef = useRef<HTMLDivElement | null>(null);
@@ -217,7 +233,6 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
   useEffect(() => {
     if (prevKbIdRef.current === kbId) return;
     prevKbIdRef.current = kbId;
-    deepSeqRef.current += 1;
     setExpanded(new Set(selectedProposalId ? [selectedProposalId] : []));
     setBusy(null);
     setConflict(null);
@@ -226,41 +241,215 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
     setOverrides({});
     setRebaseOutcomes({});
     setRecentMerged(null);
-    setDeepState({ status: "idle" });
+    setPermissionError(null);
   }, [kbId, selectedProposalId]);
 
+  const scope = getApiConnectionScope(config);
+  const scopeKbKey = `${scope}:${kbId}`;
+  const prevScopeKbKeyRef = useRef(scopeKbKey);
   useEffect(() => {
-    const seq = ++deepSeqRef.current;
-    if (!selectedProposalId) {
-      setDeepState({ status: "idle" });
-      return;
+    if (prevScopeKbKeyRef.current === scopeKbKey) return;
+    prevScopeKbKeyRef.current = scopeKbKey;
+    setFailedDetailIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [scopeKbKey]);
+  const queue = Q.useQueue(
+    p,
+    "修订提案",
+    filter,
+    (opts) => kbProposalsQuery(config, kbId, { ...opts, status: filter }),
+    filter === "open" ? "暂无待审批提案" : "当前状态下没有提案",
+    { familyKey: qk.kbProposals(config, kbId) },
+  );
+  const openCount = queue.data?.openCount;
+  useEffect(() => {
+    if (openCount !== undefined) openCb.current?.(openCount);
+  }, [openCount]);
+
+  const listItems = queue.data?.items ?? [];
+  const listItemsRef = useRef(listItems);
+  listItemsRef.current = listItems;
+  const matchedInList = selectedProposalId
+    ? listItems.find((it) => it.id === selectedProposalId)
+    : undefined;
+  const selectedInList = Boolean(matchedInList);
+  const queuePermissionDenied =
+    !queue.isFetching && isPermissionError(queue.error);
+  useEffect(() => {
+    if (queue.data && !queue.isError && !queuePermissionDenied) {
+      setPermissionError(null);
     }
+  }, [queue.data, queue.isError, queuePermissionDenied]);
+
+  const prevFilterRef = useRef(filter);
+  const prevPermissionRefreshRef = useRef(p.refreshSignal);
+  useEffect(() => {
+    const filterChanged = prevFilterRef.current !== filter;
+    const refreshChanged = prevPermissionRefreshRef.current !== p.refreshSignal;
+    prevFilterRef.current = filter;
+    prevPermissionRefreshRef.current = p.refreshSignal;
+    if (filterChanged || refreshChanged) setPermissionError(null);
+  }, [filter, p.refreshSignal]);
+  const observedProposalIds = useMemo(
+    () => [
+      ...new Set([
+        ...(selectedProposalId ? [selectedProposalId] : []),
+        ...expanded,
+      ]),
+    ],
+    [selectedProposalId, expanded],
+  );
+  const detailQueriesEnabled = !queuePermissionDenied && !permissionError;
+  const detailQueries = useQueries({
+    queries: observedProposalIds.map((id) => ({
+      ...kbProposalQuery(config, kbId, id),
+      enabled: detailQueriesEnabled,
+    })),
+  });
+  const detailQueryById = useMemo(() => {
+    const map = new Map<string, UseQueryResult<KbProposal>>();
+    observedProposalIds.forEach((id, index) => {
+      const q = detailQueries[index];
+      if (q) map.set(id, q);
+    });
+    return map;
+  }, [observedProposalIds, detailQueries]);
+  useEffect(() => {
+    setFailedDetailIds((prev) => {
+      let next: Set<string> | null = null;
+      observedProposalIds.forEach((id, index) => {
+        const detailQ = detailQueries[index];
+        if (!detailQ || detailQ.isFetching) return;
+        const shouldMarkFailed =
+          isTerminalAccessError(detailQ.error) ||
+          (detailQ.isError && !detailQ.data);
+        const shouldClearFailed = detailQ.isSuccess && Boolean(detailQ.data);
+        if (shouldMarkFailed && !prev.has(id)) {
+          next ??= new Set(prev);
+          next.add(id);
+        } else if (shouldClearFailed && prev.has(id)) {
+          next ??= new Set(prev);
+          next.delete(id);
+        }
+      });
+      return next ?? prev;
+    });
+  }, [detailQueries, observedProposalIds]);
+  const selectedDetailQuery = selectedProposalId
+    ? detailQueryById.get(selectedProposalId)
+    : undefined;
+  const selectedDetailTerminalError = Boolean(
+    selectedDetailQuery && isTerminalAccessError(selectedDetailQuery.error),
+  );
+  const selectedDetailPermissionDenied = Boolean(
+    selectedDetailQuery &&
+    !selectedDetailQuery.isFetching &&
+    isPermissionError(selectedDetailQuery.error),
+  );
+  const deepPermissionDenied = detailQueries.some(
+    (q) => !q.isFetching && isPermissionError(q.error),
+  );
+  const proposalAccessDenied = queuePermissionDenied || deepPermissionDenied;
+  const accessBlocked = proposalAccessDenied || Boolean(permissionError);
+  const activeConflict = accessBlocked ? null : conflict;
+  const activeReject = accessBlocked ? null : reject;
+  const activeRecentMerged = accessBlocked ? null : recentMerged;
+  const selectedDeepProposal =
+    selectedDetailTerminalError || queuePermissionDenied || permissionError
+      ? undefined
+      : selectedDetailQuery?.data;
+
+  useEffect(() => {
+    if (!proposalAccessDenied) return;
+    purgeQueryFamily(queryClient, [scope, "kb", kbId, "proposal"]);
+    purgeQueryFamily(queryClient, [scope, "kb", kbId, "proposals"]);
+    setOverrides({});
+    setRecentMerged(null);
+    setRebaseOutcomes({});
+    setConflict(null);
+    setReject(null);
+    setRejectNote("");
+  }, [queryClient, scope, kbId, proposalAccessDenied]);
+
+  const terminalMissingIdsKey = observedProposalIds
+    .filter((id) => {
+      const q = detailQueryById.get(id);
+      if (!q) return false;
+      return (
+        !q.isFetching &&
+        isTerminalAccessError(q.error) &&
+        !isPermissionError(q.error)
+      );
+    })
+    .join("\0");
+
+  useEffect(() => {
+    if (!terminalMissingIdsKey) return;
+    const missingIds = terminalMissingIdsKey.split("\0");
+    missingIds.forEach((id) => {
+      purgeQueryData(queryClient, [scope, "kb", kbId, "proposal", id]);
+    });
+    setOverrides((prev) => {
+      const toDelete = missingIds.filter((id) => id in prev);
+      if (toDelete.length === 0) return prev;
+      const next = { ...prev };
+      toDelete.forEach((id) => {
+        delete next[id];
+      });
+      return next;
+    });
+  }, [queryClient, scope, kbId, terminalMissingIdsKey]);
+
+  const prevDeepRefreshRef = useRef(p.refreshSignal);
+  const detailQueriesRef = useRef(detailQueries);
+  detailQueriesRef.current = detailQueries;
+  const detailQueriesEnabledRef = useRef(detailQueriesEnabled);
+  detailQueriesEnabledRef.current = detailQueriesEnabled;
+  useEffect(() => {
+    if (prevDeepRefreshRef.current === p.refreshSignal) return;
+    prevDeepRefreshRef.current = p.refreshSignal;
+    if (detailQueriesEnabledRef.current) {
+      detailQueriesRef.current.forEach((q) => {
+        void q.refetch();
+      });
+    }
+  }, [p.refreshSignal]);
+
+  const removeFromExpanded = (id: string) => {
+    setExpanded((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  };
+
+  const prevSelectedProposalIdRef = useRef(selectedProposalId);
+  useEffect(() => {
+    const prevId = prevSelectedProposalIdRef.current;
+    prevSelectedProposalIdRef.current = selectedProposalId;
+    if (
+      prevId &&
+      prevId !== selectedProposalId &&
+      !listItemsRef.current.some((it) => it.id === prevId)
+    ) {
+      removeFromExpanded(prevId);
+    }
+    if (!selectedProposalId) return;
     setExpanded((s) =>
       s.has(selectedProposalId) ? s : new Set([...s, selectedProposalId]),
     );
-    setDeepState((prev) =>
-      prev.status === "loaded" && prev.id === selectedProposalId
-        ? prev
-        : { status: "loading", id: selectedProposalId },
-    );
-    void getKbProposal(config, kbId, selectedProposalId)
-      .then((proposal) => {
-        if (deepSeqRef.current !== seq) return;
-        setDeepState({ status: "loaded", id: selectedProposalId, proposal });
-        setExpanded((s) =>
-          s.has(proposal.id) ? s : new Set([...s, proposal.id]),
-        );
-      })
-      .catch((e) => {
-        if (deepSeqRef.current !== seq) return;
-        setDeepState({
-          status: "error",
-          id: selectedProposalId,
-          message: Q.errMsg(e, "未找到该提案或无权查看"),
-        });
-      });
-  }, [config, kbId, selectedProposalId, p.refreshSignal, deepRetry]);
+  }, [selectedProposalId]);
 
+  useEffect(() => {
+    if (!selectedDeepProposal) return;
+    setExpanded((s) =>
+      s.has(selectedDeepProposal.id)
+        ? s
+        : new Set([...s, selectedDeepProposal.id]),
+    );
+  }, [selectedDeepProposal]);
+
+  const selectedDetailStatus = selectedDetailQuery?.status;
   useEffect(() => {
     if (!selectedProposalId) return;
     if (lastLocalSelectRef.current === selectedProposalId) {
@@ -276,19 +465,79 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       behavior: reduced ? "auto" : "smooth",
       block: "nearest",
     });
-  }, [selectedProposalId, deepState.status]);
+  }, [selectedProposalId, selectedDetailStatus]);
 
-  const queue = Q.useQueue(
-    p,
-    "修订提案",
-    filter,
-    (opts) => listKbProposals(config, kbId, { ...opts, status: filter }),
-    filter === "open" ? "暂无待审批提案" : "当前状态下没有提案",
-  );
-  const openCount = queue.data?.openCount;
-  useEffect(() => {
-    if (openCount !== undefined) openCb.current?.(openCount);
-  }, [openCount]);
+  const invalidateProposal = (
+    proposalId: string,
+    mode: "refresh" | "applied" | "rejected" = "refresh",
+  ) => {
+    void invalidateQueryFamily(queryClient, qk.kbProposals(config, kbId));
+    void invalidateQueryFamily(
+      queryClient,
+      qk.kbProposal(config, kbId, proposalId),
+    );
+    if (mode === "applied") {
+      void invalidateKbData(queryClient, config, kbId, undefined, {
+        skipSubkeys: ["proposals", "proposal"],
+      });
+      return;
+    }
+    if (mode === "rejected") {
+      void invalidateQueryFamily(queryClient, qk.kbScenarios(config, kbId));
+      void invalidateQueryFamily(queryClient, qk.kbActivity(config, kbId));
+    }
+  };
+
+  const handleProposalTerminalError = (proposalId: string, err: unknown) => {
+    if (isPermissionError(err)) {
+      purgeQueryFamily(queryClient, [scope, "kb", kbId, "proposal"]);
+      purgeQueryFamily(queryClient, [scope, "kb", kbId, "proposals"]);
+      setOverrides({});
+      setRecentMerged(null);
+      setRebaseOutcomes({});
+      setConflict(null);
+      setReject(null);
+      setRejectNote("");
+      setPermissionError(
+        err instanceof Error ? err : new Error("无法加载修订提案"),
+      );
+      return;
+    }
+    purgeQueryData(queryClient, qk.kbProposal(config, kbId, proposalId));
+    setOverrides((prev) => {
+      if (!(proposalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[proposalId];
+      return next;
+    });
+    setRebaseOutcomes((prev) => {
+      if (!(proposalId in prev)) return prev;
+      const next = { ...prev };
+      delete next[proposalId];
+      return next;
+    });
+    setRecentMerged((prev) => (prev?.id === proposalId ? null : prev));
+    void invalidateQueryFamily(queryClient, qk.kbProposals(config, kbId));
+  };
+
+  const fetchFreshProposal = async (proposalId: string) => {
+    const queryKey = qk.kbProposal(config, kbId, proposalId);
+    await queryClient.cancelQueries({ queryKey, exact: true });
+    return queryClient.fetchQuery({
+      ...kbProposalQuery(config, kbId, proposalId),
+      staleTime: 0,
+    });
+  };
+
+  const retryAccess = () => {
+    setPermissionError(null);
+    queue.refresh();
+    if (!queuePermissionDenied) {
+      detailQueries.forEach((q) => {
+        void q.refetch();
+      });
+    }
+  };
 
   const copyText = (key: string, text: string) => {
     if (!text) return;
@@ -310,12 +559,23 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
     p.pageTitleMap.get(normalizeWikiPath(item.path)) ||
     item.path;
 
-  const mergeFreshProposal = (base: KbProposal): KbProposal => {
+  const mergeFreshProposal = (
+    base: KbProposal,
+    detailQ?: UseQueryResult<KbProposal>,
+  ): KbProposal => {
     const ov = overrides[base.id];
-    const deep =
-      deepState.status === "loaded" && deepState.proposal.id === base.id
-        ? deepState.proposal
-        : null;
+    const detailBlocked =
+      accessBlocked || Boolean(detailQ && isTerminalAccessError(detailQ.error));
+    const cachedState = detailBlocked
+      ? undefined
+      : queryClient.getQueryState<KbProposal>(
+          qk.kbProposal(config, kbId, base.id),
+        );
+    const cached =
+      cachedState && !isTerminalAccessError(cachedState.error)
+        ? cachedState.data
+        : undefined;
+    const deep = detailBlocked ? undefined : (detailQ?.data ?? cached);
     let best = base;
     if (deep && deep.updatedAt >= best.updatedAt) best = deep;
     if (ov && ov.updatedAt >= best.updatedAt) best = ov;
@@ -325,6 +585,8 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
   const approve = async (item: KbProposal, force = false) => {
     if (!canWritePages || busy) return;
     setBusy({ id: item.id, action: "approve" });
+    const canPublishCache = captureCacheGuard(config, kbId);
+    const authEpoch = getAuthSessionEpoch();
     try {
       const approved = await approveKbProposal(config, kbId, item.id, {
         ...(force ? { force: true } : {}),
@@ -333,90 +595,132 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
           ? { expectedCandidateCommitSha: item.candidateCommitSha }
           : {}),
       });
-      setOverrides((prev) => ({ ...prev, [item.id]: approved }));
-      if (selectedProposalId === item.id) {
-        deepSeqRef.current += 1;
-        setDeepState({ status: "loaded", id: item.id, proposal: approved });
+      if (getAuthSessionEpoch() !== authEpoch) return;
+      if (canPublishCache()) {
+        setOverrides((prev) => ({ ...prev, [item.id]: approved }));
+        if (detailQueryById.has(item.id)) {
+          queryClient.setQueryData(
+            qk.kbProposal(config, kbId, item.id),
+            approved,
+          );
+        }
+        setRebaseOutcomes((prev) => {
+          if (!(item.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+        setRecentMerged(approved);
       }
-      setRebaseOutcomes((prev) => {
-        if (!(item.id in prev)) return prev;
-        const next = { ...prev };
-        delete next[item.id];
-        return next;
-      });
-      setRecentMerged(approved);
-      queue.refresh();
-      p.onProposalApplied?.();
-      onNotify(`已合入提案「${resolveTitle(approved)}」`, "success");
+      invalidateProposal(item.id, "applied");
+      if (canPublishCache()) {
+        p.onProposalApplied?.();
+        onNotify(`已合入提案「${resolveTitle(approved)}」`, "success");
+      }
     } catch (e) {
+      if (getAuthSessionEpoch() !== authEpoch) return;
       if (e instanceof ApiClientError && e.status === 409) {
         const info = parseConflictInfo(e);
         if (info.code === "proposal_changed") {
-          const fresh = await getKbProposal(config, kbId, item.id).catch(
-            () => null,
-          );
-          if (prevKbIdRef.current !== kbId) return;
-          if (fresh) {
-            setOverrides((prev) => ({ ...prev, [item.id]: fresh }));
-            if (selectedProposalId === item.id) {
-              deepSeqRef.current += 1;
-              setDeepState({ status: "loaded", id: item.id, proposal: fresh });
+          let fresh: KbProposal | null = null;
+          let refreshErr: unknown = null;
+          if (canPublishCache()) {
+            try {
+              fresh = await fetchFreshProposal(item.id);
+            } catch (fetchErr) {
+              if (
+                prevKbIdRef.current !== kbId ||
+                getAuthSessionEpoch() !== authEpoch
+              )
+                return;
+              if (isTerminalAccessError(fetchErr)) {
+                const canNotify = canPublishCache();
+                handleProposalTerminalError(item.id, fetchErr);
+                if (canNotify) {
+                  onNotify(Q.errMsg(fetchErr, "获取最新提案失败"), "error");
+                }
+                return;
+              }
+              refreshErr = fetchErr;
             }
+            if (
+              prevKbIdRef.current !== kbId ||
+              getAuthSessionEpoch() !== authEpoch
+            )
+              return;
           }
-          setRebaseOutcomes((prev) => ({
-            ...prev,
-            [item.id]: {
-              kind: "proposal_changed",
-              currentCandidateCommitSha:
-                info.currentCandidateCommitSha ??
-                fresh?.candidateCommitSha ??
-                undefined,
-              currentUpdatedAt: info.currentUpdatedAt ?? fresh?.updatedAt,
-            },
-          }));
-          setExpanded((s) => (s.has(item.id) ? s : new Set([...s, item.id])));
-          queue.refresh();
-          onNotify(
-            "提案内容或候选分支已更新，请先核对最新差异后再批准合入",
-            "error",
-          );
+          if (canPublishCache()) {
+            if (fresh) {
+              setOverrides((prev) => ({ ...prev, [item.id]: fresh }));
+            }
+            setRebaseOutcomes((prev) => ({
+              ...prev,
+              [item.id]: {
+                kind: "proposal_changed",
+                currentCandidateCommitSha:
+                  info.currentCandidateCommitSha ??
+                  fresh?.candidateCommitSha ??
+                  undefined,
+                currentUpdatedAt: info.currentUpdatedAt ?? fresh?.updatedAt,
+              },
+            }));
+            setExpanded((s) => (s.has(item.id) ? s : new Set([...s, item.id])));
+          }
+          invalidateProposal(item.id);
+          if (canPublishCache()) {
+            onNotify(
+              refreshErr
+                ? Q.errMsg(
+                    refreshErr,
+                    "提案内容或候选分支已更新，但刷新最新差异失败，请稍后重试",
+                  )
+                : "提案内容或候选分支已更新，请先核对最新差异后再批准合入",
+              "error",
+            );
+          }
           return;
         }
         if (info.code === "rebase_required") {
-          setRebaseOutcomes((prev) => ({
-            ...prev,
-            [item.id]: {
-              kind: "needs_rebase",
-              message: e.message,
-              candidateBaseSha:
-                info.candidateBaseSha ?? item.candidateBaseSha ?? undefined,
-              currentHeadSha: info.currentHeadSha,
-              conflictFiles: info.conflictFiles,
-            },
-          }));
-          setExpanded((s) => (s.has(item.id) ? s : new Set([...s, item.id])));
-          onNotify("候选分支落后于主干，请先执行变基复核", "error");
+          if (canPublishCache()) {
+            setRebaseOutcomes((prev) => ({
+              ...prev,
+              [item.id]: {
+                kind: "needs_rebase",
+                message: e.message,
+                candidateBaseSha:
+                  info.candidateBaseSha ?? item.candidateBaseSha ?? undefined,
+                currentHeadSha: info.currentHeadSha,
+                conflictFiles: info.conflictFiles,
+              },
+            }));
+            setExpanded((s) => (s.has(item.id) ? s : new Set([...s, item.id])));
+            onNotify("候选分支落后于主干，请先执行变基复核", "error");
+          }
           return;
         }
         if (info.code === "dependency_drift" || item.candidateBranch) {
-          setRebaseOutcomes((prev) => ({
-            ...prev,
-            [item.id]: {
-              kind: "dependency_drift",
-              code: info.code,
-              message: e.message,
-            },
-          }));
-          setExpanded((s) => (s.has(item.id) ? s : new Set([...s, item.id])));
-          onNotify(Q.errMsg(e, "合入提案失败"), "error");
+          if (canPublishCache()) {
+            setRebaseOutcomes((prev) => ({
+              ...prev,
+              [item.id]: {
+                kind: "dependency_drift",
+                code: info.code,
+                message: e.message,
+              },
+            }));
+            setExpanded((s) => (s.has(item.id) ? s : new Set([...s, item.id])));
+            onNotify(Q.errMsg(e, "合入提案失败"), "error");
+          }
           return;
         }
         if (!force && (info.code === "version_conflict" || !info.code)) {
-          setConflict(item);
+          if (canPublishCache()) setConflict(item);
           return;
         }
       }
-      onNotify(Q.errMsg(e, "合入提案失败"), "error");
+      if (canPublishCache()) {
+        onNotify(Q.errMsg(e, "合入提案失败"), "error");
+      }
     } finally {
       setBusy(null);
     }
@@ -426,57 +730,95 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
     if (!canWritePages || busy || !item.candidateBranch) return;
     setBusy({ id: item.id, action: "rebase" });
     setExpanded((s) => (s.has(item.id) ? s : new Set([...s, item.id])));
+    const canPublishCache = captureCacheGuard(config, kbId);
+    const authEpoch = getAuthSessionEpoch();
     try {
       const res = await rebaseProposal(config, kbId, item.id);
+      if (getAuthSessionEpoch() !== authEpoch) return;
       if (!res.rebased) {
-        setRebaseOutcomes((prev) => ({
-          ...prev,
-          [item.id]: {
-            kind: "conflict",
-            headSha: res.headSha,
-            conflictFiles: res.conflictFiles,
-          },
-        }));
-        onNotify(
-          `候选分支变基存在 ${res.conflictFiles.length} 个冲突文件，请先处理冲突`,
-          "error",
-        );
+        if (canPublishCache()) {
+          setRebaseOutcomes((prev) => ({
+            ...prev,
+            [item.id]: {
+              kind: "conflict",
+              headSha: res.headSha,
+              conflictFiles: res.conflictFiles,
+            },
+          }));
+          onNotify(
+            `候选分支变基存在 ${res.conflictFiles.length} 个冲突文件，请先处理冲突`,
+            "error",
+          );
+        }
         return;
       }
-      const fresh = await getKbProposal(config, kbId, item.id).catch(
-        () => res.proposal,
-      );
-      setOverrides((prev) => ({ ...prev, [item.id]: fresh }));
-      if (selectedProposalId === item.id) {
-        deepSeqRef.current += 1;
-        setDeepState({ status: "loaded", id: item.id, proposal: fresh });
+      let fresh = res.proposal;
+      let refreshFailed = false;
+      if (canPublishCache()) {
+        try {
+          fresh = await fetchFreshProposal(item.id);
+        } catch (fetchErr) {
+          if (
+            prevKbIdRef.current !== kbId ||
+            getAuthSessionEpoch() !== authEpoch
+          )
+            return;
+          if (isTerminalAccessError(fetchErr)) {
+            const canNotify = canPublishCache();
+            handleProposalTerminalError(item.id, fetchErr);
+            if (canNotify) {
+              onNotify(Q.errMsg(fetchErr, "刷新变基后提案失败"), "error");
+            }
+            return;
+          }
+          refreshFailed = true;
+          if (canPublishCache()) {
+            onNotify(
+              Q.errMsg(
+                fetchErr,
+                "变基成功，但刷新最新提案详情失败，暂显示变基返回结果",
+              ),
+              "error",
+            );
+          }
+        }
+        if (prevKbIdRef.current !== kbId || getAuthSessionEpoch() !== authEpoch)
+          return;
       }
       const depsVerified =
         res.dependenciesCurrent && Boolean(fresh.reverifiedAt);
-      setRebaseOutcomes((prev) => ({
-        ...prev,
-        [item.id]: depsVerified
-          ? {
-              kind: "rebased_verified",
-              headSha: res.headSha,
-              reverifiedAt: fresh.reverifiedAt ?? null,
-            }
-          : {
-              kind: "rebased_deps_pending",
-              headSha: res.headSha,
-              reverifiedAt: fresh.reverifiedAt ?? null,
-              dependenciesCurrent: res.dependenciesCurrent,
-            },
-      }));
-      queue.refresh();
-      onNotify(
-        depsVerified
-          ? "候选分支变基并复核通过"
-          : "候选分支已完成变基，但存在待复核依赖",
-        depsVerified ? "success" : "info",
-      );
+      if (canPublishCache()) {
+        setOverrides((prev) => ({ ...prev, [item.id]: fresh }));
+        setRebaseOutcomes((prev) => ({
+          ...prev,
+          [item.id]: depsVerified
+            ? {
+                kind: "rebased_verified",
+                headSha: res.headSha,
+                reverifiedAt: fresh.reverifiedAt ?? null,
+              }
+            : {
+                kind: "rebased_deps_pending",
+                headSha: res.headSha,
+                reverifiedAt: fresh.reverifiedAt ?? null,
+                dependenciesCurrent: res.dependenciesCurrent,
+              },
+        }));
+      }
+      invalidateProposal(item.id);
+      if (!refreshFailed && canPublishCache()) {
+        onNotify(
+          depsVerified
+            ? "候选分支变基并复核通过"
+            : "候选分支已完成变基，但存在待复核依赖",
+          depsVerified ? "success" : "info",
+        );
+      }
     } catch (e) {
-      onNotify(Q.errMsg(e, "候选分支变基复核失败"), "error");
+      if (getAuthSessionEpoch() !== authEpoch) return;
+      if (canPublishCache()) {
+        onNotify(Q.errMsg(e, "候选分支变基复核失败"), "error");
+      }
     } finally {
       setBusy(null);
     }
@@ -487,6 +829,8 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
     const target = reject;
     const note = rejectNote.trim();
     setBusy({ id: target.id, action: "reject" });
+    const canPublishCache = captureCacheGuard(config, kbId);
+    const authEpoch = getAuthSessionEpoch();
     try {
       const rejected = await rejectKbProposal(
         config,
@@ -494,23 +838,33 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         target.id,
         note ? { note } : {},
       );
-      setOverrides((prev) => ({ ...prev, [target.id]: rejected }));
-      if (selectedProposalId === target.id) {
-        deepSeqRef.current += 1;
-        setDeepState({ status: "loaded", id: target.id, proposal: rejected });
+      if (getAuthSessionEpoch() !== authEpoch) return;
+      if (canPublishCache()) {
+        setOverrides((prev) => ({ ...prev, [target.id]: rejected }));
+        if (detailQueryById.has(target.id)) {
+          queryClient.setQueryData(
+            qk.kbProposal(config, kbId, target.id),
+            rejected,
+          );
+        }
+        setRebaseOutcomes((prev) => {
+          if (!(target.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[target.id];
+          return next;
+        });
       }
-      setRebaseOutcomes((prev) => {
-        if (!(target.id in prev)) return prev;
-        const next = { ...prev };
-        delete next[target.id];
-        return next;
-      });
-      queue.refresh();
-      setReject(null);
-      setRejectNote("");
-      onNotify(`已驳回提案「${resolveTitle(target)}」`, "info");
+      invalidateProposal(target.id, "rejected");
+      if (canPublishCache()) {
+        setReject(null);
+        setRejectNote("");
+        onNotify(`已驳回提案「${resolveTitle(target)}」`, "info");
+      }
     } catch (e) {
-      onNotify(Q.errMsg(e, "驳回提案失败"), "error");
+      if (getAuthSessionEpoch() !== authEpoch) return;
+      if (canPublishCache()) {
+        onNotify(Q.errMsg(e, "驳回提案失败"), "error");
+      }
     } finally {
       setBusy(null);
     }
@@ -654,7 +1008,11 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
     </div>
   );
 
-  const renderRebaseButton = (item: KbProposal, prominent: boolean) => {
+  const renderRebaseButton = (
+    item: KbProposal,
+    prominent: boolean,
+    disabled = false,
+  ) => {
     const isRebasing = busy?.id === item.id && busy.action === "rebase";
     return (
       <Button
@@ -662,7 +1020,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         variant={prominent ? "default" : "outline"}
         size="xs"
         className={cn("min-w-[94px]", !prominent && "bg-surface")}
-        disabled={busy !== null}
+        disabled={busy !== null || disabled}
         onClick={() => void rebase(item)}
       >
         {isRebasing ? (
@@ -682,6 +1040,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
     drift: number,
     staleCount: number,
     unresolvedCount: number,
+    detailFetching: boolean,
   ) => {
     if (outcome.kind === "proposal_changed") {
       return (
@@ -790,7 +1149,9 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
             )}
           </div>
           {canAct && item.candidateBranch && (
-            <div className="shrink-0">{renderRebaseButton(item, true)}</div>
+            <div className="shrink-0">
+              {renderRebaseButton(item, true, detailFetching)}
+            </div>
           )}
         </div>
       );
@@ -949,9 +1310,42 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
   };
 
   const renderItem = (rawItem: KbProposal, pinned = false) => {
-    const item = mergeFreshProposal(rawItem);
+    const detailQ = detailQueryById.get(rawItem.id);
+    const item = mergeFreshProposal(rawItem, detailQ);
     const isSelected = selectedProposalId === item.id;
     const exp = expanded.has(item.id);
+    const cachedDetailState = detailQ
+      ? undefined
+      : queryClient.getQueryState<KbProposal>(
+          qk.kbProposal(config, kbId, item.id),
+        );
+    const cachedDetailTerminal = Boolean(
+      cachedDetailState && isTerminalAccessError(cachedDetailState.error),
+    );
+    const cachedDetailUnverifiedError = Boolean(
+      cachedDetailState &&
+      cachedDetailState.status === "error" &&
+      !cachedDetailState.data,
+    );
+    const isItemDetailFetching = Boolean(detailQ?.isFetching);
+    const isItemDetailTerminal = Boolean(
+      detailQ && !detailQ.isFetching && isTerminalAccessError(detailQ.error),
+    );
+    const actionsDisabled =
+      failedDetailIds.has(item.id) ||
+      isItemDetailFetching ||
+      isItemDetailTerminal ||
+      Boolean(detailQ?.isError && !detailQ.data) ||
+      cachedDetailTerminal ||
+      cachedDetailUnverifiedError;
+    const isItemDetailError =
+      !pinned &&
+      Boolean(
+        detailQ &&
+        !detailQ.isFetching &&
+        detailQ.isError &&
+        !isPermissionError(detailQ.error),
+      );
     const isApproving = busy?.id === item.id && busy.action === "approve";
     const anyBusy = busy !== null;
     const title = resolveTitle(item);
@@ -963,7 +1357,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
     const canAct = canWritePages && item.status === "open";
     const outcome = rebaseOutcomes[item.id];
     const isNeedsRebase = outcome?.kind === "needs_rebase";
-    const showInlineMerged = recentMerged?.id === item.id;
+    const showInlineMerged = activeRecentMerged?.id === item.id;
     const canShowRowReturn =
       (item.status === "open" || item.status === "approved") &&
       !showInlineMerged;
@@ -1090,14 +1484,14 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
             {canAct &&
               item.candidateBranch &&
               !isNeedsRebase &&
-              renderRebaseButton(item, false)}
+              renderRebaseButton(item, false, actionsDisabled)}
             {canAct && (
               <Button
                 type="button"
                 variant="outline"
                 size="xs"
                 className="min-w-[60px] bg-surface text-text-secondary hover:border-err-border hover:bg-err-bg hover:text-err"
-                disabled={anyBusy}
+                disabled={anyBusy || actionsDisabled}
                 data-agent-confirm={`驳回修订提案「${title}」（${item.path}）`}
                 onClick={() => {
                   setRejectNote("");
@@ -1113,7 +1507,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
                 variant="default"
                 size="xs"
                 className="min-w-[92px]"
-                disabled={anyBusy}
+                disabled={anyBusy || actionsDisabled}
                 data-agent-confirm={`批准并合入修订提案「${title}」（${item.path}）`}
                 onClick={() => void approve(item)}
               >
@@ -1210,6 +1604,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
                 drift,
                 staleCount,
                 unresolvedCount,
+                actionsDisabled,
               )}
           </div>
         )}
@@ -1223,11 +1618,14 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
               drift,
               staleCount,
               unresolvedCount,
+              actionsDisabled,
             )}
           </div>
         )}
 
-        {showInlineMerged && renderMergedBanner(recentMerged, true)}
+        {showInlineMerged &&
+          activeRecentMerged &&
+          renderMergedBanner(activeRecentMerged, true)}
 
         {exp && (
           <div className="border-t border-border-subtle bg-surface">
@@ -1271,13 +1669,51 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
                 </span>
               </div>
             )}
+            {isItemDetailError && detailQ && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn md:px-6"
+              >
+                <span className="min-w-0 truncate">
+                  {isItemDetailTerminal
+                    ? "未找到该提案或已被移除"
+                    : detailQ.data
+                      ? "刷新最新提案详情失败，当前保留上次内容"
+                      : "刷新最新提案详情失败，当前展示列表内容"}
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="h-6 shrink-0 bg-surface px-2"
+                  onClick={() => void detailQ.refetch()}
+                >
+                  重试
+                </Button>
+              </div>
+            )}
             <div
               className={`flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle px-4 py-1.5 text-muted-foreground md:px-6 ${Q.CLS.mono}`}
             >
               <span title={item.path} className="truncate">
                 {item.path}
               </span>
-              {delta(add, del)}
+              <span className="inline-flex shrink-0 items-center gap-2">
+                {isItemDetailFetching && (
+                  <span
+                    role="status"
+                    className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+                  >
+                    <Loader2
+                      size={11}
+                      className="animate-spin"
+                      aria-hidden="true"
+                    />
+                    同步最新差异...
+                  </span>
+                )}
+                {delta(add, del)}
+              </span>
             </div>
             <Q.DiffView
               lines={diffLines}
@@ -1292,33 +1728,41 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
     );
   };
 
-  const listItems = queue.data?.items ?? [];
-  const selectedInList = Boolean(
-    selectedProposalId && listItems.some((it) => it.id === selectedProposalId),
-  );
   const pinnedDeepProposal =
-    selectedProposalId &&
-    !selectedInList &&
-    deepState.status === "loaded" &&
-    deepState.id === selectedProposalId
-      ? deepState.proposal
+    selectedProposalId && !selectedInList && selectedDeepProposal
+      ? selectedDeepProposal
       : null;
   const showDeepLoading =
     Boolean(selectedProposalId) &&
     !selectedInList &&
-    deepState.status === "loading" &&
-    deepState.id === selectedProposalId;
+    !queuePermissionDenied &&
+    !permissionError &&
+    Boolean(
+      selectedDetailQuery &&
+      (selectedDetailQuery.isPending ||
+        (!selectedDeepProposal && selectedDetailQuery.isFetching)),
+    );
   const showDeepError =
     Boolean(selectedProposalId) &&
-    !selectedInList &&
-    deepState.status === "error" &&
-    deepState.id === selectedProposalId;
-  const mergedRenderedInline = Boolean(
-    recentMerged &&
-    (listItems.some((it) => it.id === recentMerged.id) ||
-      pinnedDeepProposal?.id === recentMerged.id),
+    Boolean(selectedDetailQuery?.isError) &&
+    (!selectedInList || selectedDetailPermissionDenied) &&
+    (!selectedDeepProposal || selectedDetailTerminalError);
+  const deepErrorMessage = Q.errMsg(
+    selectedDetailQuery?.error,
+    "未找到该提案或无权查看",
   );
-  const showTopMergedBanner = Boolean(recentMerged && !mergedRenderedInline);
+  const showDeepRefreshWarning =
+    Boolean(pinnedDeepProposal) &&
+    Boolean(selectedDetailQuery?.isError) &&
+    !selectedDetailTerminalError;
+  const mergedRenderedInline = Boolean(
+    activeRecentMerged &&
+    (listItems.some((it) => it.id === activeRecentMerged.id) ||
+      pinnedDeepProposal?.id === activeRecentMerged.id),
+  );
+  const showTopMergedBanner = Boolean(
+    activeRecentMerged && !mergedRenderedInline,
+  );
   const hasTopContext = Boolean(
     pinnedDeepProposal ||
     showDeepLoading ||
@@ -1345,8 +1789,8 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       )}
 
       {showTopMergedBanner &&
-        recentMerged &&
-        renderMergedBanner(recentMerged, false)}
+        activeRecentMerged &&
+        renderMergedBanner(activeRecentMerged, false)}
 
       {showDeepLoading && (
         <div
@@ -1362,7 +1806,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         </div>
       )}
 
-      {showDeepError && deepState.status === "error" && (
+      {showDeepError && selectedProposalId && (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 border-b border-warn-border bg-warn-bg px-4 py-3.5 text-xs text-warn md:px-6"
@@ -1379,14 +1823,14 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
               </div>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-warn">
                 <span
-                  title={deepState.id}
+                  title={selectedProposalId}
                   className="font-mono text-[11px] tabular-nums"
                 >
-                  提案 ID：{middleTruncate(deepState.id, 36)}
+                  提案 ID：{middleTruncate(selectedProposalId, 36)}
                 </span>
-                {deepState.message &&
-                  deepState.message !== "未找到该提案或无权查看" && (
-                    <span className="truncate">{deepState.message}</span>
+                {deepErrorMessage &&
+                  deepErrorMessage !== "未找到该提案或无权查看" && (
+                    <span className="truncate">{deepErrorMessage}</span>
                   )}
               </div>
             </div>
@@ -1397,7 +1841,17 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
               variant="outline"
               size="xs"
               className="min-w-[68px] bg-surface"
-              onClick={() => setDeepRetry((n) => n + 1)}
+              onClick={() => {
+                const recoverList =
+                  selectedDetailPermissionDenied ||
+                  deepPermissionDenied ||
+                  Boolean(permissionError);
+                setPermissionError(null);
+                void selectedDetailQuery?.refetch();
+                if (recoverList && !queue.data && !queue.isFetching) {
+                  queue.refresh();
+                }
+              }}
             >
               <RotateCcw size={12} aria-hidden="true" />
               重试
@@ -1408,12 +1862,39 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
                 variant="default"
                 size="xs"
                 className="min-w-[96px]"
-                onClick={() => p.onSelectProposalId?.(undefined, true)}
+                onClick={() => {
+                  if (deepPermissionDenied || permissionError) {
+                    setPermissionError(null);
+                    queue.refresh();
+                  }
+                  removeFromExpanded(selectedProposalId);
+                  p.onSelectProposalId?.(undefined, true);
+                }}
               >
                 返回提案列表
               </Button>
             )}
           </div>
+        </div>
+      )}
+
+      {showDeepRefreshWarning && (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn md:px-6"
+        >
+          <span className="min-w-0 truncate" title={deepErrorMessage}>
+            定位提案刷新失败，当前保留上次内容
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="h-6 shrink-0 bg-surface px-2"
+            onClick={() => void selectedDetailQuery?.refetch()}
+          >
+            重试
+          </Button>
         </div>
       )}
 
@@ -1425,6 +1906,14 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
 
       {queue.failure ? (
         queue.failure
+      ) : permissionError || deepPermissionDenied ? (
+        showDeepError ? null : (
+          <PageState
+            className="border-b border-border py-6"
+            title="无法加载修订提案"
+            retry={retryAccess}
+          />
+        )
       ) : !queue.data && queue.loading ? (
         <PageLoading label="正在加载修订提案" />
       ) : listItems.length > 0 ? (
@@ -1456,14 +1945,14 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       )}
 
       <AD.AlertDialog
-        open={conflict !== null}
+        open={activeConflict !== null}
         onOpenChange={(o) => !o && !busy && setConflict(null)}
       >
         <AD.AlertDialogBackdrop />
         <AD.AlertDialogContent>
           <AD.AlertDialogTitle>检测到文档版本冲突</AD.AlertDialogTitle>
           <AD.AlertDialogDescription>
-            文档「{conflict?.path ?? ""}
+            文档「{activeConflict?.path ?? ""}
             」在提案提交后已有新版本。是否强制覆盖并合入此提案？
           </AD.AlertDialogDescription>
           <div className="flex justify-end gap-2">
@@ -1473,9 +1962,9 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
             <AD.AlertDialogClose
               value="confirm"
               destructive
-              data-agent-confirm={`强制覆盖并合入修订提案「${conflict ? resolveTitle(conflict) : ""}」（${conflict?.path ?? ""}）`}
+              data-agent-confirm={`强制覆盖并合入修订提案「${activeConflict ? resolveTitle(activeConflict) : ""}」（${activeConflict?.path ?? ""}）`}
               onClick={() => {
-                const t = conflict;
+                const t = activeConflict;
                 setConflict(null);
                 if (t) void approve(t, true);
               }}
@@ -1487,7 +1976,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       </AD.AlertDialog>
 
       <D.Dialog
-        open={reject !== null}
+        open={activeReject !== null}
         onOpenChange={(o) => {
           if (!o && !busy) {
             setReject(null);
@@ -1500,9 +1989,9 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
           <div className="flex items-start justify-between gap-3">
             <div className="space-y-1">
               <D.DialogTitle>驳回修订提案</D.DialogTitle>
-              {reject && (
+              {activeReject && (
                 <D.DialogDescription>
-                  {resolveTitle(reject)}
+                  {resolveTitle(activeReject)}
                 </D.DialogDescription>
               )}
             </div>
@@ -1529,7 +2018,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
               <FieldLabel>驳回说明（可选）</FieldLabel>
               <Textarea
                 rows={3}
-                value={rejectNote}
+                value={activeReject ? rejectNote : ""}
                 disabled={busy !== null}
                 onValueChange={setRejectNote}
                 placeholder="填写需要补充或修正的原因..."
@@ -1549,7 +2038,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
                 size="sm"
                 className="min-w-[88px]"
                 disabled={busy !== null}
-                data-agent-confirm={`确认驳回修订提案「${reject ? resolveTitle(reject) : ""}」（${reject?.path ?? ""}）`}
+                data-agent-confirm={`确认驳回修订提案「${activeReject ? resolveTitle(activeReject) : ""}」（${activeReject?.path ?? ""}）`}
               >
                 {busy?.action === "reject" && (
                   <Loader2

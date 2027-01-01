@@ -4,8 +4,20 @@ import {
   RerunBenchmarkInputSchema,
   evaluationTasks,
 } from "@okf-kb/shared";
+import {
+  type QueryClient,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import * as I from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import * as api from "@/api";
 import {
   PageHeader,
@@ -30,6 +42,26 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
+import {
+  captureCacheGuard,
+  invalidateQueryFamily,
+  isKbPageWriteDenied,
+  isTerminalAccessError,
+  kbBenchmarkQuery,
+  kbBenchmarksQuery,
+  kbEvalSuitesQuery,
+  kbScenarioEvaluationQuery,
+  kbScenarioEvaluationsQuery,
+  kbScenariosQuery,
+  purgeKbCache,
+  purgeKbPageWriteCaches,
+  purgeQueryData,
+  purgeQueryFamily,
+  qk,
+  recoverKbCache,
+  setKbPageWriteDenied,
+  subscribeKbPageWriteDenied,
+} from "@/lib/queries";
 import { cn, formatTokenCount, middleTruncate } from "@/lib/utils";
 import type * as T from "@/types";
 import { formatRelativeTime, normalizeWikiPath } from "@/utils/markdown";
@@ -61,6 +93,9 @@ export interface EvalsViewProps {
     pagePath: string,
     section?: string,
   ) => void;
+  kbAccessDenied?: boolean;
+  onKbAccessDenied?: () => void;
+  onRetryKbAccess?: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
@@ -161,24 +196,135 @@ const isSuiteBackedBenchmark = (
   item?: Pick<T.BenchmarkRunSummary, "suiteId" | "suiteBacked"> | null,
 ) => Boolean(item?.suiteId || item?.suiteBacked);
 
+const isUnauthorizedError = (err: unknown) =>
+  err instanceof api.ApiClientError && err.status === 401;
+
 const isForbiddenError = (err: unknown) =>
   err instanceof api.ApiClientError && err.status === 403;
 
+const isAccessDeniedError = (err: unknown) =>
+  err instanceof api.ApiClientError &&
+  (err.status === 401 || err.status === 403);
+
+const purgeSuiteBackedBenchmarkDetailsForKb = (
+  queryClient: QueryClient,
+  config: T.ApiConfig,
+  apiScope: string,
+  kbId: string,
+  extraSummary?: T.BenchmarkRunSummary | null,
+) => {
+  const knownOrdinaryIds = new Set<string>();
+  const targetIds = new Set<string>();
+  const inspectSummary = (summary: T.BenchmarkRunSummary) => {
+    if (summary.kbId !== kbId) return;
+    if (isSuiteBackedBenchmark(summary)) targetIds.add(summary.id);
+    else knownOrdinaryIds.add(summary.id);
+  };
+  if (extraSummary) inspectSummary(extraSummary);
+  queryClient
+    .getQueryCache()
+    .findAll({ queryKey: qk.kbBenchmarks(config, kbId) })
+    .forEach((q) => {
+      if (q.queryKey[4] === "summary-scan") {
+        const scanData = q.state.data as
+          | { status: "found"; summary: T.BenchmarkRunSummary }
+          | { status: "not_found" }
+          | { status: "limit_reached"; scannedCount: number }
+          | undefined;
+        if (scanData?.status === "found") inspectSummary(scanData.summary);
+        return;
+      }
+      const histData = q.state.data as T.BenchmarkHistory | undefined;
+      histData?.items.forEach(inspectSummary);
+    });
+  queryClient
+    .getQueryCache()
+    .findAll({ queryKey: [apiScope, "kb", kbId, "benchmark"] })
+    .forEach((q) => {
+      const runId = q.queryKey[4];
+      if (typeof runId !== "string" || !runId) return;
+      const run = q.state.data as T.BenchmarkRun | undefined;
+      if (run) {
+        if (isSuiteBackedBenchmark(run)) targetIds.add(runId);
+        else targetIds.delete(runId);
+      } else if (
+        !knownOrdinaryIds.has(runId) &&
+        q.state.fetchStatus === "fetching"
+      ) {
+        targetIds.add(runId);
+      }
+    });
+  if (targetIds.size === 0) return;
+  purgeQueryFamily(
+    queryClient,
+    [apiScope, "kb", kbId, "benchmark"],
+    (q) => typeof q.queryKey[4] === "string" && targetIds.has(q.queryKey[4]),
+  );
+};
+
+const purgePageWriteDeniedForKb = (
+  queryClient: QueryClient,
+  config: T.ApiConfig,
+  apiScope: string,
+  kbId: string,
+  extraSummary?: T.BenchmarkRunSummary | null,
+) => {
+  purgeKbPageWriteCaches(queryClient, config, kbId);
+  purgeSuiteBackedBenchmarkDetailsForKb(
+    queryClient,
+    config,
+    apiScope,
+    kbId,
+    extraSummary,
+  );
+};
+
+const purgeKbAccessDeniedForKb = (
+  queryClient: QueryClient,
+  config: T.ApiConfig,
+  apiScope: string,
+  kbId: string,
+) => {
+  purgeQueryFamily(queryClient, qk.kbBenchmarks(config, kbId));
+  purgeQueryFamily(queryClient, [apiScope, "kb", kbId, "benchmark"]);
+  purgeQueryFamily(queryClient, qk.kbScenarioEvaluations(config, kbId));
+  purgeQueryFamily(queryClient, [apiScope, "kb", kbId, "scenario-evaluation"]);
+  purgeKbCache(queryClient, config, kbId);
+};
+
 const scanBenchmarkSummary = async (
+  queryClient: QueryClient,
   config: T.ApiConfig,
   kbId: string,
   runId: string,
-  isCurrent: () => boolean,
+  signal: AbortSignal,
 ) => {
+  const staleMs = 1_200;
   let page = 1;
   let totalPages = 1;
   let scannedCount = 0;
   while (page <= Math.min(totalPages, BENCH_SUMMARY_SCAN_MAX_PAGES)) {
-    const res = await api.listBenchmarks(config, kbId, {
-      page,
-      pageSize: BENCH_SUMMARY_SCAN_PAGE_SIZE,
-    });
-    if (!isCurrent()) return { status: "cancelled" as const };
+    if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+    const pageParams = { page, pageSize: BENCH_SUMMARY_SCAN_PAGE_SIZE };
+    const pageKey = qk.kbBenchmarks(config, kbId, pageParams);
+    const cachedState = queryClient.getQueryState<T.BenchmarkHistory>(pageKey);
+    const cachedData =
+      cachedState &&
+      !cachedState.isInvalidated &&
+      Date.now() - cachedState.dataUpdatedAt < staleMs
+        ? cachedState.data
+        : undefined;
+    const res =
+      cachedData !== undefined
+        ? cachedData
+        : await api.listBenchmarks(config, kbId, pageParams, {
+            signal,
+            skipLegacyCache: true,
+          });
+    if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+    if (cachedData === undefined) {
+      queryClient.setQueryData(pageKey, res);
+    }
     const matched = res.items.find((item) => item.id === runId);
     if (matched) return { status: "found" as const, summary: matched };
     scannedCount += res.items.length;
@@ -1152,6 +1298,8 @@ function BenchmarkDetailSection(p: {
   run: T.BenchmarkRun;
   canWrite: boolean;
   parentRun?: T.BenchmarkRun;
+  parentError?: string;
+  onRetryParent?: () => void;
   selectedTaskId?: string;
   selectedArm?: T.BenchmarkArm;
   busy: boolean;
@@ -1493,6 +1641,29 @@ function BenchmarkDetailSection(p: {
               </Badge>
             ))}
           </div>
+          {p.parentError && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-warn-border bg-warn-bg px-3 py-1.5 text-xs text-warn"
+            >
+              <span className="min-w-0 flex-1 wrap-anywhere">
+                {matchedParent
+                  ? `父运行对照刷新失败，当前保留上次内容：${p.parentError}`
+                  : `父运行对照加载失败：${p.parentError}`}
+              </span>
+              {p.onRetryParent && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="h-6 shrink-0 bg-surface px-2"
+                  onClick={p.onRetryParent}
+                >
+                  重试
+                </Button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -2574,8 +2745,22 @@ export function EvalsView({
   onOpenExternalScenario,
   onOpenWikiPage,
   onOpenExternalWikiPage,
+  kbAccessDenied = false,
+  onKbAccessDenied,
+  onRetryKbAccess,
   onNotify,
 }: EvalsViewProps) {
+  const queryClient = useQueryClient();
+  const apiScope = api.getApiConnectionScope(config);
+  const kbScope = `${apiScope}:${kb.id}`;
+  const [localKbDeniedScope, setLocalKbDeniedScope] = useState<string | null>(
+    null,
+  );
+  const [localRoutingDeniedScope, setLocalRoutingDeniedScope] = useState<
+    string | null
+  >(() => (isKbPageWriteDenied(config, kb.id) ? kbScope : null));
+  const [routingRetrying, setRoutingRetrying] = useState(false);
+  const [routingRetryError, setRoutingRetryError] = useState("");
   const [activeTab, setActiveTab] = useState<EvalTabKey>(
     initialTab ?? "routing",
   );
@@ -2586,59 +2771,19 @@ export function EvalsView({
     initialTab === "benchmark" && selectedRunId ? "detail" : "list",
   );
 
-  const [catalog, setCatalog] = useState<T.ScenarioReport[]>([]);
-  const catalogByPath = useMemo(
-    () => new Map(catalog.map((s) => [s.path, s])),
-    [catalog],
-  );
-
-  const [evalSuites, setEvalSuites] = useState<T.EvalSuiteSummary[]>([]);
   const [evalSuitesPage, setEvalSuitesPage] = useState(1);
-  const [evalSuitesTotal, setEvalSuitesTotal] = useState(0);
-  const [evalSuitesPagination, setEvalSuitesPagination] =
-    useState<T.PaginationMeta | null>(null);
-  const [evalSuitesLoading, setEvalSuitesLoading] = useState(true);
-  const [evalSuitesLoaded, setEvalSuitesLoaded] = useState(false);
-  const [evalSuitesRefreshing, setEvalSuitesRefreshing] = useState(false);
-  const [evalSuitesError, setEvalSuitesError] = useState("");
   const [suiteActionBusy, setSuiteActionBusy] = useState<string | null>(null);
   const [quickEvalError, setQuickEvalError] = useState("");
-  const suiteNameById = useMemo(
-    () => new Map(evalSuites.map((s) => [s.id, s.name])),
-    [evalSuites],
-  );
 
   const [routingPage, setRoutingPage] = useState(1);
-  const [routingHistory, setRoutingHistory] =
-    useState<T.EvaluationHistory | null>(null);
-  const [routingHistLoading, setRoutingHistLoading] = useState(canWrite);
-  const [routingHistLoaded, setRoutingHistLoaded] = useState(!canWrite);
-  const [routingHistRefreshing, setRoutingHistRefreshing] = useState(false);
-  const [routingHistError, setRoutingHistError] = useState("");
-  const [routingHistAttempt, setRoutingHistAttempt] = useState(0);
-
   const [localRoutingRunId, setLocalRoutingRunId] = useState<
     string | undefined
   >(initialTab !== "benchmark" ? selectedRunId : undefined);
-  const [routingDetailRun, setRoutingDetailRun] =
-    useState<T.EvaluationRun | null>(null);
-  const [routingDetailLoading, setRoutingDetailLoading] = useState(false);
-  const [routingDetailError, setRoutingDetailError] = useState("");
-  const [routingDetailRetryNonce, setRoutingDetailRetryNonce] = useState(0);
   const [previousRoutingRun, setPreviousRoutingRun] =
     useState<T.EvaluationRun>();
   const [routingReplaying, setRoutingReplaying] = useState(false);
 
   const [benchPage, setBenchPage] = useState(1);
-  const [benchHistory, setBenchHistory] = useState<T.BenchmarkHistory | null>(
-    null,
-  );
-  const [benchHistLoading, setBenchHistLoading] = useState(true);
-  const [benchHistLoaded, setBenchHistLoaded] = useState(false);
-  const [benchHistRefreshing, setBenchHistRefreshing] = useState(false);
-  const [benchHistError, setBenchHistError] = useState("");
-  const [benchHistAttempt, setBenchHistAttempt] = useState(0);
-
   const [localBenchRunId, setLocalBenchRunId] = useState<string | undefined>(
     initialTab === "benchmark" ? selectedRunId : undefined,
   );
@@ -2648,74 +2793,84 @@ export function EvalsView({
   const [localBenchArm, setLocalBenchArm] = useState<
     T.BenchmarkArm | undefined
   >(initialTab === "benchmark" ? normalizeArm(selectedArm) : undefined);
-
-  const [benchDetailRun, setBenchDetailRun] = useState<T.BenchmarkRun | null>(
-    null,
-  );
   const [cachedBenchSummary, setCachedBenchSummary] =
     useState<T.BenchmarkRunSummary | null>(null);
-  const [benchParentRun, setBenchParentRun] = useState<T.BenchmarkRun>();
-  const [benchDetailLoading, setBenchDetailLoading] = useState(false);
-  const [benchDetailError, setBenchDetailError] = useState("");
-  const [benchDetailRestricted, setBenchDetailRestricted] = useState<
-    | { runId: string; reason: "forbidden" }
-    | { runId: string; reason: "scan_limit"; scannedCount: number }
-    | null
-  >(null);
-  const [benchDetailRetryNonce, setBenchDetailRetryNonce] = useState(0);
   const [benchRerunning, setBenchRerunning] = useState(false);
 
-  const initSeqRef = useRef(0);
-  const evalSuitesSeqRef = useRef(0);
   const suiteActionSeqRef = useRef(0);
-  const routingHistSeqRef = useRef(0);
-  const routingDetailSeqRef = useRef(0);
   const routingRunSeqRef = useRef(0);
-  const benchHistSeqRef = useRef(0);
-  const benchDetailSeqRef = useRef(0);
   const benchRunSeqRef = useRef(0);
-  const routingDetailRunRef = useRef(routingDetailRun);
-  routingDetailRunRef.current = routingDetailRun;
-  const benchDetailRunRef = useRef(benchDetailRun);
-  benchDetailRunRef.current = benchDetailRun;
-  const cachedBenchSummaryRef = useRef(cachedBenchSummary);
-  cachedBenchSummaryRef.current = cachedBenchSummary;
-  const prevRoutingRetryNonceRef = useRef(routingDetailRetryNonce);
-  const prevBenchRetryNonceRef = useRef(benchDetailRetryNonce);
-  const mountedRef = useRef(true);
+  const routingRetrySeqRef = useRef(0);
   const prevKbIdRef = useRef(kb.id);
+  const prevKbScopeRef = useRef(kbScope);
+  const prevKbAccessDeniedRef = useRef(Boolean(kbAccessDenied));
+  const prevCanWriteRef = useRef(canWrite);
+  const lastKbDeniedSigRef = useRef("");
+  const lastRoutingDeniedSigRef = useRef("");
+  const prevRoutingDeniedEffectiveRef = useRef(false);
   const prevInitialTabRef = useRef(initialTab);
   const prevSelectedRunIdRef = useRef(selectedRunId);
   const prevSelectedTaskIdRef = useRef(selectedTaskId);
   const prevSelectedArmRef = useRef(selectedArm);
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      initSeqRef.current += 1;
-      evalSuitesSeqRef.current += 1;
-      suiteActionSeqRef.current += 1;
-      routingHistSeqRef.current += 1;
-      routingDetailSeqRef.current += 1;
-      routingRunSeqRef.current += 1;
-      benchHistSeqRef.current += 1;
-      benchDetailSeqRef.current += 1;
-      benchRunSeqRef.current += 1;
-    };
-  }, []);
+    if (prevKbScopeRef.current === kbScope) return;
+    prevKbScopeRef.current = kbScope;
+    routingRetrySeqRef.current += 1;
+    setLocalKbDeniedScope(null);
+    setLocalRoutingDeniedScope(
+      isKbPageWriteDenied(config, kb.id) ? kbScope : null,
+    );
+    setRoutingRetrying(false);
+    setRoutingRetryError("");
+    lastKbDeniedSigRef.current = "";
+    lastRoutingDeniedSigRef.current = "";
+    prevRoutingDeniedEffectiveRef.current = false;
+  }, [kbScope, config, kb.id]);
+
+  useEffect(() => {
+    const wasDenied = prevKbAccessDeniedRef.current;
+    prevKbAccessDeniedRef.current = Boolean(kbAccessDenied);
+    if (wasDenied && !kbAccessDenied) {
+      routingRetrySeqRef.current += 1;
+      setLocalKbDeniedScope(null);
+      setLocalRoutingDeniedScope(
+        isKbPageWriteDenied(config, kb.id) ? kbScope : null,
+      );
+      setRoutingRetrying(false);
+      setRoutingRetryError("");
+      void queryClient.resetQueries({
+        queryKey: qk.kb(config, kb.id),
+        predicate: (q) =>
+          q.queryKey[3] !== "sync" && isAccessDeniedError(q.state.error),
+      });
+    }
+  }, [kbAccessDenied, queryClient, config, kb.id, kbScope]);
+
+  useEffect(() => {
+    const prev = prevCanWriteRef.current;
+    prevCanWriteRef.current = canWrite;
+    if (prev && !canWrite) {
+      routingRetrySeqRef.current += 1;
+      setLocalRoutingDeniedScope(
+        isKbPageWriteDenied(config, kb.id) ? kbScope : null,
+      );
+      setRoutingRetrying(false);
+      setRoutingRetryError("");
+      setPreviousRoutingRun(undefined);
+    } else if (!prev && canWrite) {
+      setLocalRoutingDeniedScope(
+        isKbPageWriteDenied(config, kb.id) ? kbScope : null,
+      );
+    }
+  }, [canWrite, config, kb.id, kbScope]);
 
   useEffect(
     () => () => {
-      initSeqRef.current += 1;
-      evalSuitesSeqRef.current += 1;
       suiteActionSeqRef.current += 1;
-      routingHistSeqRef.current += 1;
-      routingDetailSeqRef.current += 1;
       routingRunSeqRef.current += 1;
-      benchHistSeqRef.current += 1;
-      benchDetailSeqRef.current += 1;
       benchRunSeqRef.current += 1;
+      routingRetrySeqRef.current += 1;
     },
     [kb.id],
   );
@@ -2723,67 +2878,53 @@ export function EvalsView({
   useEffect(() => {
     if (prevKbIdRef.current === kb.id) return;
     prevKbIdRef.current = kb.id;
-    initSeqRef.current += 1;
-    evalSuitesSeqRef.current += 1;
     suiteActionSeqRef.current += 1;
-    routingHistSeqRef.current += 1;
-    routingDetailSeqRef.current += 1;
     routingRunSeqRef.current += 1;
-    benchHistSeqRef.current += 1;
-    benchDetailSeqRef.current += 1;
     benchRunSeqRef.current += 1;
+    routingRetrySeqRef.current += 1;
 
     const nextTab = initialTab ?? "routing";
     setActiveTab(nextTab);
-    setCatalog([]);
-    setEvalSuites([]);
     setEvalSuitesPage(1);
-    setEvalSuitesTotal(0);
-    setEvalSuitesPagination(null);
-    setEvalSuitesLoading(true);
-    setEvalSuitesLoaded(false);
-    setEvalSuitesRefreshing(false);
-    setEvalSuitesError("");
     setSuiteActionBusy(null);
     setQuickEvalError("");
     setRoutingPage(1);
-    setRoutingHistory(null);
-    setRoutingHistLoading(canWrite);
-    setRoutingHistLoaded(!canWrite);
-    setRoutingHistRefreshing(false);
-    setRoutingHistError("");
     setLocalRoutingRunId(nextTab === "routing" ? selectedRunId : undefined);
-    setRoutingDetailRun(null);
-    setRoutingDetailLoading(false);
-    setRoutingDetailError("");
     setPreviousRoutingRun(undefined);
     setRoutingReplaying(false);
     setRoutingMobilePane(
       nextTab === "routing" && selectedRunId ? "detail" : "list",
     );
+    setLocalKbDeniedScope(null);
+    setLocalRoutingDeniedScope(
+      isKbPageWriteDenied(config, kb.id) ? kbScope : null,
+    );
+    setRoutingRetrying(false);
+    setRoutingRetryError("");
+    lastKbDeniedSigRef.current = "";
+    lastRoutingDeniedSigRef.current = "";
+    prevRoutingDeniedEffectiveRef.current = false;
 
     setBenchPage(1);
-    setBenchHistory(null);
-    setBenchHistLoading(true);
-    setBenchHistLoaded(false);
-    setBenchHistRefreshing(false);
-    setBenchHistError("");
     setLocalBenchRunId(nextTab === "benchmark" ? selectedRunId : undefined);
     setLocalBenchTaskId(nextTab === "benchmark" ? selectedTaskId : undefined);
     setLocalBenchArm(
       nextTab === "benchmark" ? normalizeArm(selectedArm) : undefined,
     );
-    setBenchDetailRun(null);
     setCachedBenchSummary(null);
-    setBenchParentRun(undefined);
-    setBenchDetailLoading(false);
-    setBenchDetailError("");
-    setBenchDetailRestricted(null);
     setBenchRerunning(false);
     setBenchMobilePane(
       nextTab === "benchmark" && selectedRunId ? "detail" : "list",
     );
-  }, [kb.id, canWrite, initialTab, selectedRunId, selectedTaskId, selectedArm]);
+  }, [
+    kb.id,
+    kbScope,
+    config,
+    initialTab,
+    selectedRunId,
+    selectedTaskId,
+    selectedArm,
+  ]);
 
   useEffect(() => {
     const tabChanged = prevInitialTabRef.current !== initialTab;
@@ -2801,14 +2942,11 @@ export function EvalsView({
     if (nextTab === "routing") {
       if (runChanged || tabChanged) {
         setLocalRoutingRunId(selectedRunId);
-        setRoutingDetailError("");
         if (selectedRunId) setRoutingMobilePane("detail");
       }
     } else {
       if (runChanged || tabChanged) {
         setLocalBenchRunId(selectedRunId);
-        setBenchDetailError("");
-        setBenchDetailRestricted(null);
         if (selectedRunId) setBenchMobilePane("detail");
       }
       if (taskChanged || tabChanged) setLocalBenchTaskId(selectedTaskId);
@@ -2816,273 +2954,385 @@ export function EvalsView({
     }
   }, [initialTab, selectedRunId, selectedTaskId, selectedArm]);
 
-  useEffect(() => {
-    const seq = ++initSeqRef.current;
-    const sSeq = ++evalSuitesSeqRef.current;
-    const rSeq = ++routingHistSeqRef.current;
-    const bSeq = ++benchHistSeqRef.current;
+  const kbDenied = Boolean(kbAccessDenied) || localKbDeniedScope === kbScope;
 
-    if (canWrite) {
-      setRoutingHistLoading(true);
-      setRoutingHistError("");
-    } else {
-      setRoutingHistory(null);
-      setRoutingHistLoading(false);
-      setRoutingHistLoaded(true);
-      setRoutingHistError("");
+  const scenariosQuery = useQuery({
+    ...kbScenariosQuery(config, kb.id),
+    enabled: !kbDenied,
+  });
+  const scenariosTerminalError =
+    !kbDenied &&
+    scenariosQuery.isError &&
+    isTerminalAccessError(scenariosQuery.error);
+
+  useEffect(() => {
+    if (!scenariosTerminalError || isAccessDeniedError(scenariosQuery.error)) {
+      return;
     }
-    setBenchHistLoading(true);
-    setBenchHistError("");
-    setEvalSuitesLoading(true);
-    setEvalSuitesError("");
+    purgeQueryData(queryClient, qk.kbScenarios(config, kb.id));
+  }, [
+    scenariosTerminalError,
+    scenariosQuery.error,
+    scenariosQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+  ]);
 
-    void Promise.allSettled([
-      canWrite
-        ? api.getScenarioEvaluations(config, kb.id, 1)
-        : Promise.resolve(null),
-      api.listBenchmarks(config, kb.id, {
-        page: 1,
-        pageSize: BENCH_HISTORY_PAGE_SIZE,
-      }),
-      api.listScenarios(config, kb.id),
-      api.listEvalSuites(config, kb.id, {
-        page: 1,
-        pageSize: EVAL_SUITES_PAGE_SIZE,
-      }),
-    ]).then(([evalRes, benchRes, scenarioRes, suiteRes]) => {
-      if (initSeqRef.current !== seq || !mountedRef.current) return;
-
-      if (canWrite && routingHistSeqRef.current === rSeq) {
-        if (evalRes.status === "fulfilled") {
-          setRoutingHistory(evalRes.value);
-          setRoutingHistError("");
-          setRoutingHistLoaded(true);
-        } else {
-          setRoutingHistError(
-            errMsg(evalRes.reason, "无法加载四层路由评测历史"),
-          );
-        }
-        setRoutingHistLoading(false);
-        setRoutingHistRefreshing(false);
-      }
-
-      if (benchHistSeqRef.current === bSeq) {
-        if (benchRes.status === "fulfilled") {
-          setBenchHistory(benchRes.value);
-          setBenchHistError("");
-          setBenchHistLoaded(true);
-        } else {
-          setBenchHistError(
-            errMsg(benchRes.reason, "无法加载交付基准对照历史"),
-          );
-        }
-        setBenchHistLoading(false);
-        setBenchHistRefreshing(false);
-      }
-
-      if (scenarioRes.status === "fulfilled") {
-        setCatalog(scenarioRes.value.items);
-      }
-
-      if (evalSuitesSeqRef.current === sSeq) {
-        if (suiteRes.status === "fulfilled") {
-          setEvalSuites(suiteRes.value.items);
-          setEvalSuitesTotal(
-            suiteRes.value.pagination.total ?? suiteRes.value.items.length,
-          );
-          setEvalSuitesPage(
-            suiteRes.value.pagination.total === 0
-              ? 1
-              : suiteRes.value.pagination.page,
-          );
-          setEvalSuitesPagination(suiteRes.value.pagination);
-          setEvalSuitesError("");
-          setEvalSuitesLoaded(true);
-        } else {
-          setEvalSuitesError(
-            errMsg(suiteRes.reason, "无法加载已保存评测集列表"),
-          );
-        }
-        setEvalSuitesLoading(false);
-        setEvalSuitesRefreshing(false);
-      }
-    });
-  }, [config, kb.id, canWrite]);
-
-  const fetchEvalSuites = useCallback(
-    (pageNum: number, background: boolean) => {
-      const seq = ++evalSuitesSeqRef.current;
-      const requestedPage = Math.max(1, pageNum);
-      if (background) setEvalSuitesRefreshing(true);
-      else {
-        setEvalSuitesLoading(true);
-        setEvalSuitesError("");
-      }
-      const load = (targetPage: number) => {
-        void api
-          .listEvalSuites(config, kb.id, {
-            page: targetPage,
-            pageSize: EVAL_SUITES_PAGE_SIZE,
-          })
-          .then(
-            (res) => {
-              if (evalSuitesSeqRef.current !== seq || !mountedRef.current)
-                return;
-              if (res.pagination.total === 0) {
-                setEvalSuites([]);
-                setEvalSuitesTotal(0);
-                setEvalSuitesPage(1);
-                setEvalSuitesPagination({
-                  ...res.pagination,
-                  page: 1,
-                  hasPrev: false,
-                  hasNext: false,
-                });
-                setEvalSuitesLoaded(true);
-                setEvalSuitesError("");
-                setEvalSuitesLoading(false);
-                setEvalSuitesRefreshing(false);
-                return;
-              }
-              const maxPage = Math.max(1, res.pagination.totalPages);
-              if (res.items.length === 0 && targetPage > maxPage) {
-                setEvalSuitesPage(maxPage);
-                load(maxPage);
-                return;
-              }
-              setEvalSuites(res.items);
-              setEvalSuitesTotal(res.pagination.total);
-              setEvalSuitesPage(res.pagination.page);
-              setEvalSuitesPagination(res.pagination);
-              setEvalSuitesLoaded(true);
-              setEvalSuitesError("");
-              setEvalSuitesLoading(false);
-              setEvalSuitesRefreshing(false);
-            },
-            (err: unknown) => {
-              if (evalSuitesSeqRef.current !== seq || !mountedRef.current)
-                return;
-              const msg = errMsg(err, "无法加载已保存评测集列表");
-              setEvalSuitesError(msg);
-              setEvalSuitesLoading(false);
-              setEvalSuitesRefreshing(false);
-              if (background) onNotify(msg, "error");
-            },
-          );
-      };
-      load(requestedPage);
-    },
-    [config, kb.id, onNotify],
+  const catalogByPath = useMemo(
+    () =>
+      new Map(
+        (!kbDenied && !scenariosTerminalError
+          ? (scenariosQuery.data?.items ?? [])
+          : []
+        ).map((s) => [s.path, s]),
+      ),
+    [kbDenied, scenariosQuery.data, scenariosTerminalError],
   );
 
-  const fetchRoutingHistory = useCallback(
-    (pageNum: number, background: boolean) => {
-      if (!canWrite) return;
-      const seq = ++routingHistSeqRef.current;
-      if (background) setRoutingHistRefreshing(true);
-      else {
-        setRoutingHistLoading(true);
-        setRoutingHistError("");
-      }
-      void api.getScenarioEvaluations(config, kb.id, pageNum).then(
-        (res) => {
-          if (routingHistSeqRef.current !== seq || !mountedRef.current) return;
-          setRoutingHistory(res);
-          setRoutingHistLoaded(true);
-          setRoutingHistError("");
-          setRoutingHistLoading(false);
-          setRoutingHistRefreshing(false);
-        },
-        (err: unknown) => {
-          if (routingHistSeqRef.current !== seq || !mountedRef.current) return;
-          const msg = errMsg(err, "无法加载四层路由评测历史");
-          setRoutingHistError(msg);
-          setRoutingHistLoading(false);
-          setRoutingHistRefreshing(false);
-          if (background) onNotify(msg, "error");
-        },
-      );
-    },
-    [config, kb.id, canWrite, onNotify],
+  const evalSuitesParams = useMemo(
+    () => ({ page: evalSuitesPage, pageSize: EVAL_SUITES_PAGE_SIZE }),
+    [evalSuitesPage],
   );
-
-  const fetchBenchHistory = useCallback(
-    (pageNum: number, background: boolean) => {
-      const seq = ++benchHistSeqRef.current;
-      if (background) setBenchHistRefreshing(true);
-      else {
-        setBenchHistLoading(true);
-        setBenchHistError("");
-      }
-      void api
-        .listBenchmarks(config, kb.id, {
-          page: pageNum,
-          pageSize: BENCH_HISTORY_PAGE_SIZE,
-        })
-        .then(
-          (res) => {
-            if (benchHistSeqRef.current !== seq || !mountedRef.current) return;
-            setBenchHistory(res);
-            setBenchHistLoaded(true);
-            setBenchHistError("");
-            setBenchHistLoading(false);
-            setBenchHistRefreshing(false);
-          },
-          (err: unknown) => {
-            if (benchHistSeqRef.current !== seq || !mountedRef.current) return;
-            const msg = errMsg(err, "无法加载交付基准对照历史");
-            setBenchHistError(msg);
-            setBenchHistLoading(false);
-            setBenchHistRefreshing(false);
-            if (background) onNotify(msg, "error");
-          },
-        );
-    },
-    [config, kb.id, onNotify],
-  );
+  const evalSuitesQuery = useQuery({
+    ...kbEvalSuitesQuery(config, kb.id, evalSuitesParams),
+    enabled: !kbDenied,
+  });
+  const evalSuitesTerminalError =
+    !kbDenied &&
+    evalSuitesQuery.isError &&
+    isTerminalAccessError(evalSuitesQuery.error);
 
   useEffect(() => {
-    if (routingHistAttempt > 0) fetchRoutingHistory(routingPage, false);
-  }, [fetchRoutingHistory, routingPage, routingHistAttempt]);
+    if (
+      !evalSuitesTerminalError ||
+      isAccessDeniedError(evalSuitesQuery.error)
+    ) {
+      return;
+    }
+    purgeQueryData(
+      queryClient,
+      qk.kbEvalSuites(config, kb.id, evalSuitesParams),
+    );
+  }, [
+    evalSuitesTerminalError,
+    evalSuitesQuery.error,
+    evalSuitesQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+    evalSuitesParams,
+  ]);
 
   useEffect(() => {
-    if (benchHistAttempt > 0) fetchBenchHistory(benchPage, false);
-  }, [fetchBenchHistory, benchPage, benchHistAttempt]);
+    const res = evalSuitesQuery.data;
+    if (!res || kbDenied || evalSuitesTerminalError) return;
+    if (res.pagination.total === 0) {
+      if (evalSuitesPage !== 1) setEvalSuitesPage(1);
+      return;
+    }
+    const maxPage = Math.max(1, res.pagination.totalPages);
+    if (res.items.length === 0 && evalSuitesPage > maxPage) {
+      setEvalSuitesPage(maxPage);
+    }
+  }, [evalSuitesQuery.data, kbDenied, evalSuitesTerminalError, evalSuitesPage]);
 
-  const routingItems = useMemo(() => {
-    const base = routingHistory?.items ?? [];
+  const evalSuitesData =
+    !kbDenied && !evalSuitesTerminalError ? evalSuitesQuery.data : undefined;
+  const evalSuites = useMemo(
+    () => evalSuitesData?.items ?? [],
+    [evalSuitesData],
+  );
+  const evalSuitesTotal = evalSuitesData?.pagination.total ?? 0;
+  const evalSuitesPagination = evalSuitesData?.pagination ?? null;
+  const evalSuitesLoaded = evalSuitesData !== undefined;
+  const evalSuitesLoading =
+    !kbDenied &&
+    (evalSuitesQuery.isPending ||
+      (!evalSuitesData && evalSuitesQuery.isFetching));
+  const evalSuitesRefreshing =
+    !kbDenied && evalSuitesLoaded && evalSuitesQuery.isFetching;
+  const evalSuitesError =
+    !kbDenied && evalSuitesQuery.isError
+      ? errMsg(evalSuitesQuery.error, "无法加载已保存评测集列表")
+      : "";
+  const evalSuitesRefreshError =
+    evalSuitesError && !evalSuitesTerminalError && evalSuites.length > 0
+      ? evalSuitesError
+      : "";
+  const suiteNameById = useMemo(
+    () => new Map(evalSuites.map((s) => [s.id, s.name])),
+    [evalSuites],
+  );
+
+  const routingHistoryQuery = useQuery({
+    ...kbScenarioEvaluationsQuery(config, kb.id, routingPage),
+    enabled: canWrite && !kbDenied,
+  });
+  const routingHistTerminalError =
+    canWrite &&
+    !kbDenied &&
+    routingHistoryQuery.isError &&
+    isTerminalAccessError(routingHistoryQuery.error);
+
+  useEffect(() => {
     if (
-      routingDetailRun?.id &&
-      routingDetailRun.kbId === kb.id &&
-      !base.some((item) => item.id === routingDetailRun.id)
-    )
-      return [routingDetailRun, ...base];
-    return base;
-  }, [routingHistory, routingDetailRun, kb.id]);
+      !routingHistTerminalError ||
+      isAccessDeniedError(routingHistoryQuery.error)
+    ) {
+      return;
+    }
+    purgeQueryData(
+      queryClient,
+      qk.kbScenarioEvaluations(config, kb.id, routingPage),
+    );
+  }, [
+    routingHistTerminalError,
+    routingHistoryQuery.error,
+    routingHistoryQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+    routingPage,
+  ]);
 
-  const benchItems = useMemo(() => {
-    const base = benchHistory?.items ?? [];
-    if (
-      benchDetailRun &&
-      benchDetailRun.kbId === kb.id &&
-      !base.some((item) => item.id === benchDetailRun.id)
-    )
-      return [benchDetailRun, ...base];
-    return base;
-  }, [benchHistory, benchDetailRun, kb.id]);
+  const routingHistDeniedActive =
+    canWrite &&
+    !kbDenied &&
+    !routingHistoryQuery.isFetching &&
+    isAccessDeniedError(routingHistoryQuery.error);
 
-  const benchItemsRef = useRef(benchItems);
-  benchItemsRef.current = benchItems;
-
+  const persistedPageWriteDenied = useSyncExternalStore(
+    subscribeKbPageWriteDenied,
+    () => isKbPageWriteDenied(config, kb.id),
+    () => false,
+  );
+  const baseRoutingItems =
+    canWrite &&
+    !kbDenied &&
+    !routingHistDeniedActive &&
+    localRoutingDeniedScope !== kbScope &&
+    !persistedPageWriteDenied &&
+    !routingHistTerminalError
+      ? (routingHistoryQuery.data?.items ?? [])
+      : [];
   const effectiveRoutingRunId =
     localRoutingRunId ??
     (activeTab === "routing" ? selectedRunId : undefined) ??
-    routingItems[0]?.id;
+    baseRoutingItems[0]?.id;
 
-  const defaultBenchRunId = canWrite
-    ? benchItems[0]?.id
-    : (benchItems.find((item) => !isSuiteBackedBenchmark(item))?.id ??
-      benchItems[0]?.id);
+  const routingDetailCachedState =
+    canWrite && !kbDenied && effectiveRoutingRunId
+      ? queryClient.getQueryState(
+          qk.kbScenarioEvaluation(config, kb.id, effectiveRoutingRunId),
+        )
+      : undefined;
+  const routingDetailCachedError =
+    routingDetailCachedState?.fetchStatus !== "fetching"
+      ? routingDetailCachedState?.error
+      : undefined;
+  const routingAccessDenied =
+    canWrite &&
+    !kbDenied &&
+    (localRoutingDeniedScope === kbScope ||
+      persistedPageWriteDenied ||
+      routingHistDeniedActive ||
+      isAccessDeniedError(routingDetailCachedError));
+
+  const routingHistory =
+    canWrite && !kbDenied && !routingAccessDenied && !routingHistTerminalError
+      ? routingHistoryQuery.data
+      : undefined;
+  const routingHistLoaded =
+    !canWrite ||
+    (!kbDenied && !routingAccessDenied && routingHistory !== undefined);
+  const routingHistLoading =
+    canWrite &&
+    !kbDenied &&
+    !routingAccessDenied &&
+    (routingHistoryQuery.isPending ||
+      (!routingHistory && routingHistoryQuery.isFetching));
+  const routingHistRefreshing =
+    canWrite &&
+    !kbDenied &&
+    !routingAccessDenied &&
+    routingHistLoaded &&
+    routingHistoryQuery.isFetching;
+  const routingHistError =
+    canWrite && !kbDenied && !routingAccessDenied && routingHistoryQuery.isError
+      ? errMsg(routingHistoryQuery.error, "无法加载四层路由评测历史")
+      : "";
+
+  const benchHistoryParams = useMemo(
+    () => ({ page: benchPage, pageSize: BENCH_HISTORY_PAGE_SIZE }),
+    [benchPage],
+  );
+  const benchHistoryQuery = useQuery({
+    ...kbBenchmarksQuery(config, kb.id, benchHistoryParams),
+    enabled: !kbDenied,
+  });
+  const benchHistDeniedActive =
+    kbDenied ||
+    (!benchHistoryQuery.isFetching &&
+      isAccessDeniedError(benchHistoryQuery.error));
+  const benchHistTerminalError =
+    !kbDenied &&
+    benchHistoryQuery.isError &&
+    isTerminalAccessError(benchHistoryQuery.error);
+
+  useEffect(() => {
+    if (
+      !benchHistTerminalError ||
+      isAccessDeniedError(benchHistoryQuery.error)
+    ) {
+      return;
+    }
+    purgeQueryData(
+      queryClient,
+      qk.kbBenchmarks(config, kb.id, benchHistoryParams),
+    );
+  }, [
+    benchHistTerminalError,
+    benchHistoryQuery.error,
+    benchHistoryQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+    benchHistoryParams,
+  ]);
+
+  const benchHistory =
+    !benchHistDeniedActive && !benchHistTerminalError
+      ? benchHistoryQuery.data
+      : undefined;
+  const benchHistLoaded = benchHistory !== undefined;
+  const benchHistLoading =
+    !benchHistDeniedActive &&
+    (benchHistoryQuery.isPending ||
+      (!benchHistory && benchHistoryQuery.isFetching));
+  const benchHistRefreshing =
+    !benchHistDeniedActive && benchHistLoaded && benchHistoryQuery.isFetching;
+  const benchHistError =
+    !benchHistDeniedActive && benchHistoryQuery.isError
+      ? errMsg(benchHistoryQuery.error, "无法加载交付基准对照历史")
+      : "";
+
+  const routingDetailEnabled =
+    canWrite &&
+    !kbDenied &&
+    !routingAccessDenied &&
+    Boolean(effectiveRoutingRunId);
+  const routingDetailQuery = useQuery({
+    ...kbScenarioEvaluationQuery(config, kb.id, effectiveRoutingRunId ?? ""),
+    enabled: routingDetailEnabled,
+  });
+  const routingDetailTerminalError =
+    canWrite &&
+    !kbDenied &&
+    Boolean(effectiveRoutingRunId) &&
+    routingDetailQuery.isError &&
+    isTerminalAccessError(routingDetailQuery.error);
+
+  useEffect(() => {
+    if (
+      !routingDetailTerminalError ||
+      !effectiveRoutingRunId ||
+      isAccessDeniedError(routingDetailQuery.error)
+    ) {
+      return;
+    }
+    purgeQueryData(
+      queryClient,
+      qk.kbScenarioEvaluation(config, kb.id, effectiveRoutingRunId),
+    );
+  }, [
+    routingDetailTerminalError,
+    effectiveRoutingRunId,
+    routingDetailQuery.error,
+    routingDetailQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+  ]);
+
+  const routingDetailForbidden =
+    canWrite &&
+    !kbDenied &&
+    Boolean(effectiveRoutingRunId) &&
+    !routingDetailQuery.isFetching &&
+    isAccessDeniedError(routingDetailQuery.error);
+  const routingAccessDeniedEffective =
+    routingAccessDenied || routingDetailForbidden;
+  const effectiveCanWrite = canWrite && !routingAccessDeniedEffective;
+
+  const displayedRoutingRun =
+    routingDetailEnabled &&
+    !routingAccessDeniedEffective &&
+    !routingDetailTerminalError &&
+    routingDetailQuery.data?.kbId === kb.id &&
+    routingDetailQuery.data.id === effectiveRoutingRunId
+      ? routingDetailQuery.data
+      : null;
+
+  const routingItems = useMemo(() => {
+    if (kbDenied || routingAccessDeniedEffective) return [];
+    const base = routingHistory?.items ?? [];
+    if (
+      displayedRoutingRun?.id &&
+      displayedRoutingRun.kbId === kb.id &&
+      !base.some((item) => item.id === displayedRoutingRun.id)
+    )
+      return [displayedRoutingRun, ...base];
+    return base;
+  }, [
+    kbDenied,
+    routingAccessDeniedEffective,
+    routingHistory,
+    displayedRoutingRun,
+    kb.id,
+  ]);
+
+  const routingHistRefreshError =
+    routingHistError && !routingHistTerminalError && Boolean(routingHistory)
+      ? routingHistError
+      : "";
+
+  const routingDetailRawError =
+    routingDetailEnabled &&
+    !routingAccessDeniedEffective &&
+    routingDetailQuery.isError
+      ? errMsg(
+          routingDetailQuery.error,
+          "无法加载该路由评测记录，可能不存在或当前账号无权访问",
+        )
+      : "";
+  const routingDetailBlockingError =
+    routingDetailRawError &&
+    (routingDetailTerminalError || !displayedRoutingRun)
+      ? routingDetailRawError
+      : "";
+  const routingDetailRefreshError =
+    routingDetailRawError &&
+    !routingDetailTerminalError &&
+    Boolean(displayedRoutingRun)
+      ? routingDetailRawError
+      : "";
+  const routingDetailPending = Boolean(
+    routingDetailEnabled &&
+    !routingAccessDeniedEffective &&
+    !displayedRoutingRun &&
+    !routingDetailBlockingError &&
+    (routingDetailQuery.isPending || routingDetailQuery.isFetching),
+  );
+
+  const baseBenchItems = useMemo(
+    () => benchHistory?.items ?? [],
+    [benchHistory],
+  );
+  const defaultBenchRunId = effectiveCanWrite
+    ? baseBenchItems[0]?.id
+    : (baseBenchItems.find((item) => !isSuiteBackedBenchmark(item))?.id ??
+      baseBenchItems[0]?.id);
 
   const effectiveBenchRunId =
     localBenchRunId ??
@@ -3092,331 +3342,830 @@ export function EvalsView({
   const liveBenchSummary = useMemo(
     () =>
       effectiveBenchRunId
-        ? (benchItems.find((item) => item.id === effectiveBenchRunId) ?? null)
+        ? (baseBenchItems.find((item) => item.id === effectiveBenchRunId) ??
+          null)
         : null,
-    [benchItems, effectiveBenchRunId],
+    [baseBenchItems, effectiveBenchRunId],
   );
 
   useEffect(() => {
     if (liveBenchSummary) setCachedBenchSummary(liveBenchSummary);
   }, [liveBenchSummary]);
 
-  const selectedBenchSummary =
+  const knownBenchSummary =
     liveBenchSummary ??
-    (cachedBenchSummary &&
+    (!benchHistDeniedActive &&
+    !benchHistTerminalError &&
+    cachedBenchSummary &&
     cachedBenchSummary.kbId === kb.id &&
     cachedBenchSummary.id === effectiveBenchRunId
       ? cachedBenchSummary
       : null);
 
+  const benchSummaryScanKey = useMemo(
+    () =>
+      [
+        ...qk.kbBenchmarks(config, kb.id),
+        "summary-scan",
+        effectiveBenchRunId ?? "",
+      ] as const,
+    [config, kb.id, effectiveBenchRunId],
+  );
+  const benchHistTransientError =
+    !benchHistDeniedActive &&
+    benchHistoryQuery.isError &&
+    !benchHistTerminalError;
+  const benchSummaryScanCached =
+    !effectiveCanWrite &&
+    !benchHistDeniedActive &&
+    !benchHistTerminalError &&
+    effectiveBenchRunId
+      ? queryClient.getQueryData<
+          Awaited<ReturnType<typeof scanBenchmarkSummary>>
+        >(benchSummaryScanKey)
+      : undefined;
+  const hasScannedSummaryCached =
+    benchSummaryScanCached?.status === "found" &&
+    benchSummaryScanCached.summary.id === effectiveBenchRunId &&
+    benchSummaryScanCached.summary.kbId === kb.id;
+  const viewerScanAllowed =
+    benchHistLoaded || benchHistTransientError || hasScannedSummaryCached;
+
+  const viewerNeedsSummaryWait =
+    !effectiveCanWrite &&
+    !benchHistDeniedActive &&
+    Boolean(effectiveBenchRunId) &&
+    !knownBenchSummary &&
+    !viewerScanAllowed &&
+    !benchHistTerminalError;
+  const viewerScanNeeded =
+    !effectiveCanWrite &&
+    !benchHistDeniedActive &&
+    Boolean(effectiveBenchRunId) &&
+    !knownBenchSummary &&
+    viewerScanAllowed;
+  const benchSummaryScanQuery = useQuery({
+    queryKey: benchSummaryScanKey,
+    enabled: viewerScanNeeded,
+    staleTime: 1_200,
+    queryFn: ({ signal }) =>
+      scanBenchmarkSummary(
+        queryClient,
+        config,
+        kb.id,
+        effectiveBenchRunId ?? "",
+        signal,
+      ),
+  });
+  const benchSummaryScanTerminalError =
+    viewerScanNeeded &&
+    benchSummaryScanQuery.isError &&
+    isTerminalAccessError(benchSummaryScanQuery.error);
+
+  useEffect(() => {
+    if (
+      !benchSummaryScanTerminalError ||
+      isAccessDeniedError(benchSummaryScanQuery.error)
+    ) {
+      return;
+    }
+    purgeQueryData(queryClient, benchSummaryScanKey);
+  }, [
+    benchSummaryScanTerminalError,
+    benchSummaryScanQuery.error,
+    benchSummaryScanQuery.errorUpdatedAt,
+    queryClient,
+    benchSummaryScanKey,
+  ]);
+
+  const scannedBenchSummary =
+    viewerScanNeeded &&
+    !benchSummaryScanTerminalError &&
+    benchSummaryScanQuery.data?.status === "found" &&
+    benchSummaryScanQuery.data.summary.id === effectiveBenchRunId &&
+    benchSummaryScanQuery.data.summary.kbId === kb.id
+      ? benchSummaryScanQuery.data.summary
+      : null;
+
+  const benchSummaryScanRefreshError =
+    viewerScanNeeded &&
+    benchSummaryScanQuery.isError &&
+    !benchSummaryScanTerminalError &&
+    Boolean(benchSummaryScanQuery.data)
+      ? errMsg(
+          benchSummaryScanQuery.error,
+          "无法刷新基准摘要索引，当前保留上次内容",
+        )
+      : "";
+
+  const selectedBenchSummary = !benchHistDeniedActive
+    ? (knownBenchSummary ?? scannedBenchSummary)
+    : null;
+
   const displayedSuiteBackedSummary =
-    !canWrite &&
+    !effectiveCanWrite &&
     selectedBenchSummary &&
     isSuiteBackedBenchmark(selectedBenchSummary)
       ? selectedBenchSummary
       : null;
 
-  const viewerSuiteBacked = Boolean(displayedSuiteBackedSummary);
-  const viewerNeedsSummaryWait =
-    !canWrite && !selectedBenchSummary && !benchHistLoaded;
-  const viewerScanNeeded = !canWrite && !selectedBenchSummary;
-  const benchDetailRestriction =
-    !canWrite &&
+  const benchDetailEnabled =
+    !benchHistDeniedActive &&
+    Boolean(effectiveBenchRunId) &&
     !displayedSuiteBackedSummary &&
-    effectiveBenchRunId &&
-    benchDetailRestricted?.runId === effectiveBenchRunId
-      ? benchDetailRestricted
-      : null;
-  const benchDetailForbidden = benchDetailRestriction !== null;
+    !viewerNeedsSummaryWait &&
+    (effectiveCanWrite || Boolean(selectedBenchSummary));
 
-  const displayedRoutingRun =
-    routingDetailRun &&
-    routingDetailRun.kbId === kb.id &&
-    (!effectiveRoutingRunId || routingDetailRun.id === effectiveRoutingRunId)
-      ? routingDetailRun
-      : null;
-
-  const displayedBenchRun =
-    !displayedSuiteBackedSummary &&
-    benchDetailRun &&
-    benchDetailRun.kbId === kb.id &&
-    (!effectiveBenchRunId || benchDetailRun.id === effectiveBenchRunId) &&
-    (canWrite || !isSuiteBackedBenchmark(benchDetailRun))
-      ? benchDetailRun
-      : null;
-
-  const routingDetailPending = Boolean(
-    routingDetailLoading ||
-    (canWrite &&
-      effectiveRoutingRunId &&
-      !displayedRoutingRun &&
-      !routingDetailError),
-  );
-
-  const benchDetailPending = Boolean(
-    !displayedSuiteBackedSummary &&
-    !benchDetailForbidden &&
-    (benchDetailLoading ||
-      (effectiveBenchRunId && !displayedBenchRun && !benchDetailError)),
-  );
+  const benchDetailQuery = useQuery({
+    ...kbBenchmarkQuery(config, kb.id, effectiveBenchRunId ?? ""),
+    enabled: benchDetailEnabled,
+  });
+  const benchDetailTerminalError =
+    !benchHistDeniedActive &&
+    Boolean(effectiveBenchRunId) &&
+    benchDetailQuery.isError &&
+    isTerminalAccessError(benchDetailQuery.error);
 
   useEffect(() => {
-    const isRetry =
-      routingDetailRetryNonce !== prevRoutingRetryNonceRef.current;
-    prevRoutingRetryNonceRef.current = routingDetailRetryNonce;
-    if (!canWrite) {
-      routingDetailSeqRef.current += 1;
-      setRoutingDetailRun(null);
-      setRoutingDetailLoading(false);
-      setRoutingDetailError("");
-      return;
-    }
-    if (!effectiveRoutingRunId) {
-      routingDetailSeqRef.current += 1;
-      setRoutingDetailRun(null);
-      setRoutingDetailError("");
-      setRoutingDetailLoading(false);
-      return;
-    }
-    if (
-      !isRetry &&
-      routingDetailRunRef.current?.id === effectiveRoutingRunId &&
-      routingDetailRunRef.current.kbId === kb.id
-    ) {
-      routingDetailSeqRef.current += 1;
-      setRoutingDetailError("");
-      setRoutingDetailLoading(false);
-      return;
-    }
-    const seq = ++routingDetailSeqRef.current;
-    setRoutingDetailError("");
-    setRoutingDetailLoading(true);
-    void api.getScenarioEvaluation(config, kb.id, effectiveRoutingRunId).then(
-      (loaded) => {
-        if (routingDetailSeqRef.current !== seq || !mountedRef.current) return;
-        setRoutingDetailRun(loaded);
-        setRoutingDetailError("");
-        setRoutingDetailLoading(false);
-      },
-      (err: unknown) => {
-        if (routingDetailSeqRef.current !== seq || !mountedRef.current) return;
-        setRoutingDetailRun(null);
-        setRoutingDetailError(
-          errMsg(err, "无法加载该路由评测记录，可能不存在或当前账号无权访问"),
-        );
-        setRoutingDetailLoading(false);
-      },
+    if (!benchDetailTerminalError || !effectiveBenchRunId) return;
+    purgeQueryData(
+      queryClient,
+      qk.kbBenchmark(config, kb.id, effectiveBenchRunId),
     );
-  }, [config, kb.id, effectiveRoutingRunId, canWrite, routingDetailRetryNonce]);
-
-  useEffect(() => {
-    const isRetry = benchDetailRetryNonce !== prevBenchRetryNonceRef.current;
-    prevBenchRetryNonceRef.current = benchDetailRetryNonce;
-    if (!effectiveBenchRunId) {
-      benchDetailSeqRef.current += 1;
-      setBenchDetailRun(null);
-      setBenchParentRun(undefined);
-      setBenchDetailError("");
-      setBenchDetailRestricted(null);
-      setBenchDetailLoading(false);
-      return;
-    }
-    if (viewerSuiteBacked) {
-      benchDetailSeqRef.current += 1;
-      setBenchDetailRun(null);
-      setBenchParentRun(undefined);
-      setBenchDetailError("");
-      setBenchDetailRestricted(null);
-      setBenchDetailLoading(false);
-      return;
-    }
-    if (viewerNeedsSummaryWait) {
-      benchDetailSeqRef.current += 1;
-      setBenchDetailLoading(false);
-      return;
-    }
-    if (
-      !isRetry &&
-      benchDetailRunRef.current?.id === effectiveBenchRunId &&
-      benchDetailRunRef.current.kbId === kb.id &&
-      (canWrite || !isSuiteBackedBenchmark(benchDetailRunRef.current))
-    ) {
-      benchDetailSeqRef.current += 1;
-      setBenchDetailError("");
-      setBenchDetailRestricted(null);
-      setBenchDetailLoading(false);
-      return;
-    }
-    const seq = ++benchDetailSeqRef.current;
-    const isCurrent = () =>
-      benchDetailSeqRef.current === seq && mountedRef.current;
-
-    const loadBenchmarkDetail = () => {
-      void api.getBenchmark(config, kb.id, effectiveBenchRunId).then(
-        (loaded) => {
-          if (!isCurrent()) return;
-          setBenchDetailRun(loaded);
-          setBenchDetailError("");
-          setBenchDetailRestricted(null);
-          setBenchDetailLoading(false);
-          if (!loaded.parentRunId) {
-            setBenchParentRun(undefined);
-            return;
-          }
-          const parentRunId = loaded.parentRunId;
-          const fetchParent = () => {
-            void api.getBenchmark(config, kb.id, parentRunId).then(
-              (parent) => {
-                if (!isCurrent()) return;
-                setBenchParentRun(parent);
-              },
-              () => {
-                if (!isCurrent()) return;
-                setBenchParentRun(undefined);
-              },
-            );
-          };
-          if (canWrite) {
-            fetchParent();
-            return;
-          }
-          const knownParent =
-            benchItemsRef.current.find((item) => item.id === parentRunId) ??
-            (cachedBenchSummaryRef.current?.kbId === kb.id &&
-            cachedBenchSummaryRef.current.id === parentRunId
-              ? cachedBenchSummaryRef.current
-              : undefined);
-          if (knownParent) {
-            if (isSuiteBackedBenchmark(knownParent)) {
-              setBenchParentRun(undefined);
-            } else {
-              fetchParent();
-            }
-            return;
-          }
-          void scanBenchmarkSummary(config, kb.id, parentRunId, isCurrent).then(
-            (scan) => {
-              if (!isCurrent()) return;
-              if (
-                scan.status === "found" &&
-                !isSuiteBackedBenchmark(scan.summary)
-              ) {
-                fetchParent();
-              } else {
-                setBenchParentRun(undefined);
-              }
-            },
-            () => {
-              if (!isCurrent()) return;
-              setBenchParentRun(undefined);
-            },
-          );
-        },
-        (err: unknown) => {
-          if (!isCurrent()) return;
-          setBenchDetailRun(null);
-          setBenchParentRun(undefined);
-          if (!canWrite && isForbiddenError(err)) {
-            setBenchDetailRestricted({
-              runId: effectiveBenchRunId,
-              reason: "forbidden",
-            });
-            setBenchDetailError("");
-          } else {
-            setBenchDetailRestricted(null);
-            setBenchDetailError(
-              errMsg(
-                err,
-                "无法加载该交付基准记录，可能不存在或当前账号无权访问",
-              ),
-            );
-          }
-          setBenchDetailLoading(false);
-        },
-      );
-    };
-
-    setBenchDetailError("");
-    setBenchDetailRestricted(null);
-    setBenchDetailLoading(true);
-
-    if (viewerScanNeeded) {
-      void scanBenchmarkSummary(
-        config,
-        kb.id,
-        effectiveBenchRunId,
-        isCurrent,
-      ).then(
-        (scan) => {
-          if (!isCurrent()) return;
-          if (scan.status === "cancelled") return;
-          if (scan.status === "found") {
-            setCachedBenchSummary(scan.summary);
-            if (isSuiteBackedBenchmark(scan.summary)) {
-              setBenchDetailRun(null);
-              setBenchParentRun(undefined);
-              setBenchDetailError("");
-              setBenchDetailRestricted(null);
-              setBenchDetailLoading(false);
-            }
-            return;
-          }
-          if (scan.status === "not_found") {
-            setBenchDetailRun(null);
-            setBenchParentRun(undefined);
-            setBenchDetailRestricted(null);
-            setBenchDetailError(
-              "未找到该交付基准记录，可能已被删除或不属于当前知识库",
-            );
-            setBenchDetailLoading(false);
-            return;
-          }
-          setBenchDetailRun(null);
-          setBenchParentRun(undefined);
-          setBenchDetailError("");
-          setBenchDetailRestricted({
-            runId: effectiveBenchRunId,
-            reason: "scan_limit",
-            scannedCount: scan.scannedCount,
-          });
-          setBenchDetailLoading(false);
-        },
-        (err: unknown) => {
-          if (!isCurrent()) return;
-          setBenchDetailRun(null);
-          setBenchParentRun(undefined);
-          if (isForbiddenError(err)) {
-            setBenchDetailRestricted({
-              runId: effectiveBenchRunId,
-              reason: "forbidden",
-            });
-            setBenchDetailError("");
-          } else {
-            setBenchDetailRestricted(null);
-            setBenchDetailError(
-              errMsg(
-                err,
-                "无法加载该交付基准记录，可能不存在或当前账号无权访问",
-              ),
-            );
-          }
-          setBenchDetailLoading(false);
-        },
-      );
-      return;
-    }
-
-    loadBenchmarkDetail();
   }, [
+    benchDetailTerminalError,
+    effectiveBenchRunId,
+    benchDetailQuery.errorUpdatedAt,
+    queryClient,
     config,
     kb.id,
-    canWrite,
-    effectiveBenchRunId,
-    viewerSuiteBacked,
-    viewerNeedsSummaryWait,
-    viewerScanNeeded,
-    benchDetailRetryNonce,
   ]);
+
+  const displayedBenchRun =
+    benchDetailEnabled &&
+    !benchDetailTerminalError &&
+    benchDetailQuery.data?.kbId === kb.id &&
+    benchDetailQuery.data.id === effectiveBenchRunId &&
+    (effectiveCanWrite || !isSuiteBackedBenchmark(benchDetailQuery.data))
+      ? benchDetailQuery.data
+      : null;
+
+  const benchDetailProvesSuiteBacked = Boolean(
+    (selectedBenchSummary && isSuiteBackedBenchmark(selectedBenchSummary)) ||
+    (benchDetailQuery.data && isSuiteBackedBenchmark(benchDetailQuery.data)),
+  );
+  const benchDetailProvesOrdinary = Boolean(
+    (selectedBenchSummary && !isSuiteBackedBenchmark(selectedBenchSummary)) ||
+    (benchDetailQuery.data && !isSuiteBackedBenchmark(benchDetailQuery.data)),
+  );
+  const benchDetail403IsKbDenied = benchDetailProvesOrdinary;
+  const benchDetail403IsPageWriteDenied =
+    benchDetailProvesSuiteBacked || !benchDetailProvesOrdinary;
+
+  const benchItems = useMemo(() => {
+    if (benchHistDeniedActive) return [];
+    const base = benchHistory?.items ?? [];
+    if (
+      displayedBenchRun &&
+      displayedBenchRun.kbId === kb.id &&
+      !base.some((item) => item.id === displayedBenchRun.id)
+    )
+      return [displayedBenchRun, ...base];
+    return base;
+  }, [benchHistDeniedActive, benchHistory, displayedBenchRun, kb.id]);
+
+  const benchHistRefreshError =
+    benchHistError && !benchHistTerminalError && Boolean(benchHistory)
+      ? benchHistError
+      : "";
+
+  const benchDetailRestriction:
+    | { runId: string; reason: "forbidden" }
+    | { runId: string; reason: "scan_limit"; scannedCount: number }
+    | null = (() => {
+    if (
+      effectiveCanWrite ||
+      benchHistDeniedActive ||
+      displayedSuiteBackedSummary ||
+      !effectiveBenchRunId
+    ) {
+      return null;
+    }
+    if (
+      viewerScanNeeded &&
+      !benchSummaryScanTerminalError &&
+      benchSummaryScanQuery.data?.status === "limit_reached"
+    ) {
+      return {
+        runId: effectiveBenchRunId,
+        reason: "scan_limit",
+        scannedCount: benchSummaryScanQuery.data.scannedCount,
+      };
+    }
+    if (
+      !benchDetailProvesOrdinary &&
+      !benchDetailQuery.isFetching &&
+      benchDetailQuery.isError &&
+      isForbiddenError(benchDetailQuery.error)
+    ) {
+      return { runId: effectiveBenchRunId, reason: "forbidden" };
+    }
+    return null;
+  })();
+
+  const benchDetailForbidden = benchDetailRestriction !== null;
+
+  const benchDetailBlockingError = (() => {
+    if (
+      benchHistDeniedActive ||
+      benchDetailForbidden ||
+      displayedSuiteBackedSummary
+    ) {
+      return "";
+    }
+    if (viewerScanNeeded && !selectedBenchSummary) {
+      if (
+        benchSummaryScanQuery.isError &&
+        (benchSummaryScanTerminalError || !benchSummaryScanQuery.data)
+      ) {
+        return errMsg(
+          benchSummaryScanQuery.error,
+          "无法加载该交付基准记录，可能不存在或当前账号无权访问",
+        );
+      }
+      if (benchSummaryScanQuery.data?.status === "not_found") {
+        return "未找到该交付基准记录，可能已被删除或不属于当前知识库";
+      }
+    }
+    if (
+      benchDetailEnabled &&
+      benchDetailQuery.isError &&
+      (benchDetailTerminalError || !displayedBenchRun)
+    ) {
+      return errMsg(
+        benchDetailQuery.error,
+        "无法加载该交付基准记录，可能不存在或当前账号无权访问",
+      );
+    }
+    return "";
+  })();
+
+  const benchDetailRefreshError =
+    benchDetailEnabled &&
+    benchDetailQuery.isError &&
+    !benchDetailTerminalError &&
+    Boolean(displayedBenchRun)
+      ? errMsg(
+          benchDetailQuery.error,
+          "无法加载该交付基准记录，可能不存在或当前账号无权访问",
+        )
+      : "";
+
+  const benchDetailPending = Boolean(
+    !benchHistDeniedActive &&
+    !displayedSuiteBackedSummary &&
+    !benchDetailForbidden &&
+    !benchDetailBlockingError &&
+    ((viewerScanNeeded &&
+      !selectedBenchSummary &&
+      (benchSummaryScanQuery.isPending || benchSummaryScanQuery.isFetching)) ||
+      (benchDetailEnabled &&
+        !displayedBenchRun &&
+        (benchDetailQuery.isPending || benchDetailQuery.isFetching))),
+  );
+
+  const parentRunId = displayedBenchRun?.parentRunId ?? undefined;
+  const knownParentSummary = useMemo(() => {
+    if (!parentRunId || benchHistDeniedActive) return undefined;
+    return (
+      benchItems.find((item) => item.id === parentRunId) ??
+      (!benchHistTerminalError &&
+      cachedBenchSummary?.kbId === kb.id &&
+      cachedBenchSummary.id === parentRunId
+        ? cachedBenchSummary
+        : undefined)
+    );
+  }, [
+    benchItems,
+    benchHistDeniedActive,
+    benchHistTerminalError,
+    cachedBenchSummary,
+    kb.id,
+    parentRunId,
+  ]);
+
+  const parentScanNeeded =
+    !effectiveCanWrite &&
+    !benchHistDeniedActive &&
+    Boolean(parentRunId) &&
+    !knownParentSummary;
+  const parentSummaryScanKey = useMemo(
+    () =>
+      [
+        ...qk.kbBenchmarks(config, kb.id),
+        "summary-scan",
+        parentRunId ?? "",
+      ] as const,
+    [config, kb.id, parentRunId],
+  );
+  const parentSummaryScanQuery = useQuery({
+    queryKey: parentSummaryScanKey,
+    enabled: parentScanNeeded,
+    staleTime: 1_200,
+    queryFn: ({ signal }) =>
+      scanBenchmarkSummary(
+        queryClient,
+        config,
+        kb.id,
+        parentRunId ?? "",
+        signal,
+      ),
+  });
+  const parentSummaryScanTerminalError =
+    parentScanNeeded &&
+    parentSummaryScanQuery.isError &&
+    isTerminalAccessError(parentSummaryScanQuery.error);
+
+  useEffect(() => {
+    if (
+      !parentSummaryScanTerminalError ||
+      isAccessDeniedError(parentSummaryScanQuery.error)
+    ) {
+      return;
+    }
+    purgeQueryData(queryClient, parentSummaryScanKey);
+  }, [
+    parentSummaryScanTerminalError,
+    parentSummaryScanQuery.error,
+    parentSummaryScanQuery.errorUpdatedAt,
+    queryClient,
+    parentSummaryScanKey,
+  ]);
+
+  const resolvedParentSummary =
+    knownParentSummary ??
+    (parentScanNeeded &&
+    !parentSummaryScanTerminalError &&
+    parentSummaryScanQuery.data?.status === "found" &&
+    parentSummaryScanQuery.data.summary.id === parentRunId &&
+    parentSummaryScanQuery.data.summary.kbId === kb.id
+      ? parentSummaryScanQuery.data.summary
+      : undefined);
+  const parentSummaryScanDenied =
+    parentScanNeeded &&
+    !parentSummaryScanQuery.isFetching &&
+    isAccessDeniedError(parentSummaryScanQuery.error);
+  const parentSummaryScanError =
+    parentScanNeeded &&
+    parentSummaryScanQuery.isError &&
+    !parentSummaryScanQuery.isFetching &&
+    !parentSummaryScanDenied
+      ? errMsg(
+          parentSummaryScanQuery.error,
+          parentSummaryScanQuery.data
+            ? "无法刷新父运行摘要，当前保留上次内容"
+            : "无法加载父运行摘要",
+        )
+      : "";
+  const parentDetailEnabled =
+    !benchHistDeniedActive &&
+    Boolean(parentRunId) &&
+    (effectiveCanWrite ||
+      (Boolean(resolvedParentSummary) &&
+        !isSuiteBackedBenchmark(resolvedParentSummary)));
+  const benchParentQuery = useQuery({
+    ...kbBenchmarkQuery(config, kb.id, parentRunId ?? ""),
+    enabled: parentDetailEnabled,
+  });
+  const benchParentProvesSuiteBacked = Boolean(
+    (resolvedParentSummary && isSuiteBackedBenchmark(resolvedParentSummary)) ||
+    (benchParentQuery.data && isSuiteBackedBenchmark(benchParentQuery.data)) ||
+    (displayedBenchRun && isSuiteBackedBenchmark(displayedBenchRun)) ||
+    (selectedBenchSummary && isSuiteBackedBenchmark(selectedBenchSummary)),
+  );
+  const benchParentProvesOrdinary = Boolean(
+    (resolvedParentSummary && !isSuiteBackedBenchmark(resolvedParentSummary)) ||
+    (benchParentQuery.data && !isSuiteBackedBenchmark(benchParentQuery.data)) ||
+    (!resolvedParentSummary &&
+      !benchParentQuery.data &&
+      displayedBenchRun &&
+      !isSuiteBackedBenchmark(displayedBenchRun)),
+  );
+  const benchParent403IsKbDenied = benchParentProvesOrdinary;
+  const benchParent403IsPageWriteDenied =
+    benchParentProvesSuiteBacked || !benchParentProvesOrdinary;
+  const benchParentTerminalError =
+    !benchHistDeniedActive &&
+    Boolean(parentRunId) &&
+    benchParentQuery.isError &&
+    isTerminalAccessError(benchParentQuery.error);
+
+  useEffect(() => {
+    if (!benchParentTerminalError || !parentRunId) return;
+    purgeQueryData(queryClient, qk.kbBenchmark(config, kb.id, parentRunId));
+  }, [
+    benchParentTerminalError,
+    parentRunId,
+    benchParentQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kb.id,
+  ]);
+
+  const benchParentRun =
+    parentDetailEnabled &&
+    !benchParentTerminalError &&
+    benchParentQuery.data?.kbId === kb.id &&
+    benchParentQuery.data.id === parentRunId &&
+    (effectiveCanWrite || !isSuiteBackedBenchmark(benchParentQuery.data))
+      ? benchParentQuery.data
+      : undefined;
+
+  const benchParentDenied =
+    !benchHistDeniedActive &&
+    Boolean(parentRunId) &&
+    benchParentQuery.isError &&
+    isAccessDeniedError(benchParentQuery.error);
+
+  const benchParentError =
+    !benchHistDeniedActive &&
+    parentDetailEnabled &&
+    Boolean(parentRunId) &&
+    benchParentQuery.isError &&
+    !benchParentQuery.isFetching &&
+    !benchParentDenied
+      ? errMsg(benchParentQuery.error, "无法加载父运行对照详情")
+      : "";
+
+  const kbDeniedParts: string[] = [];
+  if (
+    !kbDenied &&
+    !scenariosQuery.isFetching &&
+    isAccessDeniedError(scenariosQuery.error)
+  ) {
+    kbDeniedParts.push(
+      `scenarios:${scenariosQuery.errorUpdatedAt}:${scenariosQuery.errorUpdateCount}`,
+    );
+  }
+  if (
+    !kbDenied &&
+    !evalSuitesQuery.isFetching &&
+    isAccessDeniedError(evalSuitesQuery.error)
+  ) {
+    kbDeniedParts.push(
+      `eval-suites:${evalSuitesQuery.errorUpdatedAt}:${evalSuitesQuery.errorUpdateCount}`,
+    );
+  }
+  if (
+    !kbDenied &&
+    !benchHistoryQuery.isFetching &&
+    isAccessDeniedError(benchHistoryQuery.error)
+  ) {
+    kbDeniedParts.push(
+      `benchmarks:${benchHistoryQuery.errorUpdatedAt}:${benchHistoryQuery.errorUpdateCount}`,
+    );
+  }
+  if (
+    viewerScanNeeded &&
+    !benchSummaryScanQuery.isFetching &&
+    isAccessDeniedError(benchSummaryScanQuery.error)
+  ) {
+    kbDeniedParts.push(
+      `bench-scan:${benchSummaryScanQuery.errorUpdatedAt}:${benchSummaryScanQuery.errorUpdateCount}`,
+    );
+  }
+  if (
+    parentScanNeeded &&
+    !parentSummaryScanQuery.isFetching &&
+    isAccessDeniedError(parentSummaryScanQuery.error)
+  ) {
+    kbDeniedParts.push(
+      `parent-scan:${parentSummaryScanQuery.errorUpdatedAt}:${parentSummaryScanQuery.errorUpdateCount}`,
+    );
+  }
+  if (
+    canWrite &&
+    !kbDenied &&
+    !routingHistoryQuery.isFetching &&
+    isUnauthorizedError(routingHistoryQuery.error)
+  ) {
+    kbDeniedParts.push(
+      `routing-hist-401:${routingHistoryQuery.errorUpdatedAt}:${routingHistoryQuery.errorUpdateCount}`,
+    );
+  }
+  if (
+    canWrite &&
+    !kbDenied &&
+    Boolean(effectiveRoutingRunId) &&
+    !routingDetailQuery.isFetching &&
+    isUnauthorizedError(routingDetailQuery.error)
+  ) {
+    kbDeniedParts.push(
+      `routing-detail-401:${routingDetailQuery.errorUpdatedAt}:${routingDetailQuery.errorUpdateCount}`,
+    );
+  }
+  if (
+    !benchHistDeniedActive &&
+    Boolean(effectiveBenchRunId) &&
+    !benchDetailQuery.isFetching &&
+    (benchDetail403IsKbDenied
+      ? isAccessDeniedError(benchDetailQuery.error)
+      : isUnauthorizedError(benchDetailQuery.error))
+  ) {
+    kbDeniedParts.push(
+      `bench-detail-denied:${benchDetailQuery.errorUpdatedAt}:${benchDetailQuery.errorUpdateCount}`,
+    );
+  }
+  if (
+    !benchHistDeniedActive &&
+    Boolean(parentRunId) &&
+    !benchParentQuery.isFetching &&
+    (benchParent403IsKbDenied
+      ? isAccessDeniedError(benchParentQuery.error)
+      : isUnauthorizedError(benchParentQuery.error))
+  ) {
+    kbDeniedParts.push(
+      `bench-parent-denied:${benchParentQuery.errorUpdatedAt}:${benchParentQuery.errorUpdateCount}`,
+    );
+  }
+  const kbDeniedSig = kbDeniedParts.join("|");
+  const effectiveKbDenied = kbDenied || Boolean(kbDeniedSig);
+
+  const routingDeniedParts: string[] = [];
+  if (
+    canWrite &&
+    !effectiveKbDenied &&
+    !routingHistoryQuery.isFetching &&
+    isForbiddenError(routingHistoryQuery.error)
+  ) {
+    routingDeniedParts.push(
+      `hist:${routingHistoryQuery.errorUpdatedAt}:${routingHistoryQuery.errorUpdateCount}`,
+    );
+  }
+  if (
+    canWrite &&
+    !effectiveKbDenied &&
+    Boolean(effectiveRoutingRunId) &&
+    !routingDetailQuery.isFetching &&
+    isForbiddenError(routingDetailQuery.error)
+  ) {
+    routingDeniedParts.push(
+      `detail:${effectiveRoutingRunId}:${routingDetailQuery.errorUpdatedAt}:${routingDetailQuery.errorUpdateCount}`,
+    );
+  }
+  if (
+    !effectiveKbDenied &&
+    !benchHistDeniedActive &&
+    Boolean(effectiveBenchRunId) &&
+    !benchDetailQuery.isFetching &&
+    benchDetail403IsPageWriteDenied &&
+    isForbiddenError(benchDetailQuery.error)
+  ) {
+    routingDeniedParts.push(
+      `bench-detail:${effectiveBenchRunId}:${benchDetailQuery.errorUpdatedAt}:${benchDetailQuery.errorUpdateCount}`,
+    );
+  }
+  if (
+    !effectiveKbDenied &&
+    !benchHistDeniedActive &&
+    Boolean(parentRunId) &&
+    !benchParentQuery.isFetching &&
+    benchParent403IsPageWriteDenied &&
+    isForbiddenError(benchParentQuery.error)
+  ) {
+    routingDeniedParts.push(
+      `bench-parent:${parentRunId}:${benchParentQuery.errorUpdatedAt}:${benchParentQuery.errorUpdateCount}`,
+    );
+  }
+  const routingDeniedSig = routingDeniedParts.join("|");
+
+  const applyLocalKbAccessDenied = useCallback((targetScope: string) => {
+    routingRetrySeqRef.current += 1;
+    setLocalKbDeniedScope(targetScope);
+    setRoutingRetrying(false);
+    setRoutingRetryError("");
+    setCachedBenchSummary(null);
+    setPreviousRoutingRun(undefined);
+  }, []);
+
+  const applyLocalPageWriteDenied = useCallback((targetScope: string) => {
+    routingRetrySeqRef.current += 1;
+    setLocalRoutingDeniedScope(targetScope);
+    setRoutingRetrying(false);
+    setRoutingRetryError("");
+    setPreviousRoutingRun(undefined);
+  }, []);
+
+  const triggerKbAccessDenied = useCallback(() => {
+    applyLocalKbAccessDenied(kbScope);
+    purgeKbAccessDeniedForKb(queryClient, config, apiScope, kb.id);
+    onKbAccessDenied?.();
+  }, [
+    apiScope,
+    applyLocalKbAccessDenied,
+    config,
+    kb.id,
+    kbScope,
+    onKbAccessDenied,
+    queryClient,
+  ]);
+
+  useEffect(() => {
+    if (!kbAccessDenied) return;
+    setCachedBenchSummary(null);
+    setPreviousRoutingRun(undefined);
+    purgeKbCache(queryClient, config, kb.id);
+  }, [kbAccessDenied, queryClient, config, kb.id]);
+
+  useEffect(() => {
+    if (!kbDeniedSig) {
+      lastKbDeniedSigRef.current = "";
+      return;
+    }
+    if (kbDeniedSig === lastKbDeniedSigRef.current) return;
+    lastKbDeniedSigRef.current = kbDeniedSig;
+    triggerKbAccessDenied();
+  }, [kbDeniedSig, triggerKbAccessDenied]);
+
+  const triggerPageWriteDenied = useCallback(() => {
+    applyLocalPageWriteDenied(kbScope);
+    purgePageWriteDeniedForKb(
+      queryClient,
+      config,
+      apiScope,
+      kb.id,
+      cachedBenchSummary,
+    );
+  }, [
+    apiScope,
+    applyLocalPageWriteDenied,
+    cachedBenchSummary,
+    config,
+    kb.id,
+    kbScope,
+    queryClient,
+  ]);
+
+  useEffect(() => {
+    if (!routingDeniedSig) {
+      lastRoutingDeniedSigRef.current = "";
+      return;
+    }
+    if (routingDeniedSig === lastRoutingDeniedSigRef.current) return;
+    lastRoutingDeniedSigRef.current = routingDeniedSig;
+    triggerPageWriteDenied();
+  }, [routingDeniedSig, triggerPageWriteDenied]);
+
+  useEffect(() => {
+    if (!canWrite || effectiveKbDenied) return;
+    const persistedDenied = isKbPageWriteDenied(config, kb.id);
+    if (localRoutingDeniedScope !== kbScope && !persistedDenied) return;
+    if (
+      !routingHistoryQuery.isSuccess ||
+      routingHistoryQuery.isFetching ||
+      isAccessDeniedError(routingHistoryQuery.error)
+    ) {
+      if (persistedDenied && localRoutingDeniedScope !== kbScope) {
+        setLocalRoutingDeniedScope(kbScope);
+      }
+      return;
+    }
+    setKbPageWriteDenied(config, kb.id, false);
+    setLocalRoutingDeniedScope(null);
+    setRoutingRetrying(false);
+    setRoutingRetryError("");
+    lastRoutingDeniedSigRef.current = "";
+    void queryClient.resetQueries({
+      queryKey: qk.kbScenarioEvaluations(config, kb.id),
+      predicate: (q) => isForbiddenError(q.state.error),
+    });
+    void queryClient.resetQueries({
+      queryKey: [apiScope, "kb", kb.id, "scenario-evaluation"],
+      predicate: (q) => isForbiddenError(q.state.error),
+    });
+    void queryClient.resetQueries({
+      queryKey: [apiScope, "kb", kb.id, "benchmark"],
+      predicate: (q) => isForbiddenError(q.state.error),
+    });
+  }, [
+    apiScope,
+    canWrite,
+    config,
+    effectiveKbDenied,
+    kb.id,
+    kbScope,
+    localRoutingDeniedScope,
+    queryClient,
+    routingHistoryQuery.error,
+    routingHistoryQuery.isFetching,
+    routingHistoryQuery.isSuccess,
+  ]);
+
+  useEffect(() => {
+    const wasDenied = prevRoutingDeniedEffectiveRef.current;
+    prevRoutingDeniedEffectiveRef.current = routingAccessDeniedEffective;
+    if (!wasDenied && routingAccessDeniedEffective && !effectiveKbDenied) {
+      purgeSuiteBackedBenchmarkDetailsForKb(
+        queryClient,
+        config,
+        apiScope,
+        kb.id,
+        cachedBenchSummary,
+      );
+    }
+  }, [
+    apiScope,
+    cachedBenchSummary,
+    config,
+    effectiveKbDenied,
+    kb.id,
+    queryClient,
+    routingAccessDeniedEffective,
+  ]);
+
+  const retryKbAccess = () => {
+    routingRetrySeqRef.current += 1;
+    lastKbDeniedSigRef.current = "";
+    lastRoutingDeniedSigRef.current = "";
+    setLocalKbDeniedScope(null);
+    setLocalRoutingDeniedScope(
+      isKbPageWriteDenied(config, kb.id) ? kbScope : null,
+    );
+    setRoutingRetrying(false);
+    setRoutingRetryError("");
+    void queryClient.resetQueries({
+      queryKey: qk.kb(config, kb.id),
+      predicate: (q) =>
+        q.queryKey[3] !== "sync" && isAccessDeniedError(q.state.error),
+    });
+    onRetryKbAccess?.();
+    void recoverKbCache(queryClient, config, kb.id);
+    if (!kbAccessDenied || !onRetryKbAccess) {
+      void Promise.all([
+        scenariosQuery.refetch({ cancelRefetch: false }),
+        evalSuitesQuery.refetch({ cancelRefetch: false }),
+        benchHistoryQuery.refetch({ cancelRefetch: false }),
+        ...(canWrite
+          ? [routingHistoryQuery.refetch({ cancelRefetch: false })]
+          : []),
+      ]);
+    }
+  };
+
+  const retryRoutingAccess = () => {
+    if (routingRetrying) return;
+    const seq = ++routingRetrySeqRef.current;
+    setRoutingRetrying(true);
+    setRoutingRetryError("");
+    void queryClient.resetQueries({
+      queryKey: [apiScope, "kb", kb.id, "scenario-evaluation"],
+      predicate: (q) => isAccessDeniedError(q.state.error),
+    });
+    void routingHistoryQuery.refetch({ cancelRefetch: false }).then((res) => {
+      if (routingRetrySeqRef.current !== seq) return;
+      setRoutingRetrying(false);
+      if (res.isError && !isAccessDeniedError(res.error)) {
+        setRoutingRetryError(errMsg(res.error, "无法加载四层路由评测历史"));
+      }
+    });
+  };
+
+  const retryBenchDetail = () => {
+    if (
+      viewerScanNeeded &&
+      (benchSummaryScanQuery.isError ||
+        benchSummaryScanQuery.data?.status === "not_found" ||
+        benchSummaryScanQuery.data?.status === "limit_reached")
+    ) {
+      void benchSummaryScanQuery.refetch();
+      return;
+    }
+    void benchDetailQuery.refetch();
+  };
+
+  const refreshEvalSuites = () => {
+    void evalSuitesQuery.refetch().then((res) => {
+      if (res.isError) {
+        onNotify(errMsg(res.error, "无法加载已保存评测集列表"), "error");
+      }
+    });
+  };
+
+  const refreshRoutingHistory = () => {
+    void routingHistoryQuery.refetch().then((res) => {
+      if (res.isError) {
+        onNotify(errMsg(res.error, "无法加载四层路由评测历史"), "error");
+      }
+    });
+  };
+
+  const refreshBenchHistory = () => {
+    void benchHistoryQuery.refetch().then((res) => {
+      if (res.isError) {
+        onNotify(errMsg(res.error, "无法加载交付基准对照历史"), "error");
+      }
+    });
+  };
 
   const openScenarioLink = useCallback(
     (rawPath: string) => {
@@ -3465,7 +4214,6 @@ export function EvalsView({
 
   const selectRoutingRun = (runId?: string, replace?: boolean) => {
     setLocalRoutingRunId(runId);
-    setRoutingDetailError("");
     setPreviousRoutingRun(undefined);
     setRoutingMobilePane(runId ? "detail" : "list");
     onSyncRoute?.({ evalTab: "routing", runId }, replace);
@@ -3479,8 +4227,6 @@ export function EvalsView({
     setLocalBenchRunId(runId);
     setLocalBenchTaskId(undefined);
     setLocalBenchArm(undefined);
-    setBenchDetailError("");
-    setBenchDetailRestricted(null);
     setBenchMobilePane(runId ? "detail" : "list");
     onSyncRoute?.(
       {
@@ -3519,7 +4265,7 @@ export function EvalsView({
 
   const handleReplayRoutingEval = (sourceRun: T.EvaluationRun) => {
     if (
-      !canWrite ||
+      !effectiveCanWrite ||
       !sourceRun.id ||
       routingReplaying ||
       !displayedRoutingRun ||
@@ -3528,37 +4274,120 @@ export function EvalsView({
     )
       return;
     const seq = ++routingRunSeqRef.current;
+    const reqConfig = config;
+    const reqApiScope = apiScope;
+    const reqKbId = kb.id;
+    const reqKbScope = kbScope;
+    const reqBenchSummary = cachedBenchSummary;
+    const canPublishCache = captureCacheGuard(reqConfig, reqKbId);
+    const authEpoch = api.getAuthSessionEpoch();
     setRoutingReplaying(true);
     void api
-      .evaluateScenarios(config, kb.id, {
+      .evaluateScenarios(reqConfig, reqKbId, {
         replay: sourceRun.id,
         save: true,
       })
       .then(
         (next) => {
-          if (routingRunSeqRef.current !== seq || !mountedRef.current) return;
-          setRoutingReplaying(false);
-          routingDetailSeqRef.current += 1;
+          if (canPublishCache() && next.id) {
+            queryClient.setQueryData(
+              qk.kbScenarioEvaluation(reqConfig, reqKbId, next.id),
+              next,
+            );
+          }
+          if (api.getAuthSessionEpoch() === authEpoch) {
+            void invalidateQueryFamily(
+              queryClient,
+              qk.kbScenarioEvaluations(reqConfig, reqKbId),
+            );
+          }
+          if (
+            routingRunSeqRef.current !== seq ||
+            !canPublishCache() ||
+            isKbPageWriteDenied(reqConfig, reqKbId)
+          )
+            return;
           setPreviousRoutingRun(sourceRun);
-          setRoutingDetailRun(next);
-          setRoutingDetailError("");
-          setRoutingDetailLoading(false);
           setLocalRoutingRunId(next.id);
           setRoutingPage(1);
           if (next.id) onSyncRoute?.({ evalTab: "routing", runId: next.id });
-          fetchRoutingHistory(1, true);
           onNotify(
             `重放完成：${next.scores.passed}/${next.scores.total} 通过`,
             next.scores.passed >= sourceRun.scores.passed ? "success" : "info",
           );
         },
         (err: unknown) => {
-          if (routingRunSeqRef.current !== seq || !mountedRef.current) return;
-          const msg = errMsg(err, "重放评测失败，请重试");
-          setRoutingReplaying(false);
-          onNotify(msg, "error");
+          const sameAuth = api.getAuthSessionEpoch() === authEpoch;
+          const canShowError =
+            canPublishCache() && !isKbPageWriteDenied(reqConfig, reqKbId);
+          if (sameAuth) {
+            if (isForbiddenError(err)) {
+              purgePageWriteDeniedForKb(
+                queryClient,
+                reqConfig,
+                reqApiScope,
+                reqKbId,
+                reqBenchSummary,
+              );
+            } else if (isUnauthorizedError(err)) {
+              purgeKbAccessDeniedForKb(
+                queryClient,
+                reqConfig,
+                reqApiScope,
+                reqKbId,
+              );
+              onKbAccessDenied?.();
+            }
+          }
+          if (routingRunSeqRef.current !== seq) return;
+          if (sameAuth) {
+            if (isForbiddenError(err)) applyLocalPageWriteDenied(reqKbScope);
+            else if (isUnauthorizedError(err))
+              applyLocalKbAccessDenied(reqKbScope);
+          }
+          if (!canShowError) return;
+          onNotify(errMsg(err, "重放评测失败，请重试"), "error");
         },
+      )
+      .finally(() => {
+        if (routingRunSeqRef.current === seq) setRoutingReplaying(false);
+      });
+  };
+
+  const syncSuiteRunCache = (
+    runRes: T.EvalSuiteRunResponse,
+    canPublishCache: () => boolean,
+    authEpoch: number,
+  ) => {
+    const canSeed = canPublishCache();
+    const canInvalidate = api.getAuthSessionEpoch() === authEpoch;
+    const routingId =
+      runRes.routingRun?.id ?? runRes.evaluationRunId ?? undefined;
+    const benchmarkId =
+      runRes.benchmarkRun?.id ?? runRes.benchmarkRunId ?? undefined;
+
+    if (canSeed && runRes.routingRun && routingId) {
+      queryClient.setQueryData(
+        qk.kbScenarioEvaluation(config, kb.id, routingId),
+        runRes.routingRun,
       );
+    }
+    if (canInvalidate && routingId) {
+      void invalidateQueryFamily(
+        queryClient,
+        qk.kbScenarioEvaluations(config, kb.id),
+      );
+    }
+
+    if (canSeed && runRes.benchmarkRun) {
+      queryClient.setQueryData(
+        qk.kbBenchmark(config, kb.id, runRes.benchmarkRun.id),
+        runRes.benchmarkRun,
+      );
+    }
+    if (canInvalidate && benchmarkId) {
+      void invalidateQueryFamily(queryClient, qk.kbBenchmarks(config, kb.id));
+    }
   };
 
   const applySuiteRunResult = (
@@ -3570,43 +4399,17 @@ export function EvalsView({
     const benchmarkId =
       runRes.benchmarkRun?.id ?? runRes.benchmarkRunId ?? undefined;
 
-    if (runRes.routingRun) {
-      routingDetailSeqRef.current += 1;
-      setRoutingDetailRun(runRes.routingRun);
-      setRoutingDetailError("");
-      setRoutingDetailLoading(false);
+    if (routingId) {
       setPreviousRoutingRun(undefined);
       setLocalRoutingRunId(routingId);
       setRoutingPage(1);
-      fetchRoutingHistory(1, true);
-    } else if (routingId) {
-      setLocalRoutingRunId(routingId);
-      setRoutingDetailError("");
-      setPreviousRoutingRun(undefined);
-      setRoutingPage(1);
-      fetchRoutingHistory(1, true);
     }
 
-    if (runRes.benchmarkRun) {
-      benchDetailSeqRef.current += 1;
-      setBenchParentRun(undefined);
-      setBenchDetailRun(runRes.benchmarkRun);
-      setBenchDetailError("");
-      setBenchDetailRestricted(null);
-      setBenchDetailLoading(false);
-      setLocalBenchRunId(runRes.benchmarkRun.id);
-      setLocalBenchTaskId(undefined);
-      setLocalBenchArm(undefined);
-      setBenchPage(1);
-      fetchBenchHistory(1, true);
-    } else if (benchmarkId) {
+    if (benchmarkId) {
       setLocalBenchRunId(benchmarkId);
       setLocalBenchTaskId(undefined);
       setLocalBenchArm(undefined);
-      setBenchDetailError("");
-      setBenchDetailRestricted(null);
       setBenchPage(1);
-      fetchBenchHistory(1, true);
     }
 
     const hasRouting = Boolean(runRes.routingRun || routingId);
@@ -3663,43 +4466,16 @@ export function EvalsView({
     onNotify(`评测集执行完成（rev ${revShort}${refText}）`, "success");
   };
 
-  const upsertSavedSuite = (suite: T.EvalSuite) => {
-    const summary: T.EvalSuiteSummary = {
-      id: suite.id,
-      workspaceId: suite.workspaceId,
-      kbId: suite.kbId,
-      name: suite.name,
-      description: suite.description,
-      datasetVersion: suite.datasetVersion,
-      generatedFromRevisionSha: suite.generatedFromRevisionSha,
-      kind: suite.kind,
-      routingCaseCount: suite.routingCases.length,
-      benchmarkTaskCount: suite.benchmarkTasks.length,
-      positiveCount: suite.positiveCount,
-      abstentionCount: suite.abstentionCount,
-      leakagePassed: suite.leakageReport.passed,
-      leakageErrorCount: suite.leakageReport.findings.filter(
-        (f) => f.severity === "error",
-      ).length,
-      provenance: suite.provenance,
-      createdBy: suite.createdBy,
-      createdAt: suite.createdAt,
-    };
-    const isExisting = evalSuites.some((s) => s.id === suite.id);
-    setEvalSuites((prev) =>
-      [summary, ...prev.filter((s) => s.id !== suite.id)].slice(
-        0,
-        EVAL_SUITES_PAGE_SIZE,
-      ),
-    );
-    if (!isExisting) setEvalSuitesTotal((n) => n + 1);
-    setEvalSuitesLoaded(true);
-    setEvalSuitesError("");
-  };
-
   const handleQuickGenerate = (kind: "routing" | "benchmark") => {
-    if (!canWrite || suiteActionBusy) return;
+    if (!effectiveCanWrite || suiteActionBusy) return;
     const seq = ++suiteActionSeqRef.current;
+    const reqConfig = config;
+    const reqApiScope = apiScope;
+    const reqKbId = kb.id;
+    const reqKbScope = kbScope;
+    const reqBenchSummary = cachedBenchSummary;
+    const canPublishCache = captureCacheGuard(reqConfig, reqKbId);
+    const authEpoch = api.getAuthSessionEpoch();
     setQuickEvalError("");
     setSuiteActionBusy(
       kind === "routing" ? "generate-routing" : "generate-benchmark",
@@ -3720,70 +4496,171 @@ export function EvalsView({
             runImmediately: true,
             executionMode: "deterministic-sim",
           };
-    void api.generateEvalSuite(config, kb.id, input).then(
-      (res) => {
-        if (suiteActionSeqRef.current !== seq || !mountedRef.current) return;
-        setSuiteActionBusy(null);
-        if (res.saved) {
-          if (evalSuitesPage === 1) upsertSavedSuite(res.suite);
-          else setEvalSuitesPage(1);
-          fetchEvalSuites(1, true);
-        }
-        if (res.run) {
-          applySuiteRunResult(res.run, kind);
-        } else {
-          onNotify(`已生成评测集「${res.suite.name}」`, "success");
-        }
-      },
-      (err: unknown) => {
-        if (suiteActionSeqRef.current !== seq || !mountedRef.current) return;
-        const msg = errMsg(
-          err,
-          kind === "routing"
-            ? "一键生成并运行路由冒烟评测失败"
-            : "运行上下文与规划基准评测失败",
-        );
-        setSuiteActionBusy(null);
-        setQuickEvalError(msg);
-        onNotify(msg, "error");
-      },
-    );
+    void api
+      .generateEvalSuite(reqConfig, reqKbId, input)
+      .then(
+        (res) => {
+          if (res.saved && api.getAuthSessionEpoch() === authEpoch) {
+            void invalidateQueryFamily(
+              queryClient,
+              qk.kbEvalSuites(reqConfig, reqKbId),
+            );
+          }
+          if (res.run) {
+            syncSuiteRunCache(res.run, canPublishCache, authEpoch);
+          }
+          if (
+            suiteActionSeqRef.current !== seq ||
+            !canPublishCache() ||
+            isKbPageWriteDenied(reqConfig, reqKbId)
+          )
+            return;
+          if (res.saved && evalSuitesPage !== 1) setEvalSuitesPage(1);
+          if (res.run) {
+            applySuiteRunResult(res.run, kind);
+          } else {
+            onNotify(`已生成评测集「${res.suite.name}」`, "success");
+          }
+        },
+        (err: unknown) => {
+          const sameAuth = api.getAuthSessionEpoch() === authEpoch;
+          const canShowError =
+            canPublishCache() && !isKbPageWriteDenied(reqConfig, reqKbId);
+          if (sameAuth) {
+            if (isForbiddenError(err)) {
+              purgePageWriteDeniedForKb(
+                queryClient,
+                reqConfig,
+                reqApiScope,
+                reqKbId,
+                reqBenchSummary,
+              );
+            } else if (isUnauthorizedError(err)) {
+              purgeKbAccessDeniedForKb(
+                queryClient,
+                reqConfig,
+                reqApiScope,
+                reqKbId,
+              );
+              onKbAccessDenied?.();
+            }
+          }
+          if (suiteActionSeqRef.current !== seq) return;
+          if (sameAuth) {
+            if (isForbiddenError(err)) applyLocalPageWriteDenied(reqKbScope);
+            else if (isUnauthorizedError(err))
+              applyLocalKbAccessDenied(reqKbScope);
+          }
+          if (!canShowError) return;
+          const msg = errMsg(
+            err,
+            kind === "routing"
+              ? "一键生成并运行路由冒烟评测失败"
+              : "运行上下文与规划基准评测失败",
+          );
+          setQuickEvalError(msg);
+          onNotify(msg, "error");
+        },
+      )
+      .finally(() => {
+        if (suiteActionSeqRef.current === seq) setSuiteActionBusy(null);
+      });
   };
 
   const handleRunEvalSuite = (suite: T.EvalSuiteSummary) => {
-    if (!canWrite || suiteActionBusy) return;
+    if (!effectiveCanWrite || suiteActionBusy) return;
     const seq = ++suiteActionSeqRef.current;
+    const reqConfig = config;
+    const reqApiScope = apiScope;
+    const reqKbId = kb.id;
+    const reqKbScope = kbScope;
+    const reqBenchSummary = cachedBenchSummary;
+    const canPublishCache = captureCacheGuard(reqConfig, reqKbId);
+    const authEpoch = api.getAuthSessionEpoch();
     setQuickEvalError("");
     setSuiteActionBusy(`run:${suite.id}`);
     const input: Partial<T.RunEvalSuiteInput> =
       suite.kind === "routing"
         ? { save: true }
         : { save: true, executionMode: "deterministic-sim" };
-    void api.runEvalSuite(config, kb.id, suite.id, input).then(
-      (runRes) => {
-        if (suiteActionSeqRef.current !== seq || !mountedRef.current) return;
-        setSuiteActionBusy(null);
-        const preferredTab: EvalTabKey =
-          suite.kind === "benchmark"
-            ? "benchmark"
-            : suite.kind === "routing"
-              ? "routing"
-              : activeTab;
-        applySuiteRunResult(runRes, preferredTab);
-      },
-      (err: unknown) => {
-        if (suiteActionSeqRef.current !== seq || !mountedRef.current) return;
-        const msg = errMsg(err, `运行评测集「${suite.name}」失败`);
-        setSuiteActionBusy(null);
-        setQuickEvalError(msg);
-        onNotify(msg, "error");
-      },
-    );
+    void api
+      .runEvalSuite(reqConfig, reqKbId, suite.id, input)
+      .then(
+        (runRes) => {
+          if (api.getAuthSessionEpoch() === authEpoch) {
+            void invalidateQueryFamily(
+              queryClient,
+              qk.kbEvalSuites(reqConfig, reqKbId),
+            );
+          }
+          syncSuiteRunCache(runRes, canPublishCache, authEpoch);
+          if (
+            api.getAuthSessionEpoch() === authEpoch &&
+            !runRes.routingRun?.id &&
+            !runRes.evaluationRunId
+          ) {
+            void invalidateQueryFamily(
+              queryClient,
+              qk.kbScenarioEvaluations(reqConfig, reqKbId),
+            );
+          }
+          if (
+            suiteActionSeqRef.current !== seq ||
+            !canPublishCache() ||
+            isKbPageWriteDenied(reqConfig, reqKbId)
+          )
+            return;
+          const preferredTab: EvalTabKey =
+            suite.kind === "benchmark"
+              ? "benchmark"
+              : suite.kind === "routing"
+                ? "routing"
+                : activeTab;
+          applySuiteRunResult(runRes, preferredTab);
+        },
+        (err: unknown) => {
+          const sameAuth = api.getAuthSessionEpoch() === authEpoch;
+          const canShowError =
+            canPublishCache() && !isKbPageWriteDenied(reqConfig, reqKbId);
+          if (sameAuth) {
+            if (isForbiddenError(err)) {
+              purgePageWriteDeniedForKb(
+                queryClient,
+                reqConfig,
+                reqApiScope,
+                reqKbId,
+                reqBenchSummary,
+              );
+            } else if (isUnauthorizedError(err)) {
+              purgeKbAccessDeniedForKb(
+                queryClient,
+                reqConfig,
+                reqApiScope,
+                reqKbId,
+              );
+              onKbAccessDenied?.();
+            }
+          }
+          if (suiteActionSeqRef.current !== seq) return;
+          if (sameAuth) {
+            if (isForbiddenError(err)) applyLocalPageWriteDenied(reqKbScope);
+            else if (isUnauthorizedError(err))
+              applyLocalKbAccessDenied(reqKbScope);
+          }
+          if (!canShowError) return;
+          const msg = errMsg(err, `运行评测集「${suite.name}」失败`);
+          setQuickEvalError(msg);
+          onNotify(msg, "error");
+        },
+      )
+      .finally(() => {
+        if (suiteActionSeqRef.current === seq) setSuiteActionBusy(null);
+      });
   };
 
   const handleRerunBenchmark = (input: T.RerunBenchmarkInput) => {
     if (
-      !canWrite ||
+      !effectiveCanWrite ||
       benchRerunning ||
       !displayedBenchRun ||
       displayedBenchRun.id !== input.parentRunId ||
@@ -3791,48 +4668,95 @@ export function EvalsView({
     )
       return;
     const seq = ++benchRunSeqRef.current;
-    const previousRun = displayedBenchRun;
+    const reqConfig = config;
+    const reqApiScope = apiScope;
+    const reqKbId = kb.id;
+    const reqKbScope = kbScope;
+    const reqBenchSummary = cachedBenchSummary;
+    const canPublishCache = captureCacheGuard(reqConfig, reqKbId);
+    const authEpoch = api.getAuthSessionEpoch();
     setBenchRerunning(true);
-    void api.rerunBenchmark(config, kb.id, input).then(
-      (next) => {
-        if (benchRunSeqRef.current !== seq || !mountedRef.current) return;
-        setBenchRerunning(false);
-        benchDetailSeqRef.current += 1;
-        setBenchParentRun(previousRun);
-        setBenchDetailRun(next);
-        setBenchDetailError("");
-        setBenchDetailRestricted(null);
-        setBenchDetailLoading(false);
-        setLocalBenchRunId(next.id);
-        setLocalBenchTaskId(undefined);
-        setLocalBenchArm(undefined);
-        setBenchPage(1);
-        onSyncRoute?.({
-          evalTab: "benchmark",
-          runId: next.id,
-          taskId: undefined,
-          arm: undefined,
-        });
-        fetchBenchHistory(1, true);
-        onNotify(
-          `定向复跑完成：重跑 ${next.rerunTaskCount ?? 0} / ${next.totalTasks} 个任务`,
-          "success",
-        );
-      },
-      (err: unknown) => {
-        if (benchRunSeqRef.current !== seq || !mountedRef.current) return;
-        const msg = errMsg(err, "复跑受影响任务失败，请重试");
-        setBenchRerunning(false);
-        onNotify(msg, "error");
-      },
-    );
+    void api
+      .rerunBenchmark(reqConfig, reqKbId, input)
+      .then(
+        (next) => {
+          if (canPublishCache()) {
+            queryClient.setQueryData(
+              qk.kbBenchmark(reqConfig, reqKbId, next.id),
+              next,
+            );
+          }
+          if (api.getAuthSessionEpoch() === authEpoch) {
+            void invalidateQueryFamily(
+              queryClient,
+              qk.kbBenchmarks(reqConfig, reqKbId),
+            );
+          }
+          if (
+            benchRunSeqRef.current !== seq ||
+            !canPublishCache() ||
+            isKbPageWriteDenied(reqConfig, reqKbId)
+          )
+            return;
+          setLocalBenchRunId(next.id);
+          setLocalBenchTaskId(undefined);
+          setLocalBenchArm(undefined);
+          setBenchPage(1);
+          onSyncRoute?.({
+            evalTab: "benchmark",
+            runId: next.id,
+            taskId: undefined,
+            arm: undefined,
+          });
+          onNotify(
+            `定向复跑完成：重跑 ${next.rerunTaskCount ?? 0} / ${next.totalTasks} 个任务`,
+            "success",
+          );
+        },
+        (err: unknown) => {
+          const sameAuth = api.getAuthSessionEpoch() === authEpoch;
+          const canShowError =
+            canPublishCache() && !isKbPageWriteDenied(reqConfig, reqKbId);
+          if (sameAuth) {
+            if (isForbiddenError(err)) {
+              purgePageWriteDeniedForKb(
+                queryClient,
+                reqConfig,
+                reqApiScope,
+                reqKbId,
+                reqBenchSummary,
+              );
+            } else if (isUnauthorizedError(err)) {
+              purgeKbAccessDeniedForKb(
+                queryClient,
+                reqConfig,
+                reqApiScope,
+                reqKbId,
+              );
+              onKbAccessDenied?.();
+            }
+          }
+          if (benchRunSeqRef.current !== seq) return;
+          if (sameAuth) {
+            if (isForbiddenError(err)) applyLocalPageWriteDenied(reqKbScope);
+            else if (isUnauthorizedError(err))
+              applyLocalKbAccessDenied(reqKbScope);
+          }
+          if (!canShowError) return;
+          onNotify(errMsg(err, "复跑受影响任务失败，请重试"), "error");
+        },
+      )
+      .finally(() => {
+        if (benchRunSeqRef.current === seq) setBenchRerunning(false);
+      });
   };
 
   const routingTotal = routingHistory?.pagination.total ?? routingItems.length;
   const benchTotal = benchHistory?.pagination.total ?? benchItems.length;
-  const headerCount =
-    activeTab === "routing"
-      ? canWrite && routingHistLoaded
+  const headerCount = effectiveKbDenied
+    ? undefined
+    : activeTab === "routing"
+      ? canWrite && !routingAccessDeniedEffective && routingHistLoaded
         ? routingTotal
         : undefined
       : benchHistLoaded
@@ -3841,18 +4765,22 @@ export function EvalsView({
 
   const routingInitialLoading =
     canWrite &&
+    !effectiveKbDenied &&
+    !routingAccessDeniedEffective &&
     routingHistLoading &&
     !routingHistLoaded &&
     !displayedRoutingRun &&
-    !routingDetailError;
+    !routingDetailBlockingError;
 
   const benchInitialLoading =
+    !effectiveKbDenied &&
+    !benchHistDeniedActive &&
     benchHistLoading &&
     !benchHistLoaded &&
     !displayedBenchRun &&
     !displayedSuiteBackedSummary &&
     !benchDetailForbidden &&
-    !benchDetailError;
+    !benchDetailBlockingError;
 
   const evalSuitesPageSize =
     evalSuitesPagination?.pageSize ?? EVAL_SUITES_PAGE_SIZE;
@@ -3875,6 +4803,28 @@ export function EvalsView({
     evalSuites.length > 0 ? evalSuitesRangeStart + evalSuites.length - 1 : 0;
   const showEvalSuitesPagination =
     evalSuitesTotalPages > 1 || evalSuitesDisplayedPage > 1;
+
+  if (effectiveKbDenied) {
+    return (
+      <PageShell>
+        <PageHeader
+          icon={<I.ListChecks size={17} />}
+          title="评测与基准"
+          meta={
+            <span className="truncate text-[12px] text-muted-foreground">
+              {kb.name}
+            </span>
+          }
+        />
+        <PageState
+          icon={<I.Lock size={20} />}
+          title="没有访问权限"
+          description="当前账号没有查看此知识库评测内容的权限，请联系工作区管理员或重试。"
+          retry={retryKbAccess}
+        />
+      </PageShell>
+    );
+  }
 
   return (
     <PageShell>
@@ -3913,7 +4863,7 @@ export function EvalsView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {canWrite ? (
+              {effectiveCanWrite ? (
                 <>
                   <Button
                     type="button"
@@ -3980,7 +4930,7 @@ export function EvalsView({
                 size="icon-sm"
                 aria-label="刷新已保存评测集"
                 disabled={evalSuitesLoading || evalSuitesRefreshing}
-                onClick={() => fetchEvalSuites(evalSuitesPage, true)}
+                onClick={refreshEvalSuites}
               >
                 <I.RefreshCw
                   size={12}
@@ -4024,38 +4974,57 @@ export function EvalsView({
             ) : evalSuitesError && !evalSuites.length ? (
               <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs text-err">
                 <span className="min-w-0 flex-1">{evalSuitesError}</span>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  className="h-6 border-border"
-                  onClick={() => fetchEvalSuites(evalSuitesPage, false)}
-                >
-                  重试
-                </Button>
+                <div className="flex shrink-0 items-center gap-2">
+                  {evalSuitesPage > 1 &&
+                    evalSuitesQuery.isError &&
+                    !evalSuitesQuery.data &&
+                    !evalSuitesTerminalError && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className="h-6 border-border"
+                        disabled={Boolean(suiteActionBusy)}
+                        onClick={() =>
+                          setEvalSuitesPage((p) => Math.max(1, p - 1))
+                        }
+                      >
+                        上一页
+                      </Button>
+                    )}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className="h-6 border-border"
+                    onClick={() => void evalSuitesQuery.refetch()}
+                  >
+                    重试
+                  </Button>
+                </div>
               </div>
             ) : !evalSuites.length ? (
               <div className="px-3.5 py-2 text-xs text-muted-foreground">
-                {canWrite
+                {effectiveCanWrite
                   ? "尚无已保存评测集；点击上方一键操作可按当前知识库版本自动生成并保存，或通过 CLI / MCP（okfkb eval / kb_eval_*）管理自定义评测集。"
                   : "当前知识库尚无已保存评测集。"}
               </div>
             ) : (
               <>
-                {evalSuitesError && (
+                {evalSuitesRefreshError && (
                   <div
                     role="alert"
                     className="flex flex-wrap items-center justify-between gap-2 border-b border-err-border bg-err-bg px-3.5 py-2 text-xs text-err"
                   >
                     <span className="min-w-0 flex-1 wrap-anywhere">
-                      {evalSuitesError}
+                      {evalSuitesRefreshError}
                     </span>
                     <Button
                       type="button"
                       size="xs"
                       variant="outline"
                       className="h-6 border-err-border bg-surface text-err hover:bg-err-bg"
-                      onClick={() => fetchEvalSuites(evalSuitesPage, false)}
+                      onClick={() => void evalSuitesQuery.refetch()}
                     >
                       重试
                     </Button>
@@ -4134,7 +5103,7 @@ export function EvalsView({
                           </span>
                         </div>
 
-                        {canWrite && (
+                        {effectiveCanWrite && (
                           <div className="flex shrink-0 items-center gap-1.5">
                             <Button
                               type="button"
@@ -4188,12 +5157,9 @@ export function EvalsView({
                           !evalSuitesHasPrev
                         }
                         onClick={() => {
-                          const nextPage = Math.max(
-                            1,
-                            evalSuitesDisplayedPage - 1,
+                          setEvalSuitesPage(
+                            Math.max(1, evalSuitesDisplayedPage - 1),
                           );
-                          setEvalSuitesPage(nextPage);
-                          fetchEvalSuites(nextPage, false);
                         }}
                       >
                         上一页
@@ -4213,12 +5179,12 @@ export function EvalsView({
                           !evalSuitesHasNext
                         }
                         onClick={() => {
-                          const nextPage = Math.min(
-                            evalSuitesTotalPages,
-                            evalSuitesDisplayedPage + 1,
+                          setEvalSuitesPage(
+                            Math.min(
+                              evalSuitesTotalPages,
+                              evalSuitesDisplayedPage + 1,
+                            ),
                           );
-                          setEvalSuitesPage(nextPage);
-                          fetchEvalSuites(nextPage, false);
                         }}
                       >
                         下一页
@@ -4262,7 +5228,7 @@ export function EvalsView({
               )}
             </TabsTab>
           </TabsList>
-          {canWrite ? (
+          {effectiveCanWrite ? (
             <span className="hidden items-center gap-1.5 text-[11.5px] text-muted-foreground lg:inline-flex">
               <I.Terminal size={12} aria-hidden />
               <span>
@@ -4308,6 +5274,29 @@ export function EvalsView({
                 <span>查看交付基准对照</span>
               </Button>
             </PageState>
+          ) : routingAccessDeniedEffective ? (
+            <PageState
+              icon={<I.Lock size={20} />}
+              title="暂无权限查看四层路由评测"
+              description={
+                routingRetrying
+                  ? "正在重新检查 page:write 权限，当前仍保持只读限制…"
+                  : routingRetryError
+                    ? `权限校验重试失败：${routingRetryError}。当前仍保持只读限制，请稍后重试或切换到「交付基准对照」继续只读浏览。`
+                    : "当前账号缺少 page:write 权限或权限已被收回，已清除本地路由评测缓存。您可重试检查权限，或切换到「交付基准对照」继续只读浏览。"
+              }
+              retry={retryRoutingAccess}
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => handleTopTabChange("benchmark")}
+              >
+                <I.FlaskConical size={14} aria-hidden />
+                <span>查看交付基准对照</span>
+              </Button>
+            </PageState>
           ) : routingInitialLoading ? (
             <PageLoading variant="split" label="正在加载路由评测历史" />
           ) : routingHistError &&
@@ -4316,8 +5305,19 @@ export function EvalsView({
             <PageState
               title="未能加载四层路由评测历史"
               description={routingHistError}
-              retry={() => setRoutingHistAttempt((n) => n + 1)}
-            />
+              retry={() => void routingHistoryQuery.refetch()}
+            >
+              {routingPage > 1 && !routingHistory && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setRoutingPage((p) => Math.max(1, p - 1))}
+                >
+                  上一页
+                </Button>
+              )}
+            </PageState>
           ) : (
             <div className="flex min-h-0 flex-1 overflow-hidden">
               <aside
@@ -4326,7 +5326,7 @@ export function EvalsView({
                   "flex min-h-0 w-[280px] shrink-0 flex-col border-r border-border bg-surface-subtle max-md:w-full max-md:border-r-0 xl:w-[300px]",
                   routingMobilePane === "detail" &&
                     (displayedRoutingRun ||
-                      routingDetailError ||
+                      routingDetailBlockingError ||
                       routingDetailPending) &&
                     "max-md:hidden",
                 )}
@@ -4346,7 +5346,7 @@ export function EvalsView({
                     size="icon-sm"
                     aria-label="刷新路由评测历史"
                     disabled={routingHistLoading || routingHistRefreshing}
-                    onClick={() => fetchRoutingHistory(routingPage, true)}
+                    onClick={refreshRoutingHistory}
                   >
                     <I.RefreshCw
                       size={13}
@@ -4359,8 +5359,69 @@ export function EvalsView({
                   </Button>
                 </div>
 
+                {routingHistRefreshError && (
+                  <div
+                    role="alert"
+                    className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+                  >
+                    <span
+                      className="min-w-0 truncate"
+                      title={routingHistRefreshError}
+                    >
+                      列表刷新失败，当前保留上次内容
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="h-6 shrink-0 bg-surface px-2"
+                      onClick={() => void routingHistoryQuery.refetch()}
+                    >
+                      重试
+                    </Button>
+                  </div>
+                )}
+
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
-                  {!routingItems.length ? (
+                  {routingHistError && !routingHistory ? (
+                    <div
+                      role="alert"
+                      className="flex flex-col items-center gap-2 px-3 py-10 text-center"
+                    >
+                      <div className="flex size-10 items-center justify-center rounded-[10px] border border-err-border bg-err-bg text-err">
+                        <I.AlertTriangle size={18} aria-hidden />
+                      </div>
+                      <p className="m-0 text-[13px] font-medium text-foreground">
+                        未能加载第 {routingPage} 页路由评测历史
+                      </p>
+                      <p className="m-0 wrap-anywhere text-xs leading-5 text-muted-foreground">
+                        {routingHistError}
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                        {routingPage > 1 && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() =>
+                              setRoutingPage((p) => Math.max(1, p - 1))
+                            }
+                          >
+                            上一页
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={routingHistLoading}
+                          onClick={() => void routingHistoryQuery.refetch()}
+                        >
+                          重试
+                        </Button>
+                      </div>
+                    </div>
+                  ) : !routingItems.length ? (
                     <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
                       <div className="flex size-10 items-center justify-center rounded-[10px] border border-border bg-surface-subtle text-muted-foreground">
                         <I.Compass size={18} aria-hidden />
@@ -4482,9 +5543,7 @@ export function EvalsView({
                         routingHistLoading || !routingHistory.pagination.hasPrev
                       }
                       onClick={() => {
-                        const nextPage = Math.max(1, routingPage - 1);
-                        setRoutingPage(nextPage);
-                        fetchRoutingHistory(nextPage, false);
+                        setRoutingPage(Math.max(1, routingPage - 1));
                       }}
                     >
                       上一页
@@ -4501,9 +5560,7 @@ export function EvalsView({
                         routingHistLoading || !routingHistory.pagination.hasNext
                       }
                       onClick={() => {
-                        const nextPage = routingPage + 1;
-                        setRoutingPage(nextPage);
-                        fetchRoutingHistory(nextPage, false);
+                        setRoutingPage(routingPage + 1);
                       }}
                     >
                       下一页
@@ -4521,7 +5578,7 @@ export function EvalsView({
                     "max-md:hidden",
                 )}
               >
-                {routingDetailError ? (
+                {routingDetailBlockingError ? (
                   <div className="flex min-h-0 flex-1 flex-col">
                     <div className="flex items-center border-b border-border-subtle px-4 py-2.5 md:hidden">
                       <Button
@@ -4539,10 +5596,10 @@ export function EvalsView({
                       title="无法打开该路由评测记录"
                       description={
                         effectiveRoutingRunId
-                          ? `${routingDetailError}（记录标识：${middleTruncate(effectiveRoutingRunId, 32)}）`
-                          : routingDetailError
+                          ? `${routingDetailBlockingError}（记录标识：${middleTruncate(effectiveRoutingRunId, 32)}）`
+                          : routingDetailBlockingError
                       }
-                      retry={() => setRoutingDetailRetryNonce((n) => n + 1)}
+                      retry={() => void routingDetailQuery.refetch()}
                     >
                       <Button
                         type="button"
@@ -4602,13 +5659,37 @@ export function EvalsView({
                         <span>返回历史列表</span>
                       </Button>
                     </div>
+                    {routingDetailRefreshError && (
+                      <div
+                        role="alert"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3.5 py-2 text-xs text-warn"
+                      >
+                        <span className="min-w-0 flex-1 wrap-anywhere">
+                          刷新失败，当前保留上次内容：
+                          {routingDetailRefreshError}
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="h-6 shrink-0 bg-surface px-2"
+                          onClick={() => void routingDetailQuery.refetch()}
+                        >
+                          重试
+                        </Button>
+                      </div>
+                    )}
                     <RoutingRunDetail
                       key={
                         displayedRoutingRun.id ?? displayedRoutingRun.createdAt
                       }
                       run={displayedRoutingRun}
-                      previous={previousRoutingRun}
-                      canWrite={canWrite}
+                      previous={
+                        routingAccessDeniedEffective
+                          ? undefined
+                          : previousRoutingRun
+                      }
+                      canWrite={effectiveCanWrite}
                       replaying={routingReplaying}
                       catalogByPath={catalogByPath}
                       suiteNameById={suiteNameById}
@@ -4637,8 +5718,19 @@ export function EvalsView({
             <PageState
               title="未能加载交付基准历史"
               description={benchHistError}
-              retry={() => setBenchHistAttempt((n) => n + 1)}
-            />
+              retry={() => void benchHistoryQuery.refetch()}
+            >
+              {benchPage > 1 && !benchHistory && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setBenchPage((p) => Math.max(1, p - 1))}
+                >
+                  上一页
+                </Button>
+              )}
+            </PageState>
           ) : (
             <div className="flex min-h-0 flex-1 overflow-hidden">
               <aside
@@ -4649,7 +5741,7 @@ export function EvalsView({
                     (displayedBenchRun ||
                       displayedSuiteBackedSummary ||
                       benchDetailForbidden ||
-                      benchDetailError ||
+                      benchDetailBlockingError ||
                       benchDetailPending) &&
                     "max-md:hidden",
                 )}
@@ -4669,7 +5761,7 @@ export function EvalsView({
                     size="icon-sm"
                     aria-label="刷新交付基准历史"
                     disabled={benchHistLoading || benchHistRefreshing}
-                    onClick={() => fetchBenchHistory(benchPage, true)}
+                    onClick={refreshBenchHistory}
                   >
                     <I.RefreshCw
                       size={13}
@@ -4682,8 +5774,69 @@ export function EvalsView({
                   </Button>
                 </div>
 
+                {benchHistRefreshError && (
+                  <div
+                    role="alert"
+                    className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+                  >
+                    <span
+                      className="min-w-0 truncate"
+                      title={benchHistRefreshError}
+                    >
+                      列表刷新失败，当前保留上次内容
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="h-6 shrink-0 bg-surface px-2"
+                      onClick={() => void benchHistoryQuery.refetch()}
+                    >
+                      重试
+                    </Button>
+                  </div>
+                )}
+
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
-                  {!benchItems.length ? (
+                  {benchHistError && !benchHistory ? (
+                    <div
+                      role="alert"
+                      className="flex flex-col items-center gap-2 px-3 py-10 text-center"
+                    >
+                      <div className="flex size-10 items-center justify-center rounded-[10px] border border-err-border bg-err-bg text-err">
+                        <I.AlertTriangle size={18} aria-hidden />
+                      </div>
+                      <p className="m-0 text-[13px] font-medium text-foreground">
+                        未能加载第 {benchPage} 页交付基准历史
+                      </p>
+                      <p className="m-0 wrap-anywhere text-xs leading-5 text-muted-foreground">
+                        {benchHistError}
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                        {benchPage > 1 && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() =>
+                              setBenchPage((p) => Math.max(1, p - 1))
+                            }
+                          >
+                            上一页
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={benchHistLoading}
+                          onClick={() => void benchHistoryQuery.refetch()}
+                        >
+                          重试
+                        </Button>
+                      </div>
+                    </div>
+                  ) : !benchItems.length ? (
                     <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
                       <div className="flex size-10 items-center justify-center rounded-[10px] border border-border bg-surface-subtle text-muted-foreground">
                         <I.FlaskConical size={18} aria-hidden />
@@ -4692,11 +5845,11 @@ export function EvalsView({
                         尚无交付基准对照记录
                       </p>
                       <p className="m-0 text-xs leading-5 text-muted-foreground">
-                        {canWrite
+                        {effectiveCanWrite
                           ? "运行一键上下文与规划基准或已保存评测集，量化三臂交付质量差异与首次分叉根因。"
                           : "当前知识库尚无已保存的交付基准对照记录。"}
                       </p>
-                      {canWrite && (
+                      {effectiveCanWrite && (
                         <Button
                           type="button"
                           size="xs"
@@ -4739,7 +5892,7 @@ export function EvalsView({
                               {item.parentRunId && (
                                 <Badge variant="accent">复跑</Badge>
                               )}
-                              {!canWrite && suiteBacked && (
+                              {!effectiveCanWrite && suiteBacked && (
                                 <Badge
                                   variant="outline"
                                   className="shrink-0 border-border bg-surface-subtle px-1.5 py-0 text-[10.5px] font-normal text-muted-foreground"
@@ -4814,9 +5967,7 @@ export function EvalsView({
                         benchHistLoading || !benchHistory.pagination.hasPrev
                       }
                       onClick={() => {
-                        const nextPage = Math.max(1, benchPage - 1);
-                        setBenchPage(nextPage);
-                        fetchBenchHistory(nextPage, false);
+                        setBenchPage(Math.max(1, benchPage - 1));
                       }}
                     >
                       上一页
@@ -4833,9 +5984,7 @@ export function EvalsView({
                         benchHistLoading || !benchHistory.pagination.hasNext
                       }
                       onClick={() => {
-                        const nextPage = benchPage + 1;
-                        setBenchPage(nextPage);
-                        fetchBenchHistory(nextPage, false);
+                        setBenchPage(benchPage + 1);
                       }}
                     >
                       下一页
@@ -4896,7 +6045,7 @@ export function EvalsView({
                       </Button>
                     </PageState>
                   </div>
-                ) : benchDetailError ? (
+                ) : benchDetailBlockingError ? (
                   <div className="flex min-h-0 flex-1 flex-col">
                     <div className="flex items-center border-b border-border-subtle px-4 py-2.5 md:hidden">
                       <Button
@@ -4914,10 +6063,10 @@ export function EvalsView({
                       title="无法打开该交付基准记录"
                       description={
                         effectiveBenchRunId
-                          ? `${benchDetailError}（记录标识：${middleTruncate(effectiveBenchRunId, 32)}）`
-                          : benchDetailError
+                          ? `${benchDetailBlockingError}（记录标识：${middleTruncate(effectiveBenchRunId, 32)}）`
+                          : benchDetailBlockingError
                       }
-                      retry={() => setBenchDetailRetryNonce((n) => n + 1)}
+                      retry={retryBenchDetail}
                     >
                       <Button
                         type="button"
@@ -4948,6 +6097,26 @@ export function EvalsView({
                         <span>返回基准列表</span>
                       </Button>
                     </div>
+                    {benchSummaryScanRefreshError && (
+                      <div
+                        role="alert"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3.5 py-2 text-xs text-warn"
+                      >
+                        <span className="min-w-0 flex-1 wrap-anywhere">
+                          基准摘要刷新失败，当前保留上次内容：
+                          {benchSummaryScanRefreshError}
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="h-6 shrink-0 bg-surface px-2"
+                          onClick={() => void benchSummaryScanQuery.refetch()}
+                        >
+                          重试
+                        </Button>
+                      </div>
+                    )}
                     <BenchmarkSummaryOnlySection
                       key={displayedSuiteBackedSummary.id}
                       summary={displayedSuiteBackedSummary}
@@ -4975,12 +6144,12 @@ export function EvalsView({
                     icon={<I.FlaskConical size={20} />}
                     title="尚未产生交付基准对照"
                     description={
-                      canWrite
+                      effectiveCanWrite
                         ? "通过无知识库、RAG 与场景知识库三组对照，量化功能正确性、实现完整度、兼容安全与工程质量，并定位 7 阶段首次分叉。"
                         : "当前知识库尚无历史交付基准对照记录。"
                     }
                   >
-                    {canWrite && (
+                    {effectiveCanWrite && (
                       <Button
                         type="button"
                         size="sm"
@@ -5019,11 +6188,56 @@ export function EvalsView({
                         <span>返回基准列表</span>
                       </Button>
                     </div>
+                    {benchSummaryScanRefreshError && (
+                      <div
+                        role="alert"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3.5 py-2 text-xs text-warn"
+                      >
+                        <span className="min-w-0 flex-1 wrap-anywhere">
+                          基准摘要刷新失败，当前保留上次内容：
+                          {benchSummaryScanRefreshError}
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="h-6 shrink-0 bg-surface px-2"
+                          onClick={() => void benchSummaryScanQuery.refetch()}
+                        >
+                          重试
+                        </Button>
+                      </div>
+                    )}
+                    {benchDetailRefreshError && (
+                      <div
+                        role="alert"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3.5 py-2 text-xs text-warn"
+                      >
+                        <span className="min-w-0 flex-1 wrap-anywhere">
+                          刷新失败，当前保留上次内容：{benchDetailRefreshError}
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="h-6 shrink-0 bg-surface px-2"
+                          onClick={() => void benchDetailQuery.refetch()}
+                        >
+                          重试
+                        </Button>
+                      </div>
+                    )}
                     <BenchmarkDetailSection
                       key={displayedBenchRun.id}
                       run={displayedBenchRun}
-                      canWrite={canWrite}
+                      canWrite={effectiveCanWrite}
                       parentRun={benchParentRun}
+                      parentError={parentSummaryScanError || benchParentError}
+                      onRetryParent={
+                        parentSummaryScanError
+                          ? () => void parentSummaryScanQuery.refetch()
+                          : () => void benchParentQuery.refetch()
+                      }
                       selectedTaskId={localBenchTaskId}
                       selectedArm={localBenchArm}
                       busy={benchRerunning}

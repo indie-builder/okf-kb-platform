@@ -11,20 +11,23 @@ import {
   mcpJsonEntry,
   mcpTomlBlock,
 } from "@okf-kb/shared";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth, usePermissions } from "@/lib/auth-context";
+import {
+  isTerminalAccessError,
+  kbPageSampleQuery,
+  kbScenariosQuery,
+  kbSourceSampleQuery,
+  purgeKbCache,
+  purgeQueryData,
+  qk,
+  recoverKbCache,
+} from "@/lib/queries";
 import * as Sel from "@/components/ui/select";
 import * as L from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import {
-  getHealthReady,
-  getPageSample,
-  getSourceSample,
-  listScenarios,
-} from "@/api";
-import {
-  filterSelect,
-  useLoad,
-} from "@/components/quality/QualitySectionShell";
+import { ApiClientError, getApiConnectionScope, getHealthReady } from "@/api";
+import { filterSelect } from "@/components/quality/QualitySectionShell";
 import { readPageCommand, shellArg } from "@/utils/cli";
 import * as CB from "@/components/ai-elements/code-block";
 import * as P from "@/components/layout/PageShell";
@@ -36,12 +39,7 @@ import * as SC from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import * as TUI from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import type {
-  ApiConfig,
-  KnowledgeBase,
-  Workspace,
-  OkfPageSummary,
-} from "@/types";
+import type { ApiConfig, KnowledgeBase, Workspace } from "@/types";
 
 interface KbIntegrationsViewProps {
   config: ApiConfig;
@@ -49,11 +47,18 @@ interface KbIntegrationsViewProps {
   kb?: KnowledgeBase;
   kbs: KnowledgeBase[];
   wsId: string;
+  kbAccessDenied?: boolean;
+  onKbAccessDenied?: () => void;
+  onRetryKbAccess?: () => void;
   onSelectScope: (kbId?: string) => void;
   onOpenApiKeys?: () => void;
   onOpenPage: (kbId: string, page: string, section?: string) => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
+
+const isAccessDeniedError = (error: unknown): error is ApiClientError =>
+  error instanceof ApiClientError &&
+  (error.status === 401 || error.status === 403);
 
 type TabId = "mcp" | "cli" | "rest";
 type CliPreset =
@@ -295,17 +300,77 @@ const Snippet = (p: {
 function ScenarioCommands(p: {
   config: ApiConfig;
   kbId: string;
+  kbAccessDenied?: boolean;
+  onAccessDenied?: () => void;
+  onRetryAccess?: () => void;
   onCopy: (target: string) => void;
 }) {
   const [path, choose] = useState("");
-  const [catalog, , loading, failed] = useLoad(
-    p,
-    null,
-    () => listScenarios(p.config, p.kbId),
-    "场景目录加载失败",
-  );
+  const queryClient = useQueryClient();
+  const enabled = Boolean(p.kbId) && !p.kbAccessDenied;
+  const scenariosQuery = useQuery({
+    ...kbScenariosQuery(p.config, p.kbId),
+    enabled,
+  });
+  const accessDenied =
+    enabled &&
+    !scenariosQuery.isFetching &&
+    isAccessDeniedError(scenariosQuery.error);
+  const accessDeniedSig = accessDenied
+    ? `${p.kbId}:${scenariosQuery.errorUpdatedAt}:${scenariosQuery.errorUpdateCount}`
+    : "";
+  const lastDeniedSigRef = useRef("");
+  const onAccessDeniedRef = useRef(p.onAccessDenied);
+  onAccessDeniedRef.current = p.onAccessDenied;
+  useEffect(() => {
+    if (!accessDeniedSig || accessDeniedSig === lastDeniedSigRef.current)
+      return;
+    lastDeniedSigRef.current = accessDeniedSig;
+    onAccessDeniedRef.current?.();
+  }, [accessDeniedSig]);
+  const terminalError =
+    enabled &&
+    scenariosQuery.isError &&
+    isTerminalAccessError(scenariosQuery.error);
+  useEffect(() => {
+    if (!enabled || !terminalError || isAccessDeniedError(scenariosQuery.error))
+      return;
+    purgeQueryData(queryClient, qk.kbScenarios(p.config, p.kbId));
+  }, [
+    enabled,
+    terminalError,
+    scenariosQuery.error,
+    scenariosQuery.errorUpdatedAt,
+    queryClient,
+    p.config,
+    p.kbId,
+  ]);
+  if (p.kbAccessDenied || accessDenied) {
+    return (
+      <P.PageState
+        className="border-b border-border py-6"
+        title="没有访问权限"
+        description="当前账号没有查看此知识库业务场景的权限，请联系工作区管理员或重试。"
+        retry={p.onRetryAccess}
+      />
+    );
+  }
+  const catalog = terminalError ? null : (scenariosQuery.data ?? null);
+  const loading =
+    !terminalError &&
+    (scenariosQuery.isPending || (!catalog && scenariosQuery.isFetching));
+  const retry = () => void scenariosQuery.refetch();
   if (loading) return <P.PageLoading />;
-  if (failed) return failed;
+  if (scenariosQuery.isError && (!catalog || terminalError))
+    return (
+      <P.PageState
+        className="border-b border-border py-6"
+        title="场景目录加载失败"
+        retry={retry}
+      />
+    );
+  const refreshWarning =
+    scenariosQuery.isError && Boolean(catalog) && !terminalError;
   const ready = catalog?.items.filter((r) => r.state === "ready") ?? [];
   const selected = ready.find((r) => r.path === path) ?? ready[0];
   const evidence = selected?.evidence.find((e) => e.state === "current");
@@ -324,6 +389,25 @@ function ScenarioCommands(p: {
   }
   return (
     <>
+      {refreshWarning && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+        >
+          <span className="min-w-0 truncate">
+            场景目录刷新失败，当前保留上次内容
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="h-6 shrink-0 bg-surface px-2"
+            onClick={retry}
+          >
+            重试
+          </Button>
+        </div>
+      )}
       {selected ? (
         <div className="flex flex-wrap items-center gap-3 text-[13px] text-text-secondary">
           <span>已核验场景</span>
@@ -675,6 +759,9 @@ export function KbIntegrationsView({
   kb,
   kbs,
   wsId,
+  kbAccessDenied,
+  onKbAccessDenied,
+  onRetryKbAccess,
   onSelectScope,
   onOpenPage,
   onOpenApiKeys,
@@ -682,13 +769,12 @@ export function KbIntegrationsView({
 }: KbIntegrationsViewProps) {
   const { hasPermission } = usePermissions(wsId);
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   const [st, setSt] = useState({
     tab: "mcp" as TabId,
     profile: (hasPermission("page:write") ? "agent" : "read") as Profile,
     client: "claude" as Client,
     cli: (user && !config.apiKey ? "account" : "login") as CliPreset,
-    page: undefined as OkfPageSummary | undefined,
-    sourceId: undefined as string | undefined,
     curl: "search" as CurlPreset,
     reveal: false,
     toolsOpen: false,
@@ -718,8 +804,6 @@ export function KbIntegrationsView({
   useLayoutEffect(() => {
     setSt((s) => ({
       ...s,
-      page: undefined,
-      sourceId: undefined,
       reveal: false,
       copied: null,
       cli:
@@ -728,25 +812,155 @@ export function KbIntegrationsView({
           : s.cli,
     }));
   }, [kbId]);
-  useEffect(() => {
-    if (!kbId || st.tab !== "cli") return;
-    let active = true;
-    void Promise.all([
-      getPageSample(config, kbId).then(
-        (r) => r.pages[0],
-        () => undefined,
-      ),
-      getSourceSample(config, kbId).then(
-        (r) => r.sources[0]?.id,
-        () => undefined,
-      ),
-    ]).then(([page, sourceId]) => {
-      if (active) setSt((s) => ({ ...s, page, sourceId }));
+  const kbDenied = Boolean(kbId) && Boolean(kbAccessDenied);
+  const kbScope = kbId ? `${getApiConnectionScope(config)}:${kbId}` : "";
+  const [localDeniedKbScope, setLocalDeniedKbScope] = useState<string | null>(
+    null,
+  );
+  const lastDeniedSigRef = useRef("");
+  const prevKbDeniedRef = useRef(kbDenied);
+  const localAccessDenied = Boolean(kbScope) && localDeniedKbScope === kbScope;
+  const sampleEnabled =
+    Boolean(kbId) && st.tab === "cli" && !kbDenied && !localAccessDenied;
+  const pageSampleQuery = useQuery({
+    ...kbPageSampleQuery(config, kbId),
+    enabled: sampleEnabled,
+  });
+  const sourceSampleQuery = useQuery({
+    ...kbSourceSampleQuery(config, kbId),
+    enabled: sampleEnabled,
+  });
+  const pageSampleAccessDenied =
+    sampleEnabled &&
+    !pageSampleQuery.isFetching &&
+    isAccessDeniedError(pageSampleQuery.error);
+  const sourceSampleAccessDenied =
+    sampleEnabled &&
+    !sourceSampleQuery.isFetching &&
+    isAccessDeniedError(sourceSampleQuery.error);
+  const accessDenied =
+    Boolean(kbId) &&
+    (kbDenied ||
+      localAccessDenied ||
+      pageSampleAccessDenied ||
+      sourceSampleAccessDenied);
+  const sampleDeniedSig =
+    !kbDenied && pageSampleAccessDenied
+      ? `page:${kbScope}:${pageSampleQuery.errorUpdatedAt}:${pageSampleQuery.errorUpdateCount}`
+      : !kbDenied && sourceSampleAccessDenied
+        ? `source:${kbScope}:${sourceSampleQuery.errorUpdatedAt}:${sourceSampleQuery.errorUpdateCount}`
+        : "";
+  const resetDeniedKbQueries = () => {
+    if (!kbId) return;
+    lastDeniedSigRef.current = "";
+    setLocalDeniedKbScope(null);
+    [
+      qk.kbScenarios(config, kbId),
+      qk.kbPageSample(config, kbId),
+      qk.kbSourceSample(config, kbId),
+    ].forEach((queryKey) => {
+      const state = queryClient.getQueryState(queryKey);
+      if (isAccessDeniedError(state?.error)) {
+        void queryClient.resetQueries({ queryKey, exact: true });
+      }
     });
-    return () => {
-      active = false;
-    };
-  }, [kbId, config, st.tab]);
+  };
+  const triggerLocalAccessDenied = () => {
+    if (!kbId) return;
+    setLocalDeniedKbScope(kbScope);
+    purgeKbCache(queryClient, config, kbId);
+    onKbAccessDenied?.();
+  };
+  useEffect(() => {
+    lastDeniedSigRef.current = "";
+    setLocalDeniedKbScope(null);
+  }, [kbScope]);
+  useEffect(() => {
+    const wasDenied = prevKbDeniedRef.current;
+    prevKbDeniedRef.current = kbDenied;
+    if (wasDenied && !kbDenied && kbId) {
+      lastDeniedSigRef.current = "";
+      setLocalDeniedKbScope(null);
+      [
+        qk.kbScenarios(config, kbId),
+        qk.kbPageSample(config, kbId),
+        qk.kbSourceSample(config, kbId),
+      ].forEach((queryKey) => {
+        const state = queryClient.getQueryState(queryKey);
+        if (isAccessDeniedError(state?.error)) {
+          void queryClient.resetQueries({ queryKey, exact: true });
+        }
+      });
+    }
+  }, [kbDenied, kbId, queryClient, config]);
+  useEffect(() => {
+    if (!sampleDeniedSig || sampleDeniedSig === lastDeniedSigRef.current)
+      return;
+    lastDeniedSigRef.current = sampleDeniedSig;
+    setLocalDeniedKbScope(kbScope);
+    purgeKbCache(queryClient, config, kbId);
+    onKbAccessDenied?.();
+  }, [sampleDeniedSig, kbScope, queryClient, config, kbId, onKbAccessDenied]);
+  const pageSampleTerminalError =
+    sampleEnabled &&
+    pageSampleQuery.isError &&
+    isTerminalAccessError(pageSampleQuery.error);
+  const sourceSampleTerminalError =
+    sampleEnabled &&
+    sourceSampleQuery.isError &&
+    isTerminalAccessError(sourceSampleQuery.error);
+  useEffect(() => {
+    if (
+      !sampleEnabled ||
+      !pageSampleTerminalError ||
+      isAccessDeniedError(pageSampleQuery.error)
+    )
+      return;
+    purgeQueryData(queryClient, qk.kbPageSample(config, kbId));
+  }, [
+    sampleEnabled,
+    pageSampleTerminalError,
+    pageSampleQuery.error,
+    pageSampleQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kbId,
+  ]);
+  useEffect(() => {
+    if (
+      !sampleEnabled ||
+      !sourceSampleTerminalError ||
+      isAccessDeniedError(sourceSampleQuery.error)
+    )
+      return;
+    purgeQueryData(queryClient, qk.kbSourceSample(config, kbId));
+  }, [
+    sampleEnabled,
+    sourceSampleTerminalError,
+    sourceSampleQuery.error,
+    sourceSampleQuery.errorUpdatedAt,
+    queryClient,
+    config,
+    kbId,
+  ]);
+  const samplePage =
+    sampleEnabled && !accessDenied && !pageSampleTerminalError
+      ? pageSampleQuery.data?.pages[0]
+      : undefined;
+  const sampleSourceId =
+    sampleEnabled && !accessDenied && !sourceSampleTerminalError
+      ? sourceSampleQuery.data?.sources[0]?.id
+      : undefined;
+  const sampleRefreshWarning =
+    sampleEnabled &&
+    ((st.cli === "search" &&
+      pageSampleQuery.isError &&
+      Boolean(samplePage) &&
+      !pageSampleTerminalError) ||
+      (st.cli === "sources" &&
+        sourceSampleQuery.isError &&
+        Boolean(sampleSourceId) &&
+        !sourceSampleTerminalError));
   const scopes = [
     { value: "", label: "整个工作区" },
     ...kbs.map((k) => ({ value: k.id, label: k.name })),
@@ -785,7 +999,7 @@ export function KbIntegrationsView({
   const login = `okfkb login --server ${shellArg(origin)} --workspace ${wsId}`;
   const selectLibrary =
     "\nokfkb kb list" + (single ? "\nokfkb kb use " + kbId : "");
-  const query = shellArg(st.page?.title || "查询关键词");
+  const query = shellArg(samplePage?.title || "查询关键词");
   const trustFlag = st.trust === "all" ? "" : ` --trust ${st.trust}`;
   const provisionWs = workspace?.id || "<workspace-id>";
   const cliMap: Record<CliPreset, string> = {
@@ -804,11 +1018,15 @@ export function KbIntegrationsView({
       kbId +
       "\nokfkb source list --kb " +
       kbId +
-      (st.sourceId ? `\nokfkb source read ${st.sourceId} --kb ${kbId}` : ""),
+      (sampleSourceId
+        ? `\nokfkb source read ${sampleSourceId} --kb ${kbId}`
+        : ""),
     push: "okfkb push ./docs --kb " + kbId + " --compile",
     search:
       `okfkb search ${query}${targetFlag}${trustFlag} --mode graph --json\nokfkb context ${query}${targetFlag}${trustFlag} --format markdown` +
-      (st.page && !trustFlag ? "\n" + readPageCommand(st.page.path, kbId) : ""),
+      (samplePage && !trustFlag
+        ? "\n" + readPageCommand(samplePage.path, kbId)
+        : ""),
     pull: "okfkb pull ./okf-export --kb " + kbId + " --format okf",
     mcp: installCmd,
   };
@@ -1010,370 +1228,412 @@ export function KbIntegrationsView({
           )
         }
       />
-      <P.PageSettingBody className="@container/access max-w-[1180px] gap-5 py-5">
-        <TUI.Tabs
-          value={st.tab}
-          onValueChange={(v) =>
-            (v === "mcp" || v === "cli" || v === "rest") && set({ tab: v })
-          }
-        >
-          <div className="h-10 border-b border-border">
-            <TUI.TabsList variant="underline" className="gap-1">
-              {OPTS.tabs.map(([v, txt]) => (
-                <TUI.TabsTab key={v} variant="underline" value={v}>
-                  {txt}
-                </TUI.TabsTab>
-              ))}
-            </TUI.TabsList>
-          </div>
-          <TUI.TabsPanel
-            value="mcp"
-            className="grid min-w-0 grid-cols-1 gap-7 pt-6 @min-[840px]/access:grid-cols-[minmax(0,1fr)_minmax(290px,33%)]"
+      {accessDenied ? (
+        <P.PageState
+          title="没有访问权限"
+          description="当前账号没有查看此知识库接入示例的权限，请联系工作区管理员或重试。"
+          retry={() => {
+            resetDeniedKbQueries();
+            onRetryKbAccess?.();
+            void recoverKbCache(queryClient, config, kbId);
+          }}
+        />
+      ) : (
+        <P.PageSettingBody className="@container/access max-w-[1180px] gap-5 py-5">
+          <TUI.Tabs
+            value={st.tab}
+            onValueChange={(v) =>
+              (v === "mcp" || v === "cli" || v === "rest") && set({ tab: v })
+            }
           >
-            <div className="flex min-w-0 flex-col gap-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-foreground">
-                  配置本地客户端
-                </h2>
-                <Picker
-                  aria="MCP 客户端配置格式"
-                  v={st.client}
-                  opts={OPTS.client}
-                  set={(client) => set({ client })}
-                />
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-sm font-medium text-foreground">
-                  工具集
-                </span>
-                <Picker
-                  aria="选择 MCP 工具集"
-                  v={st.profile}
-                  opts={OPTS.profile}
-                  set={(profile) => set({ profile })}
-                />
-              </div>
-              <p className="-mt-3 text-[13px] leading-relaxed text-text-secondary">
-                {st.profile === "read"
-                  ? "开放 14 个只读工具，涵盖检索阅读、场景图谱、台账鉴证、评测摘要与同步状态。"
-                  : st.profile === "agent"
-                    ? "开放 22 个智能体工具，支持读取上下文、核验台账、漂移自查与提交修订提案。"
-                    : "开放全部 61 个工具，涵盖外围自动同步（kb_sync_provision / web-crawl）、同步连接管理、建库与编译触发。"}{" "}
-                实际权限由登录身份和密钥范围决定。
-              </p>
-              <div
-                className="flex min-w-0 flex-col gap-3"
-                data-agent-hidden={hidden}
-              >
-                <SC.SegmentedControl
-                  aria-label="安装方式"
-                  value={st.viaCli ? "cli" : "file"}
-                  className="self-start"
-                  onValueChange={(v) => {
-                    if (v) set({ viaCli: v === "cli" });
-                  }}
+            <div className="h-10 border-b border-border">
+              <TUI.TabsList variant="underline" className="gap-1">
+                {OPTS.tabs.map(([v, txt]) => (
+                  <TUI.TabsTab key={v} variant="underline" value={v}>
+                    {txt}
+                  </TUI.TabsTab>
+                ))}
+              </TUI.TabsList>
+            </div>
+            <TUI.TabsPanel
+              value="mcp"
+              className="grid min-w-0 grid-cols-1 gap-7 pt-6 @min-[840px]/access:grid-cols-[minmax(0,1fr)_minmax(290px,33%)]"
+            >
+              <div className="flex min-w-0 flex-col gap-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-foreground">
+                    配置本地客户端
+                  </h2>
+                  <Picker
+                    aria="MCP 客户端配置格式"
+                    v={st.client}
+                    opts={OPTS.client}
+                    set={(client) => set({ client })}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-foreground">
+                    工具集
+                  </span>
+                  <Picker
+                    aria="选择 MCP 工具集"
+                    v={st.profile}
+                    opts={OPTS.profile}
+                    set={(profile) => set({ profile })}
+                  />
+                </div>
+                <p className="-mt-3 text-[13px] leading-relaxed text-text-secondary">
+                  {st.profile === "read"
+                    ? "开放 14 个只读工具，涵盖检索阅读、场景图谱、台账鉴证、评测摘要与同步状态。"
+                    : st.profile === "agent"
+                      ? "开放 22 个智能体工具，支持读取上下文、核验台账、漂移自查与提交修订提案。"
+                      : "开放全部 61 个工具，涵盖外围自动同步（kb_sync_provision / web-crawl）、同步连接管理、建库与编译触发。"}{" "}
+                  实际权限由登录身份和密钥范围决定。
+                </p>
+                <div
+                  className="flex min-w-0 flex-col gap-3"
+                  data-agent-hidden={hidden}
                 >
-                  <SC.SegmentedControlItem value="file">
-                    配置文件
-                  </SC.SegmentedControlItem>
-                  <SC.SegmentedControlItem value="cli">
-                    用 CLI 安装
-                  </SC.SegmentedControlItem>
-                </SC.SegmentedControl>
-                {st.viaCli ? (
-                  <div className="flex min-w-0 flex-col gap-4">
-                    <p className="text-[13px] leading-relaxed text-text-secondary">
-                      在已登录 okfkb 的终端先预览变更，再安装到{" "}
-                      {MCP_CLIENTS[st.client][0]}
-                      。配置包含登录凭据，请勿分享或提交。
-                    </p>
-                    {quickCli.map(([id, lbl, cmd]) => (
+                  <SC.SegmentedControl
+                    aria-label="安装方式"
+                    value={st.viaCli ? "cli" : "file"}
+                    className="self-start"
+                    onValueChange={(v) => {
+                      if (v) set({ viaCli: v === "cli" });
+                    }}
+                  >
+                    <SC.SegmentedControlItem value="file">
+                      配置文件
+                    </SC.SegmentedControlItem>
+                    <SC.SegmentedControlItem value="cli">
+                      用 CLI 安装
+                    </SC.SegmentedControlItem>
+                  </SC.SegmentedControl>
+                  {st.viaCli ? (
+                    <div className="flex min-w-0 flex-col gap-4">
+                      <p className="text-[13px] leading-relaxed text-text-secondary">
+                        在已登录 okfkb 的终端先预览变更，再安装到{" "}
+                        {MCP_CLIENTS[st.client][0]}
+                        。配置包含登录凭据，请勿分享或提交。
+                      </p>
+                      {quickCli.map(([id, lbl, cmd]) => (
+                        <Snippet
+                          key={id}
+                          code={cmd}
+                          lang="bash"
+                          file={lbl}
+                          target={lbl}
+                          onCopy={onCopySnippet}
+                        />
+                      ))}
+                      <Button
+                        variant="link"
+                        className="self-start px-0"
+                        onClick={() =>
+                          set({
+                            tab: "cli",
+                            cli: user && !hasKey ? "account" : "login",
+                          })
+                        }
+                      >
+                        查看 CLI 登录命令
+                        <L.ArrowRight size={14} />
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      {credentialHint}
                       <Snippet
-                        key={id}
-                        code={cmd}
-                        lang="bash"
-                        file={lbl}
-                        target={lbl}
+                        code={mcpSnippet}
+                        lang={st.client === "codex" ? "toml" : "json"}
+                        file={"~/" + MCP_CLIENTS[st.client][2]}
+                        target="MCP 配置"
                         onCopy={onCopySnippet}
                       />
-                    ))}
-                    <Button
-                      variant="link"
-                      className="self-start px-0"
-                      onClick={() =>
-                        set({
-                          tab: "cli",
-                          cli: user && !hasKey ? "account" : "login",
-                        })
-                      }
-                    >
-                      查看 CLI 登录命令
-                      <L.ArrowRight size={14} />
-                    </Button>
-                  </div>
-                ) : (
-                  <>
-                    {credentialHint}
-                    <Snippet
-                      code={mcpSnippet}
-                      lang={st.client === "codex" ? "toml" : "json"}
-                      file={"~/" + MCP_CLIENTS[st.client][2]}
-                      target="MCP 配置"
-                      onCopy={onCopySnippet}
-                    />
-                  </>
-                )}
-              </div>
-              <Col.Collapsible
-                open={st.toolsOpen}
-                onOpenChange={(toolsOpen) => set({ toolsOpen })}
-              >
-                <Col.CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[12.5px] font-medium text-foreground">
-                  <span className="tabular-nums">
-                    工具清单 ({countTools(st.profile)})
-                  </span>
-                  <L.ChevronRight
-                    size={14}
-                    className={cn(
-                      "text-muted-foreground transition-transform duration-150",
-                      st.toolsOpen && "rotate-90",
-                    )}
-                    aria-hidden
-                  />
-                </Col.CollapsibleTrigger>
-                <Col.CollapsiblePanel className="p-0">
-                  <div className="divide-y divide-border-subtle">
-                    {toolGroups.map((line) => {
-                      const [cat = "", tools = "", summary = ""] =
-                        line.split("|");
-                      return (
-                        <div
-                          key={cat}
-                          className="grid grid-cols-[100px_1fr] items-center gap-3 px-4 py-2.5 text-[12.5px] max-[640px]:grid-cols-1 max-[640px]:gap-1"
-                        >
-                          <span className="font-medium text-foreground">
-                            {cat}
-                          </span>
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            {tools.split(" ").map((t) => (
-                              <code
-                                key={t}
-                                className="rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-accent-foreground"
-                              >
-                                {t}
-                              </code>
-                            ))}
-                            <span className="text-[12px] text-muted-foreground">
-                              — {summary}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </Col.CollapsiblePanel>
-              </Col.Collapsible>
-              <section className="flex flex-col gap-3 rounded-[10px] border border-border bg-surface-subtle p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="m-0 text-[13.5px] font-semibold text-foreground">
-                      全量运维与自动同步示例（full 工具集）
-                    </h3>
-                    <p className="m-0 mt-0.5 text-[12.5px] leading-relaxed text-muted-foreground">
-                      通过{" "}
-                      <code className="font-mono text-foreground">
-                        kb_sync_provision
-                      </code>{" "}
-                      接入 GitHub、GitLab、飞书或{" "}
-                      <code className="font-mono text-foreground">
-                        web-crawl
-                      </code>
-                      ，并结合{" "}
-                      <code className="font-mono text-foreground">
-                        kb_sync_*
-                      </code>
-                      、
-                      <code className="font-mono text-foreground">
-                        kb_create
-                      </code>{" "}
-                      与{" "}
-                      <code className="font-mono text-foreground">
-                        kb_compile
-                      </code>{" "}
-                      完成全生命周期自动化。
-                    </p>
-                  </div>
-                  {st.profile !== "full" && (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      className="bg-surface"
-                      onClick={() => set({ profile: "full" })}
-                    >
-                      切换到全量 · 61
-                    </Button>
+                    </>
                   )}
                 </div>
-                <Snippet
-                  code={mcpProvisionExample}
-                  lang="json"
-                  file="MCP · kb_sync_provision (web-crawl)"
-                  target="MCP 自动同步示例"
+                <Col.Collapsible
+                  open={st.toolsOpen}
+                  onOpenChange={(toolsOpen) => set({ toolsOpen })}
+                >
+                  <Col.CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[12.5px] font-medium text-foreground">
+                    <span className="tabular-nums">
+                      工具清单 ({countTools(st.profile)})
+                    </span>
+                    <L.ChevronRight
+                      size={14}
+                      className={cn(
+                        "text-muted-foreground transition-transform duration-150",
+                        st.toolsOpen && "rotate-90",
+                      )}
+                      aria-hidden
+                    />
+                  </Col.CollapsibleTrigger>
+                  <Col.CollapsiblePanel className="p-0">
+                    <div className="divide-y divide-border-subtle">
+                      {toolGroups.map((line) => {
+                        const [cat = "", tools = "", summary = ""] =
+                          line.split("|");
+                        return (
+                          <div
+                            key={cat}
+                            className="grid grid-cols-[100px_1fr] items-center gap-3 px-4 py-2.5 text-[12.5px] max-[640px]:grid-cols-1 max-[640px]:gap-1"
+                          >
+                            <span className="font-medium text-foreground">
+                              {cat}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              {tools.split(" ").map((t) => (
+                                <code
+                                  key={t}
+                                  className="rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-accent-foreground"
+                                >
+                                  {t}
+                                </code>
+                              ))}
+                              <span className="text-[12px] text-muted-foreground">
+                                — {summary}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </Col.CollapsiblePanel>
+                </Col.Collapsible>
+                <section className="flex flex-col gap-3 rounded-[10px] border border-border bg-surface-subtle p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="m-0 text-[13.5px] font-semibold text-foreground">
+                        全量运维与自动同步示例（full 工具集）
+                      </h3>
+                      <p className="m-0 mt-0.5 text-[12.5px] leading-relaxed text-muted-foreground">
+                        通过{" "}
+                        <code className="font-mono text-foreground">
+                          kb_sync_provision
+                        </code>{" "}
+                        接入 GitHub、GitLab、飞书或{" "}
+                        <code className="font-mono text-foreground">
+                          web-crawl
+                        </code>
+                        ，并结合{" "}
+                        <code className="font-mono text-foreground">
+                          kb_sync_*
+                        </code>
+                        、
+                        <code className="font-mono text-foreground">
+                          kb_create
+                        </code>{" "}
+                        与{" "}
+                        <code className="font-mono text-foreground">
+                          kb_compile
+                        </code>{" "}
+                        完成全生命周期自动化。
+                      </p>
+                    </div>
+                    {st.profile !== "full" && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        className="bg-surface"
+                        onClick={() => set({ profile: "full" })}
+                      >
+                        切换到全量 · 61
+                      </Button>
+                    )}
+                  </div>
+                  <Snippet
+                    code={mcpProvisionExample}
+                    lang="json"
+                    file="MCP · kb_sync_provision (web-crawl)"
+                    target="MCP 自动同步示例"
+                    onCopy={onCopySnippet}
+                  />
+                  <div className="divide-y divide-border-subtle rounded-[8px] border border-border bg-surface">
+                    {FULL_OPS_SCOPE_HINTS.map(([tool, scope, note]) => (
+                      <div
+                        key={tool}
+                        className="flex flex-col gap-1 px-3 py-2 text-[12px]"
+                      >
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <code className="font-mono font-medium text-accent-foreground">
+                            {tool}
+                          </code>
+                          <span className="font-mono text-[11.5px] text-text-secondary">
+                            {scope}
+                          </span>
+                        </div>
+                        <span className="text-muted-foreground">{note}</span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </div>
+              <McpCheck
+                key={mcpUrl}
+                {...mcpConnection({ ...connection, apiKey: rawKey })}
+                config={config}
+                kb={kb}
+                onOpenPage={onOpenPage}
+                copied={st.copied === "mcp-url"}
+                onCopyUrl={() => void copyText("mcp-url", mcpUrl)}
+              />
+            </TUI.TabsPanel>
+            <TUI.TabsPanel
+              value="cli"
+              className="flex flex-col gap-3 pt-5"
+              data-agent-hidden={hidden}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-foreground">
+                  在终端使用 okfkb
+                </h2>
+                <Picker
+                  aria="选择 CLI 命令场景"
+                  v={st.cli}
+                  opts={cliOpts}
+                  set={(cli) => set({ cli })}
+                />
+              </div>
+              {credentialHint}
+              <p className="m-0 text-[13px] leading-relaxed text-text-secondary">
+                {st.cli === "provision"
+                  ? "使用 okfkb sync provision 接入网页抓取（web-crawl）、GitHub、GitLab 或飞书，自动完成同步、编译与业务场景生成。自动新建库需 kb:create + sync:manage + compile:run + page:write（自定义密钥勾选 kb:read、kb:write、sync:manage、kb:compile，范围选「全部知识库」）；接入已有库默认开启 autoGenerateScenarios: true（需 page:write），配置 autoEvalSuiteId 须同时具备 page:write + kb:read。使用「同步与编译」预设接入已有库时请加 --no-auto-scenarios，或补充 kb:write。"
+                  : st.cli === "account"
+                    ? "在终端运行登录命令，按提示输入邮箱和密码。会话过期后需重新登录。"
+                    : st.cli === "login"
+                      ? "使用工作区签发的密钥登录。密钥的角色和知识库范围决定可执行的操作。"
+                      : st.cli === "scenarios"
+                        ? single
+                          ? "先查目录，再按任务定位场景，最后读取核验步骤与可用原文。"
+                          : "查看当前工作区各知识库中可用的场景。切换到单个知识库，可生成场景和原文读取命令。"
+                        : st.cli === "search" && !samplePage
+                          ? "将查询关键词换成要查找的内容。"
+                          : st.cli === "mcp" || st.cli === "init"
+                            ? "请先登录 CLI。配置会使用当前凭据，请勿提交到代码仓库。"
+                            : "在已登录的终端中运行以下命令。"}
+              </p>
+              {st.cli === "search" && (
+                <div className="flex items-center gap-3 text-[13px] text-text-secondary">
+                  文档可信范围{" "}
+                  <SearchTrustPicker
+                    value={st.trust}
+                    onChange={(trust) => set({ trust })}
+                  />
+                </div>
+              )}
+              {(st.cli === "init" || st.cli === "mcp") && (
+                <div className="flex flex-wrap gap-3">
+                  <Picker
+                    aria="CLI 安装目标客户端"
+                    opts={OPTS.client}
+                    v={st.client}
+                    set={(client) => set({ client })}
+                  />
+                  <Picker
+                    aria="CLI 安装工具集"
+                    opts={OPTS.profile}
+                    v={st.profile}
+                    set={(profile) => set({ profile })}
+                  />
+                </div>
+              )}
+              {sampleRefreshWarning && (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+                >
+                  <span className="min-w-0 truncate">
+                    示例刷新失败，当前保留上次内容
+                  </span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className="h-6 shrink-0 bg-surface px-2"
+                    onClick={() => {
+                      if (st.cli === "search") void pageSampleQuery.refetch();
+                      if (st.cli === "sources")
+                        void sourceSampleQuery.refetch();
+                    }}
+                  >
+                    重试
+                  </Button>
+                </div>
+              )}
+              {st.cli === "scenarios" && single ? (
+                <ScenarioCommands
+                  key={kbId}
+                  config={config}
+                  kbId={kbId}
+                  kbAccessDenied={accessDenied}
+                  onAccessDenied={triggerLocalAccessDenied}
+                  onRetryAccess={() => {
+                    resetDeniedKbQueries();
+                    onRetryKbAccess?.();
+                    void recoverKbCache(queryClient, config, kbId);
+                  }}
                   onCopy={onCopySnippet}
                 />
-                <div className="divide-y divide-border-subtle rounded-[8px] border border-border bg-surface">
-                  {FULL_OPS_SCOPE_HINTS.map(([tool, scope, note]) => (
-                    <div
-                      key={tool}
-                      className="flex flex-col gap-1 px-3 py-2 text-[12px]"
-                    >
-                      <div className="flex flex-wrap items-baseline justify-between gap-2">
-                        <code className="font-mono font-medium text-accent-foreground">
-                          {tool}
-                        </code>
-                        <span className="font-mono text-[11.5px] text-text-secondary">
-                          {scope}
-                        </span>
-                      </div>
-                      <span className="text-muted-foreground">{note}</span>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            </div>
-            <McpCheck
-              key={mcpUrl}
-              {...mcpConnection({ ...connection, apiKey: rawKey })}
-              config={config}
-              kb={kb}
-              onOpenPage={onOpenPage}
-              copied={st.copied === "mcp-url"}
-              onCopyUrl={() => void copyText("mcp-url", mcpUrl)}
-            />
-          </TUI.TabsPanel>
-          <TUI.TabsPanel
-            value="cli"
-            className="flex flex-col gap-3 pt-5"
-            data-agent-hidden={hidden}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-foreground">
-                在终端使用 okfkb
-              </h2>
-              <Picker
-                aria="选择 CLI 命令场景"
-                v={st.cli}
-                opts={cliOpts}
-                set={(cli) => set({ cli })}
-              />
-            </div>
-            {credentialHint}
-            <p className="m-0 text-[13px] leading-relaxed text-text-secondary">
-              {st.cli === "provision"
-                ? "使用 okfkb sync provision 接入网页抓取（web-crawl）、GitHub、GitLab 或飞书，自动完成同步、编译与业务场景生成。自动新建库需 kb:create + sync:manage + compile:run + page:write（自定义密钥勾选 kb:read、kb:write、sync:manage、kb:compile，范围选「全部知识库」）；接入已有库默认开启 autoGenerateScenarios: true（需 page:write），配置 autoEvalSuiteId 须同时具备 page:write + kb:read。使用「同步与编译」预设接入已有库时请加 --no-auto-scenarios，或补充 kb:write。"
-                : st.cli === "account"
-                  ? "在终端运行登录命令，按提示输入邮箱和密码。会话过期后需重新登录。"
-                  : st.cli === "login"
-                    ? "使用工作区签发的密钥登录。密钥的角色和知识库范围决定可执行的操作。"
-                    : st.cli === "scenarios"
-                      ? single
-                        ? "先查目录，再按任务定位场景，最后读取核验步骤与可用原文。"
-                        : "查看当前工作区各知识库中可用的场景。切换到单个知识库，可生成场景和原文读取命令。"
-                      : st.cli === "search" && !st.page
-                        ? "将查询关键词换成要查找的内容。"
-                        : st.cli === "mcp" || st.cli === "init"
-                          ? "请先登录 CLI。配置会使用当前凭据，请勿提交到代码仓库。"
-                          : "在已登录的终端中运行以下命令。"}
-            </p>
-            {st.cli === "search" && (
-              <div className="flex items-center gap-3 text-[13px] text-text-secondary">
-                文档可信范围{" "}
-                <SearchTrustPicker
-                  value={st.trust}
-                  onChange={(trust) => set({ trust })}
+              ) : (
+                <Snippet
+                  code={cliMap[st.cli]}
+                  lang="bash"
+                  file="shell · okfkb"
+                  target="CLI 命令"
+                  onCopy={onCopySnippet}
                 />
-              </div>
-            )}
-            {(st.cli === "init" || st.cli === "mcp") && (
-              <div className="flex flex-wrap gap-3">
-                <Picker
-                  aria="CLI 安装目标客户端"
-                  opts={OPTS.client}
-                  v={st.client}
-                  set={(client) => set({ client })}
-                />
-                <Picker
-                  aria="CLI 安装工具集"
-                  opts={OPTS.profile}
-                  v={st.profile}
-                  set={(profile) => set({ profile })}
-                />
-              </div>
-            )}
-            {st.cli === "scenarios" && single ? (
-              <ScenarioCommands
-                key={kbId}
-                config={config}
-                kbId={kbId}
-                onCopy={onCopySnippet}
-              />
-            ) : (
-              <Snippet
-                code={cliMap[st.cli]}
-                lang="bash"
-                file="shell · okfkb"
-                target="CLI 命令"
-                onCopy={onCopySnippet}
-              />
-            )}
-            <div className="mt-2 flex flex-wrap items-center gap-3 border-t border-border pt-5">
-              {(st.cli === "account" || st.cli === "login") && (
+              )}
+              <div className="mt-2 flex flex-wrap items-center gap-3 border-t border-border pt-5">
+                {(st.cli === "account" || st.cli === "login") && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => set({ cli: "search" })}
+                  >
+                    登录后试查文档
+                    <L.ArrowRight size={14} aria-hidden />
+                  </Button>
+                )}
                 <Button
                   size="sm"
-                  variant="outline"
-                  onClick={() => set({ cli: "search" })}
+                  variant="link"
+                  onClick={() => set({ tab: "mcp", viaCli: true })}
                 >
-                  登录后试查文档
+                  安装到本地智能体
                   <L.ArrowRight size={14} aria-hidden />
                 </Button>
-              )}
-              <Button
-                size="sm"
-                variant="link"
-                onClick={() => set({ tab: "mcp", viaCli: true })}
-              >
-                安装到本地智能体
-                <L.ArrowRight size={14} aria-hidden />
-              </Button>
-            </div>
-          </TUI.TabsPanel>
-          <TUI.TabsPanel
-            value="rest"
-            className="flex flex-col gap-3 pt-5"
-            data-agent-hidden={hidden}
-          >
-            <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-foreground">
-              调用 REST API
-            </h2>
-            {credentialHint}
-            <Picker
-              aria="选择 REST API 示例接口"
-              v={st.curl}
-              opts={parseOpts<CurlPreset>(
-                `search:文档检索|ask:智能问答|pages:${!single ? "知识库列表" : "文档列表"}`,
-              )}
-              set={(curl) => set({ curl })}
-            />
-            <Snippet
-              code={curlSpec.code}
-              lang="bash"
-              file={curlSpec.label}
-              target="cURL 示例"
-              onCopy={onCopySnippet}
-            />
-          </TUI.TabsPanel>
-        </TUI.Tabs>
-      </P.PageSettingBody>
+              </div>
+            </TUI.TabsPanel>
+            <TUI.TabsPanel
+              value="rest"
+              className="flex flex-col gap-3 pt-5"
+              data-agent-hidden={hidden}
+            >
+              <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-foreground">
+                调用 REST API
+              </h2>
+              {credentialHint}
+              <Picker
+                aria="选择 REST API 示例接口"
+                v={st.curl}
+                opts={parseOpts<CurlPreset>(
+                  `search:文档检索|ask:智能问答|pages:${!single ? "知识库列表" : "文档列表"}`,
+                )}
+                set={(curl) => set({ curl })}
+              />
+              <Snippet
+                code={curlSpec.code}
+                lang="bash"
+                file={curlSpec.label}
+                target="cURL 示例"
+                onCopy={onCopySnippet}
+              />
+            </TUI.TabsPanel>
+          </TUI.Tabs>
+        </P.PageSettingBody>
+      )}
     </P.PageShell>
   );
 }

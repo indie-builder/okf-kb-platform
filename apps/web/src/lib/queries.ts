@@ -1,39 +1,72 @@
 import { QueryClient, queryOptions } from "@tanstack/react-query";
 import {
+  analyzeImpact,
   ApiClientError,
   getApiConnectionScope,
+  getAuthSessionEpoch,
+  getBenchmark,
+  getBusinessGraph,
   getClaimIssues,
   getClaims,
+  getGraph,
   getHealthReady,
   getJob,
   getKbActivity,
+  getKbProposal,
   getKbQaProfile,
+  getKnowledgeRequest,
+  getLedger,
   getPageContent,
   getPageDiff,
   getPageHistory,
   getPageLinks,
+  getPageSample,
+  getScenarioAudit,
+  getScenarioEvaluation,
+  getScenarioEvaluations,
   getSourceContent,
+  getSourceSample,
   getWorkspaceOverview,
   type ListKbFaqsParams,
+  type ListKbFeedbackParams,
+  type ListKbProposalsParams,
+  type ListKnowledgeRequestsParams,
   type ListProvisioningOperationsParams,
   type ListSourceChunksParams,
   type ListSyncConnectionsParams,
   type ListSyncLogsParams,
+  lintKnowledgeBase,
+  listBenchmarks,
+  listEvalSuites,
   listJobsPage,
   listJobsWithTotal,
   listKbFaqs,
+  listKbFeedback,
+  listKbProposals,
   listKbs,
+  listKnowledgeRequests,
+  listLedgers,
   listPages,
   listProvisioningOperations,
   listRawFiles,
+  listScenarioAudits,
+  listScenarios,
   listSourceChunks,
   listSources,
   listSyncConnections,
   listSyncLogs,
   listWorkspaces,
+  readScenarioEvidence,
   resetAuthSessionCaches,
 } from "@/api";
-import type { ApiConfig } from "@/types";
+import type {
+  ApiConfig,
+  BusinessGraphQuery,
+  ImpactAnalysisQuery,
+  ListLedgersQuery,
+  PaginationQuery,
+  ReadScenarioEvidence,
+} from "@/types";
 
 export function createAppQueryClient() {
   return new QueryClient({
@@ -218,6 +251,193 @@ export const qk = {
     params
       ? ([getApiConnectionScope(config), "kb", kbId, "faqs", params] as const)
       : ([getApiConnectionScope(config), "kb", kbId, "faqs"] as const),
+  kbProposals: (
+    config: ApiConfig,
+    kbId: string,
+    params?: ListKbProposalsParams,
+  ) =>
+    params
+      ? ([
+          getApiConnectionScope(config),
+          "kb",
+          kbId,
+          "proposals",
+          params,
+        ] as const)
+      : ([getApiConnectionScope(config), "kb", kbId, "proposals"] as const),
+  kbProposal: (config: ApiConfig, kbId: string, proposalId: string) =>
+    [
+      getApiConnectionScope(config),
+      "kb",
+      kbId,
+      "proposal",
+      proposalId,
+    ] as const,
+  kbFeedback: (
+    config: ApiConfig,
+    kbId: string,
+    params?: ListKbFeedbackParams,
+  ) =>
+    params
+      ? ([
+          getApiConnectionScope(config),
+          "kb",
+          kbId,
+          "feedback",
+          params,
+        ] as const)
+      : ([getApiConnectionScope(config), "kb", kbId, "feedback"] as const),
+  kbLint: (config: ApiConfig, kbId: string) =>
+    [getApiConnectionScope(config), "kb", kbId, "lint"] as const,
+  kbRequests: (
+    config: ApiConfig,
+    kbId: string,
+    params?: ListKnowledgeRequestsParams,
+  ) =>
+    params
+      ? ([
+          getApiConnectionScope(config),
+          "kb",
+          kbId,
+          "requests",
+          params,
+        ] as const)
+      : ([getApiConnectionScope(config), "kb", kbId, "requests"] as const),
+  kbRequest: (
+    config: ApiConfig,
+    kbId: string,
+    requestId: string,
+    scope?: "mine" | "team",
+  ) =>
+    scope
+      ? ([
+          getApiConnectionScope(config),
+          "kb",
+          kbId,
+          "request",
+          requestId,
+          scope,
+        ] as const)
+      : ([
+          getApiConnectionScope(config),
+          "kb",
+          kbId,
+          "request",
+          requestId,
+        ] as const),
+  kbScenarios: (config: ApiConfig, kbId: string) =>
+    [getApiConnectionScope(config), "kb", kbId, "scenarios"] as const,
+  kbScenarioEvidence: (
+    config: ApiConfig,
+    kbId: string,
+    params: ReadScenarioEvidence,
+  ) =>
+    [
+      getApiConnectionScope(config),
+      "kb",
+      kbId,
+      "scenario-evidence",
+      params,
+    ] as const,
+  kbPageSample: (config: ApiConfig, kbId: string) =>
+    [getApiConnectionScope(config), "kb", kbId, "page-sample"] as const,
+  kbSourceSample: (config: ApiConfig, kbId: string) =>
+    [getApiConnectionScope(config), "kb", kbId, "source-sample"] as const,
+  kbAudits: (config: ApiConfig, kbId: string, params?: PaginationQuery) =>
+    params
+      ? ([getApiConnectionScope(config), "kb", kbId, "audits", params] as const)
+      : ([getApiConnectionScope(config), "kb", kbId, "audits"] as const),
+  kbAudit: (config: ApiConfig, kbId: string, auditId: string) =>
+    [getApiConnectionScope(config), "kb", kbId, "audit", auditId] as const,
+  kbLedgers: (config: ApiConfig, kbId: string, params?: ListLedgersQuery) =>
+    params
+      ? ([
+          getApiConnectionScope(config),
+          "kb",
+          kbId,
+          "ledgers",
+          params,
+        ] as const)
+      : ([getApiConnectionScope(config), "kb", kbId, "ledgers"] as const),
+  kbLedger: (config: ApiConfig, kbId: string, ledgerId: string) =>
+    [getApiConnectionScope(config), "kb", kbId, "ledger", ledgerId] as const,
+  kbWikiGraph: (config: ApiConfig, kbId: string) =>
+    [getApiConnectionScope(config), "kb", kbId, "graph", "wiki"] as const,
+  kbBusinessGraph: (
+    config: ApiConfig,
+    kbId: string,
+    params?: BusinessGraphQuery,
+  ) =>
+    params
+      ? ([
+          getApiConnectionScope(config),
+          "kb",
+          kbId,
+          "graph",
+          "business",
+          params,
+        ] as const)
+      : ([
+          getApiConnectionScope(config),
+          "kb",
+          kbId,
+          "graph",
+          "business",
+        ] as const),
+  kbImpact: (config: ApiConfig, kbId: string, params: ImpactAnalysisQuery) =>
+    [
+      getApiConnectionScope(config),
+      "kb",
+      kbId,
+      "graph",
+      "impact",
+      params,
+    ] as const,
+  kbEvalSuites: (config: ApiConfig, kbId: string, params?: PaginationQuery) =>
+    params
+      ? ([
+          getApiConnectionScope(config),
+          "kb",
+          kbId,
+          "eval-suites",
+          params,
+        ] as const)
+      : ([getApiConnectionScope(config), "kb", kbId, "eval-suites"] as const),
+  kbScenarioEvaluations: (config: ApiConfig, kbId: string, params?: number) =>
+    params !== undefined
+      ? ([
+          getApiConnectionScope(config),
+          "kb",
+          kbId,
+          "scenario-evaluations",
+          params,
+        ] as const)
+      : ([
+          getApiConnectionScope(config),
+          "kb",
+          kbId,
+          "scenario-evaluations",
+        ] as const),
+  kbScenarioEvaluation: (config: ApiConfig, kbId: string, evalId: string) =>
+    [
+      getApiConnectionScope(config),
+      "kb",
+      kbId,
+      "scenario-evaluation",
+      evalId,
+    ] as const,
+  kbBenchmarks: (config: ApiConfig, kbId: string, params?: PaginationQuery) =>
+    params
+      ? ([
+          getApiConnectionScope(config),
+          "kb",
+          kbId,
+          "benchmarks",
+          params,
+        ] as const)
+      : ([getApiConnectionScope(config), "kb", kbId, "benchmarks"] as const),
+  kbBenchmark: (config: ApiConfig, kbId: string, runId: string) =>
+    [getApiConnectionScope(config), "kb", kbId, "benchmark", runId] as const,
 };
 
 export const healthReadyQuery = (config: ApiConfig) =>
@@ -475,6 +695,344 @@ export const kbFaqsQuery = (
     staleTime: 0,
   });
 
+export const kbProposalsQuery = (
+  config: ApiConfig,
+  kbId: string,
+  params?: ListKbProposalsParams,
+) =>
+  queryOptions({
+    queryKey: qk.kbProposals(config, kbId, params),
+    queryFn: ({ signal }) =>
+      listKbProposals(config, kbId, params, { signal, skipLegacyCache: true }),
+    staleTime: 0,
+  });
+
+export const kbProposalQuery = (
+  config: ApiConfig,
+  kbId: string,
+  proposalId: string,
+) =>
+  queryOptions({
+    queryKey: qk.kbProposal(config, kbId, proposalId),
+    queryFn: ({ signal }) =>
+      getKbProposal(config, kbId, proposalId, {
+        signal,
+        skipLegacyCache: true,
+      }),
+    staleTime: 0,
+  });
+
+export const kbFeedbackQuery = (
+  config: ApiConfig,
+  kbId: string,
+  params?: ListKbFeedbackParams,
+) =>
+  queryOptions({
+    queryKey: qk.kbFeedback(config, kbId, params),
+    queryFn: ({ signal }) =>
+      listKbFeedback(config, kbId, params, { signal, skipLegacyCache: true }),
+    staleTime: 0,
+  });
+
+export const kbLintQuery = (config: ApiConfig, kbId: string) =>
+  queryOptions({
+    queryKey: qk.kbLint(config, kbId),
+    queryFn: ({ signal }) =>
+      lintKnowledgeBase(config, kbId, { signal, skipLegacyCache: true }),
+    staleTime: 0,
+  });
+
+export const kbRequestsQuery = (
+  config: ApiConfig,
+  kbId: string,
+  params?: ListKnowledgeRequestsParams,
+) =>
+  queryOptions({
+    queryKey: qk.kbRequests(config, kbId, params),
+    queryFn: ({ signal }) =>
+      listKnowledgeRequests(config, kbId, params, {
+        signal,
+        skipLegacyCache: true,
+      }),
+    staleTime: 0,
+  });
+
+export const kbRequestQuery = (
+  config: ApiConfig,
+  kbId: string,
+  requestId: string,
+  scope?: "mine" | "team",
+) =>
+  queryOptions({
+    queryKey: qk.kbRequest(config, kbId, requestId, scope),
+    queryFn: ({ signal }) =>
+      getKnowledgeRequest(config, kbId, requestId, scope, {
+        signal,
+        skipLegacyCache: true,
+      }),
+    staleTime: 0,
+  });
+
+export const kbScenariosQuery = (config: ApiConfig, kbId: string) =>
+  queryOptions({
+    queryKey: qk.kbScenarios(config, kbId),
+    queryFn: ({ signal }) =>
+      listScenarios(config, kbId, { signal, skipLegacyCache: true }),
+    staleTime: 1_200,
+  });
+
+export const kbScenarioEvidenceQuery = (
+  config: ApiConfig,
+  kbId: string,
+  params: ReadScenarioEvidence,
+) =>
+  queryOptions({
+    queryKey: qk.kbScenarioEvidence(config, kbId, params),
+    queryFn: ({ signal }) =>
+      readScenarioEvidence(config, kbId, params, {
+        signal,
+        skipLegacyCache: true,
+      }),
+    staleTime: 1_200,
+  });
+
+export const kbPageSampleQuery = (config: ApiConfig, kbId: string) =>
+  queryOptions({
+    queryKey: qk.kbPageSample(config, kbId),
+    queryFn: ({ signal }) =>
+      getPageSample(config, kbId, { signal, skipLegacyCache: true }),
+    staleTime: 1_200,
+  });
+
+export const kbSourceSampleQuery = (config: ApiConfig, kbId: string) =>
+  queryOptions({
+    queryKey: qk.kbSourceSample(config, kbId),
+    queryFn: ({ signal }) =>
+      getSourceSample(config, kbId, { signal, skipLegacyCache: true }),
+    staleTime: 1_200,
+  });
+
+export const kbAuditsQuery = (
+  config: ApiConfig,
+  kbId: string,
+  params?: PaginationQuery,
+) =>
+  queryOptions({
+    queryKey: qk.kbAudits(config, kbId, params),
+    queryFn: ({ signal }) =>
+      listScenarioAudits(config, kbId, params, {
+        signal,
+        skipLegacyCache: true,
+      }),
+    staleTime: 0,
+  });
+
+export const kbAuditQuery = (
+  config: ApiConfig,
+  kbId: string,
+  auditId: string,
+) =>
+  queryOptions({
+    queryKey: qk.kbAudit(config, kbId, auditId),
+    queryFn: ({ signal }) =>
+      getScenarioAudit(config, kbId, auditId, {
+        signal,
+        skipLegacyCache: true,
+      }),
+    staleTime: 0,
+  });
+
+export const kbLedgersQuery = (
+  config: ApiConfig,
+  kbId: string,
+  params?: ListLedgersQuery,
+) =>
+  queryOptions({
+    queryKey: qk.kbLedgers(config, kbId, params),
+    queryFn: ({ signal }) =>
+      listLedgers(config, kbId, params, { signal, skipLegacyCache: true }),
+    staleTime: 0,
+  });
+
+export const kbLedgerQuery = (
+  config: ApiConfig,
+  kbId: string,
+  ledgerId: string,
+) =>
+  queryOptions({
+    queryKey: qk.kbLedger(config, kbId, ledgerId),
+    queryFn: ({ signal }) =>
+      getLedger(config, kbId, ledgerId, { signal, skipLegacyCache: true }),
+    staleTime: 0,
+  });
+
+export const kbWikiGraphQuery = (config: ApiConfig, kbId: string) =>
+  queryOptions({
+    queryKey: qk.kbWikiGraph(config, kbId),
+    queryFn: ({ signal }) =>
+      getGraph(config, kbId, { signal, skipLegacyCache: true }),
+    staleTime: 1_200,
+  });
+
+export const kbBusinessGraphQuery = (
+  config: ApiConfig,
+  kbId: string,
+  params?: BusinessGraphQuery,
+) =>
+  queryOptions({
+    queryKey: qk.kbBusinessGraph(config, kbId, params),
+    queryFn: ({ signal }) =>
+      getBusinessGraph(config, kbId, params, {
+        signal,
+        skipLegacyCache: true,
+      }),
+    staleTime: 1_200,
+  });
+
+export const kbImpactQuery = (
+  config: ApiConfig,
+  kbId: string,
+  params: ImpactAnalysisQuery,
+) =>
+  queryOptions({
+    queryKey: qk.kbImpact(config, kbId, params),
+    queryFn: ({ signal }) =>
+      analyzeImpact(config, kbId, params, { signal, skipLegacyCache: true }),
+    staleTime: 1_200,
+  });
+
+export const kbEvalSuitesQuery = (
+  config: ApiConfig,
+  kbId: string,
+  params?: PaginationQuery,
+) =>
+  queryOptions({
+    queryKey: qk.kbEvalSuites(config, kbId, params),
+    queryFn: ({ signal }) =>
+      listEvalSuites(config, kbId, params, { signal, skipLegacyCache: true }),
+    staleTime: 0,
+  });
+
+export const kbScenarioEvaluationsQuery = (
+  config: ApiConfig,
+  kbId: string,
+  params?: number,
+) =>
+  queryOptions({
+    queryKey: qk.kbScenarioEvaluations(config, kbId, params),
+    queryFn: ({ signal }) =>
+      getScenarioEvaluations(config, kbId, params, {
+        signal,
+        skipLegacyCache: true,
+      }),
+    staleTime: 0,
+  });
+
+export const kbScenarioEvaluationQuery = (
+  config: ApiConfig,
+  kbId: string,
+  evalId: string,
+) =>
+  queryOptions({
+    queryKey: qk.kbScenarioEvaluation(config, kbId, evalId),
+    queryFn: ({ signal }) =>
+      getScenarioEvaluation(config, kbId, evalId, {
+        signal,
+        skipLegacyCache: true,
+      }),
+    staleTime: 0,
+  });
+
+export const kbBenchmarksQuery = (
+  config: ApiConfig,
+  kbId: string,
+  params?: PaginationQuery,
+) =>
+  queryOptions({
+    queryKey: qk.kbBenchmarks(config, kbId, params),
+    queryFn: ({ signal }) =>
+      listBenchmarks(config, kbId, params, { signal, skipLegacyCache: true }),
+    staleTime: 0,
+  });
+
+export const kbBenchmarkQuery = (
+  config: ApiConfig,
+  kbId: string,
+  runId: string,
+) =>
+  queryOptions({
+    queryKey: qk.kbBenchmark(config, kbId, runId),
+    queryFn: ({ signal }) =>
+      getBenchmark(config, kbId, runId, { signal, skipLegacyCache: true }),
+    staleTime: 0,
+  });
+
+let globalResetEpoch = 0;
+const kbPurgeEpochs = new Map<string, number>();
+const pageWriteDeniedScopes = new Set<string>();
+const pageWriteDeniedListeners = new Set<() => void>();
+
+function bumpKbPurgeEpoch(scope: string): void {
+  kbPurgeEpochs.set(scope, (kbPurgeEpochs.get(scope) ?? 0) + 1);
+}
+
+function notifyPageWriteDenied(): void {
+  pageWriteDeniedListeners.forEach((listener) => {
+    listener();
+  });
+}
+
+export function subscribeKbPageWriteDenied(listener: () => void): () => void {
+  pageWriteDeniedListeners.add(listener);
+  return () => {
+    pageWriteDeniedListeners.delete(listener);
+  };
+}
+
+export function isKbPageWriteDenied(config: ApiConfig, kbId: string): boolean {
+  return pageWriteDeniedScopes.has(`${getApiConnectionScope(config)}:${kbId}`);
+}
+
+export function setKbPageWriteDenied(
+  config: ApiConfig,
+  kbId: string,
+  denied: boolean,
+): void {
+  const key = `${getApiConnectionScope(config)}:${kbId}`;
+  if (denied) {
+    bumpKbPurgeEpoch(key);
+    if (pageWriteDeniedScopes.has(key)) return;
+    pageWriteDeniedScopes.add(key);
+    notifyPageWriteDenied();
+  } else if (pageWriteDeniedScopes.delete(key)) {
+    notifyPageWriteDenied();
+  }
+}
+
+export function captureCacheGuard(
+  config?: ApiConfig,
+  kbId?: string,
+): () => boolean {
+  const authEpoch = getAuthSessionEpoch();
+  const resetEpoch = globalResetEpoch;
+  if (config && kbId) {
+    const scope = `${getApiConnectionScope(config)}:${kbId}`;
+    const kbEpoch = kbPurgeEpochs.get(scope) ?? 0;
+    return () =>
+      getAuthSessionEpoch() === authEpoch &&
+      globalResetEpoch === resetEpoch &&
+      (kbPurgeEpochs.get(scope) ?? 0) === kbEpoch;
+  }
+  const snapshot = new Map(kbPurgeEpochs);
+  return () =>
+    getAuthSessionEpoch() === authEpoch &&
+    globalResetEpoch === resetEpoch &&
+    kbPurgeEpochs.size === snapshot.size &&
+    [...kbPurgeEpochs.entries()].every(
+      ([key, value]) => snapshot.get(key) === value,
+    );
+}
+
 export function isTerminalAccessError(error: unknown): boolean {
   return (
     error instanceof ApiClientError &&
@@ -525,6 +1083,7 @@ export function purgeKbCache(
   trackedJobIds?: Iterable<string>,
 ): void {
   const scope = getApiConnectionScope(config);
+  bumpKbPurgeEpoch(`${scope}:${kbId}`);
   const kbKey = qk.kb(config, kbId);
   const jobScopeKey = [scope, "job"] as const;
   const discoveredJobIds = new Set(
@@ -587,21 +1146,77 @@ export function purgeKbCache(
   ]).then(purgeAll);
 }
 
+export function purgeQueryFamily(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  predicate?: (query: { queryKey: readonly unknown[] }) => boolean,
+): void {
+  if (
+    typeof queryKey[0] === "string" &&
+    queryKey[1] === "kb" &&
+    typeof queryKey[2] === "string"
+  ) {
+    bumpKbPurgeEpoch(`${queryKey[0]}:${queryKey[2]}`);
+  } else {
+    globalResetEpoch += 1;
+  }
+  const purgeAll = () => {
+    clearPurgedQueries(
+      queryClient.getQueryCache().findAll({ queryKey, predicate }),
+    );
+  };
+  purgeAll();
+  void queryClient
+    .cancelQueries({ queryKey, predicate }, { revert: false })
+    .then(purgeAll);
+}
+
+export async function invalidateQueryFamily(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  predicate?: (query: { queryKey: readonly unknown[] }) => boolean,
+): Promise<void> {
+  await queryClient.cancelQueries(
+    {
+      queryKey,
+      predicate: (q) =>
+        (!predicate || predicate(q)) &&
+        q.state.fetchStatus === "fetching" &&
+        q.state.data === undefined,
+    },
+    { revert: false },
+  );
+  await queryClient.invalidateQueries({ queryKey, predicate });
+}
+
+export function purgeKbPageWriteCaches(
+  queryClient: QueryClient,
+  config: ApiConfig,
+  kbId: string,
+): void {
+  const scope = getApiConnectionScope(config);
+  setKbPageWriteDenied(config, kbId, true);
+  purgeQueryFamily(queryClient, qk.kbScenarioEvaluations(config, kbId));
+  purgeQueryFamily(queryClient, [scope, "kb", kbId, "scenario-evaluation"]);
+  purgeQueryFamily(queryClient, qk.kbFeedback(config, kbId));
+  purgeQueryFamily(
+    queryClient,
+    qk.kbRequests(config, kbId),
+    (q) => (q.queryKey[4] as { scope?: string } | undefined)?.scope === "team",
+  );
+  purgeQueryFamily(
+    queryClient,
+    [scope, "kb", kbId, "request"],
+    (q) => q.queryKey[5] === "team",
+  );
+}
+
 export function purgeKbSyncCache(
   queryClient: QueryClient,
   config: ApiConfig,
   kbId: string,
 ): void {
-  const syncKey = qk.kbSync(config, kbId);
-  const purgeAll = () => {
-    clearPurgedQueries(
-      queryClient.getQueryCache().findAll({ queryKey: syncKey }),
-    );
-  };
-  purgeAll();
-  void queryClient
-    .cancelQueries({ queryKey: syncKey }, { revert: false })
-    .then(purgeAll);
+  purgeQueryFamily(queryClient, qk.kbSync(config, kbId));
 }
 
 export async function recoverKbCache(
@@ -642,71 +1257,36 @@ export async function invalidateKbData(
     }
     return true;
   };
-  const isInitialFetch = (q: {
-    state: { fetchStatus: string; data: unknown };
-  }) => q.state.fetchStatus === "fetching" && q.state.data === undefined;
-
-  const cancelTasks = [
-    queryClient.cancelQueries(
-      {
-        queryKey: kbKey,
-        type: "active",
-        predicate: (q) => matchesKb(q) && isInitialFetch(q),
-      },
-      { revert: false },
-    ),
-  ];
-  if (wsId) {
-    cancelTasks.push(
-      queryClient.cancelQueries(
-        {
-          queryKey: qk.workspaceOverview(config, wsId),
-          type: "active",
-          predicate: isInitialFetch,
-        },
-        { revert: false },
-      ),
-      queryClient.cancelQueries(
-        {
-          queryKey: qk.workspaceKbs(config, wsId),
-          type: "active",
-          predicate: isInitialFetch,
-        },
-        { revert: false },
-      ),
-    );
-  }
-  await Promise.all(cancelTasks);
-
-  const tasks = [
-    queryClient.invalidateQueries({
-      queryKey: kbKey,
-      predicate: matchesKb,
-    }),
-  ];
+  const tasks = [invalidateQueryFamily(queryClient, kbKey, matchesKb)];
   if (wsId) {
     tasks.push(
-      queryClient.invalidateQueries({
-        queryKey: qk.workspaceOverview(config, wsId),
-      }),
-      queryClient.invalidateQueries({
-        queryKey: qk.workspaceKbs(config, wsId),
-      }),
+      invalidateQueryFamily(queryClient, qk.workspaceOverview(config, wsId)),
+      invalidateQueryFamily(queryClient, qk.workspaceKbs(config, wsId)),
     );
   }
   await Promise.all(tasks);
 }
 
 export function clearAppQueryCache(queryClient: QueryClient): void {
+  globalResetEpoch += 1;
+  kbPurgeEpochs.clear();
+  const hadDenied = pageWriteDeniedScopes.size > 0;
+  pageWriteDeniedScopes.clear();
   resetAuthSessionCaches();
   void queryClient.cancelQueries();
   queryClient.clear();
+  if (hadDenied) notifyPageWriteDenied();
 }
 
 export async function resetAppQueryState(
   queryClient: QueryClient,
 ): Promise<void> {
+  globalResetEpoch += 1;
+  kbPurgeEpochs.clear();
+  const hadDenied = pageWriteDeniedScopes.size > 0;
+  pageWriteDeniedScopes.clear();
   resetAuthSessionCaches();
   await queryClient.cancelQueries();
   queryClient.clear();
+  if (hadDenied) notifyPageWriteDenied();
 }

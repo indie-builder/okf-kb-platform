@@ -1,6 +1,7 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as I from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import * as api from "@/api";
+import { ApiClientError, getApiConnectionScope } from "@/api";
 import {
   PageHeader,
   PageLoading,
@@ -24,6 +25,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
+import {
+  isTerminalAccessError,
+  kbLedgerQuery,
+  kbLedgersQuery,
+  purgeKbCache,
+  purgeQueryData,
+  purgeQueryFamily,
+  qk,
+  recoverKbCache,
+} from "@/lib/queries";
 import { cn, middleTruncate } from "@/lib/utils";
 import type {
   ApiConfig,
@@ -31,7 +42,6 @@ import type {
   KnowledgeBase,
   LedgerContradiction,
   LedgerContradictionStatus,
-  LedgerListResponse,
   VerificationFact,
   VerificationFactStatus,
   VerificationLedger,
@@ -49,6 +59,9 @@ export interface LedgersViewProps {
   config: ApiConfig;
   kb: KnowledgeBase;
   selectedLedgerId?: string;
+  kbAccessDenied?: boolean;
+  onKbAccessDenied?: () => void;
+  onRetryKbAccess?: () => void;
   initialScenarioPath?: string;
   onSyncRoute?: (
     params: { ledgerId?: string; scenarioPath?: string },
@@ -141,6 +154,9 @@ const CONTRADICTION_STATUS_META: Record<
 const errMsg = (err: unknown, fallback: string) =>
   err instanceof Error && err.message.trim() ? err.message : fallback;
 
+const isAccessDeniedError = (err: unknown) =>
+  err instanceof ApiClientError && (err.status === 401 || err.status === 403);
+
 const normalizeScenarioFilter = (raw?: string) => {
   const trimmed = raw?.trim();
   return trimmed ? normalizeWikiPath(trimmed) : undefined;
@@ -201,6 +217,9 @@ export function LedgersView({
   config,
   kb,
   selectedLedgerId,
+  kbAccessDenied,
+  onKbAccessDenied,
+  onRetryKbAccess,
   initialScenarioPath,
   onSyncRoute,
   onOpenScenarioPage,
@@ -208,8 +227,8 @@ export function LedgersView({
   onOpenWikiPage,
   onOpenExternalWikiPage,
   onOpenRequests,
-  onNotify,
 }: LedgersViewProps) {
+  const queryClient = useQueryClient();
   const stableConfig = useMemo(
     () => ({ serverUrl: config.serverUrl, apiKey: config.apiKey }),
     [config.serverUrl, config.apiKey],
@@ -238,64 +257,59 @@ export function LedgersView({
     [filterKey],
   );
 
-  const [ledgers, setLedgers] = useState<VerificationLedger[]>([]);
-  const [listPagination, setListPagination] = useState<
-    LedgerListResponse["pagination"] | null
-  >(null);
-  const [listLoaded, setListLoaded] = useState(false);
-  const [listLoading, setListLoading] = useState(true);
-  const [listRefreshing, setListRefreshing] = useState(false);
-  const [listError, setListError] = useState("");
-  const [listRetryNonce, setListRetryNonce] = useState(0);
-
   const [localSelectedId, setLocalSelectedId] = useState<string | undefined>(
     selectedLedgerId,
   );
-  const [detailLedger, setDetailLedger] = useState<VerificationLedger | null>(
-    null,
-  );
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailError, setDetailError] = useState("");
-  const [detailRetryNonce, setDetailRetryNonce] = useState(0);
   const [detailTab, setDetailTab] = useState<DetailSectionTab>("all");
   const [mobilePane, setMobilePane] = useState<"list" | "detail">(
     selectedLedgerId ? "detail" : "list",
   );
 
-  const listSeqRef = useRef(0);
-  const detailSeqRef = useRef(0);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
-  const mountedRef = useRef(true);
   const prevKbIdRef = useRef(kb.id);
   const prevSelectedPropRef = useRef(selectedLedgerId);
   const prevScenarioPropRef = useRef(normalizedInitialScenario);
-  const onNotifyRef = useRef(onNotify);
-  onNotifyRef.current = onNotify;
+  const deniedScope = `${getApiConnectionScope(stableConfig)}\0${kb.id}`;
+  const [localDeniedScope, setLocalDeniedScope] = useState<string | null>(null);
+  const lastDeniedSigRef = useRef("");
+  const shellKbDenied = Boolean(kbAccessDenied);
+  const prevShellDeniedRef = useRef(shellKbDenied);
+  const prevDeniedScopeRef = useRef(deniedScope);
+  const accessDenied = shellKbDenied || localDeniedScope === deniedScope;
+  const ledgerDetailFamilyKey = useMemo(
+    () => [getApiConnectionScope(stableConfig), "kb", kb.id, "ledger"] as const,
+    [stableConfig, kb.id],
+  );
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      listSeqRef.current += 1;
-      detailSeqRef.current += 1;
-    };
-  }, []);
+    if (prevDeniedScopeRef.current === deniedScope) return;
+    prevDeniedScopeRef.current = deniedScope;
+    lastDeniedSigRef.current = "";
+    setLocalDeniedScope(null);
+  }, [deniedScope]);
 
-  useEffect(
-    () => () => {
-      listSeqRef.current += 1;
-      detailSeqRef.current += 1;
-    },
-    [kb.id],
-  );
+  useEffect(() => {
+    const wasShellDenied = prevShellDeniedRef.current;
+    prevShellDeniedRef.current = shellKbDenied;
+    if (wasShellDenied && !shellKbDenied) {
+      lastDeniedSigRef.current = "";
+      setLocalDeniedScope(null);
+      void queryClient.resetQueries({
+        queryKey: qk.kbLedgers(stableConfig, kb.id),
+        predicate: (q) => isAccessDeniedError(q.state.error),
+      });
+      void queryClient.resetQueries({
+        queryKey: ledgerDetailFamilyKey,
+        predicate: (q) => isAccessDeniedError(q.state.error),
+      });
+    }
+  }, [shellKbDenied, queryClient, stableConfig, kb.id, ledgerDetailFamilyKey]);
 
   useEffect(() => {
     if (prevKbIdRef.current === kb.id) return;
     prevKbIdRef.current = kb.id;
     prevSelectedPropRef.current = selectedLedgerId;
     prevScenarioPropRef.current = normalizedInitialScenario;
-    listSeqRef.current += 1;
-    detailSeqRef.current += 1;
     setStatusFilter("all");
     setScenarioFilter(normalizedInitialScenario);
     setSearchInput("");
@@ -304,16 +318,7 @@ export function LedgersView({
       key: `${kb.id}\0all\0${normalizedInitialScenario ?? ""}\0`,
       page: 1,
     });
-    setLedgers([]);
-    setListPagination(null);
-    setListLoaded(false);
-    setListLoading(true);
-    setListRefreshing(false);
-    setListError("");
     setLocalSelectedId(selectedLedgerId);
-    setDetailLedger(null);
-    setDetailLoading(false);
-    setDetailError("");
     setDetailTab("all");
     setMobilePane(selectedLedgerId ? "detail" : "list");
   }, [kb.id, normalizedInitialScenario, selectedLedgerId]);
@@ -322,7 +327,6 @@ export function LedgersView({
     if (prevSelectedPropRef.current === selectedLedgerId) return;
     prevSelectedPropRef.current = selectedLedgerId;
     setLocalSelectedId(selectedLedgerId);
-    setDetailError("");
     setDetailTab("all");
     if (selectedLedgerId) setMobilePane("detail");
   }, [selectedLedgerId]);
@@ -345,59 +349,134 @@ export function LedgersView({
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
-  const fetchList = useCallback(
-    (background: boolean) => {
-      const seq = ++listSeqRef.current;
-      if (background) {
-        setListRefreshing(true);
-      } else {
-        setListLoading(true);
-        setListError("");
-      }
-      void api
-        .listLedgers(stableConfig, kb.id, {
-          page: currentPage,
-          pageSize: LEDGER_PAGE_SIZE,
-          status: statusFilter === "all" ? undefined : statusFilter,
-          scenarioPath: scenarioFilter,
-          q: debouncedQuery || undefined,
-        })
-        .then(
-          (res) => {
-            if (listSeqRef.current !== seq || !mountedRef.current) return;
-            setLedgers(res.items);
-            setListPagination(res.pagination);
-            setListLoaded(true);
-            setListError("");
-            setListLoading(false);
-            setListRefreshing(false);
-            if (currentPage > 1 && res.pagination.totalPages < currentPage)
-              setPage(Math.max(1, res.pagination.totalPages));
-          },
-          (err: unknown) => {
-            if (listSeqRef.current !== seq || !mountedRef.current) return;
-            const msg = errMsg(err, "无法加载核验台账列表");
-            setListError(msg);
-            setListLoading(false);
-            setListRefreshing(false);
-            if (background) onNotifyRef.current(msg, "error");
-          },
-        );
-    },
-    [
-      stableConfig,
-      kb.id,
-      currentPage,
-      statusFilter,
-      scenarioFilter,
-      debouncedQuery,
-      setPage,
-    ],
+  const listParams = useMemo(
+    () => ({
+      page: currentPage,
+      pageSize: LEDGER_PAGE_SIZE,
+      ...(statusFilter !== "all" ? { status: statusFilter } : {}),
+      ...(scenarioFilter ? { scenarioPath: scenarioFilter } : {}),
+      ...(debouncedQuery ? { q: debouncedQuery } : {}),
+    }),
+    [currentPage, statusFilter, scenarioFilter, debouncedQuery],
   );
+  const listQuery = useQuery({
+    ...kbLedgersQuery(stableConfig, kb.id, listParams),
+    enabled: !accessDenied,
+  });
+  const { refetch: refetchList } = listQuery;
+  const listTerminal =
+    listQuery.isError && isTerminalAccessError(listQuery.error);
+  const listDeniedNow =
+    !accessDenied &&
+    !listQuery.isFetching &&
+    listQuery.isError &&
+    isAccessDeniedError(listQuery.error);
+  const listRaw = listTerminal ? undefined : listQuery.data;
+  const listRawItems = listRaw?.items ?? [];
+
+  const activeLedgerIdFallback =
+    selectedLedgerId !== undefined
+      ? selectedLedgerId
+      : localSelectedId &&
+          listRawItems.some((item) => item.id === localSelectedId)
+        ? localSelectedId
+        : listRawItems[0]?.id;
+
+  const detailQuery = useQuery({
+    ...kbLedgerQuery(stableConfig, kb.id, activeLedgerIdFallback ?? ""),
+    enabled: !accessDenied && Boolean(activeLedgerIdFallback),
+  });
+  const { refetch: refetchDetail } = detailQuery;
+  const detailTerminal =
+    Boolean(activeLedgerIdFallback) &&
+    detailQuery.isError &&
+    isTerminalAccessError(detailQuery.error);
+  const detailDeniedNow =
+    !accessDenied &&
+    Boolean(activeLedgerIdFallback) &&
+    !detailQuery.isFetching &&
+    detailQuery.isError &&
+    isAccessDeniedError(detailQuery.error);
+  const kbDenied = accessDenied || listDeniedNow || detailDeniedNow;
+
+  const listData = kbDenied ? undefined : listRaw;
+  const ledgers = useMemo(() => listData?.items ?? [], [listData]);
+  const listPagination = listData?.pagination ?? null;
+  const listLoaded = listData !== undefined;
+  const listLoading =
+    !kbDenied && (listQuery.isPending || listQuery.isFetching) && !listLoaded;
+  const listRefreshing = !kbDenied && listQuery.isFetching && listLoaded;
+  const listError =
+    !kbDenied &&
+    !listQuery.isFetching &&
+    listQuery.isError &&
+    (!listLoaded || listTerminal)
+      ? errMsg(listQuery.error, "无法加载核验台账列表")
+      : "";
+  const listRefreshWarning =
+    !kbDenied &&
+    !listQuery.isFetching &&
+    listQuery.isError &&
+    !listTerminal &&
+    listLoaded
+      ? errMsg(
+          listQuery.error,
+          "核验台账列表刷新失败，当前显示上次加载的数据。",
+        )
+      : "";
+
+  const deniedParts: string[] = [];
+  if (listDeniedNow) {
+    deniedParts.push(
+      `ledgers:${listQuery.errorUpdatedAt}:${listQuery.errorUpdateCount}`,
+    );
+  }
+  if (detailDeniedNow) {
+    deniedParts.push(
+      `ledger:${activeLedgerIdFallback ?? ""}:${detailQuery.errorUpdatedAt}:${detailQuery.errorUpdateCount}`,
+    );
+  }
+  const deniedSig = deniedParts.join("|");
 
   useEffect(() => {
-    fetchList(false);
-  }, [fetchList, listRetryNonce]);
+    if (!deniedSig || deniedSig === lastDeniedSigRef.current) return;
+    lastDeniedSigRef.current = deniedSig;
+    purgeQueryFamily(queryClient, qk.kbLedgers(stableConfig, kb.id));
+    purgeQueryFamily(queryClient, ledgerDetailFamilyKey);
+    purgeKbCache(queryClient, stableConfig, kb.id);
+    setLocalDeniedScope(deniedScope);
+    onKbAccessDenied?.();
+  }, [
+    deniedSig,
+    queryClient,
+    stableConfig,
+    kb.id,
+    ledgerDetailFamilyKey,
+    deniedScope,
+    onKbAccessDenied,
+  ]);
+
+  useEffect(() => {
+    if (!listTerminal || listDeniedNow) return;
+    purgeQueryData(queryClient, qk.kbLedgers(stableConfig, kb.id, listParams));
+  }, [
+    listTerminal,
+    listDeniedNow,
+    listQuery.errorUpdatedAt,
+    queryClient,
+    stableConfig,
+    kb.id,
+    listParams,
+  ]);
+
+  useEffect(() => {
+    if (
+      listData &&
+      currentPage > 1 &&
+      listData.pagination.totalPages < currentPage
+    )
+      setPage(Math.max(1, listData.pagination.totalPages));
+  }, [listData, currentPage, setPage]);
 
   const hasActiveServerFilters =
     statusFilter !== "all" ||
@@ -405,6 +484,62 @@ export function LedgersView({
     Boolean(debouncedQuery);
   const hasActiveFilters =
     hasActiveServerFilters || Boolean(searchInput.trim());
+
+  const detailLedger =
+    kbDenied || detailTerminal ? null : (detailQuery.data ?? null);
+  const detailLoading =
+    !kbDenied &&
+    Boolean(activeLedgerIdFallback) &&
+    detailQuery.isFetching &&
+    !detailLedger;
+  const detailRefreshing =
+    !kbDenied &&
+    Boolean(activeLedgerIdFallback) &&
+    detailQuery.isFetching &&
+    Boolean(detailLedger);
+  const detailError =
+    !kbDenied &&
+    Boolean(activeLedgerIdFallback) &&
+    !detailQuery.isFetching &&
+    detailQuery.isError &&
+    (!detailLedger || detailTerminal)
+      ? detailQuery.error instanceof ApiClientError &&
+        (detailQuery.error.status === 404 || detailQuery.error.status === 403)
+        ? "未找到该核验台账或无权访问"
+        : errMsg(detailQuery.error, "未找到该核验台账或无权访问")
+      : "";
+  const detailRefreshWarning =
+    !kbDenied &&
+    Boolean(activeLedgerIdFallback) &&
+    !detailQuery.isFetching &&
+    detailQuery.isError &&
+    !detailTerminal &&
+    Boolean(detailLedger)
+      ? errMsg(
+          detailQuery.error,
+          "核验台账详情刷新失败，当前显示上次加载的数据。",
+        )
+      : "";
+
+  useEffect(() => {
+    if (!detailTerminal || detailDeniedNow || !activeLedgerIdFallback) return;
+    purgeQueryData(
+      queryClient,
+      qk.kbLedger(stableConfig, kb.id, activeLedgerIdFallback),
+    );
+  }, [
+    detailTerminal,
+    detailDeniedNow,
+    detailQuery.errorUpdatedAt,
+    queryClient,
+    stableConfig,
+    kb.id,
+    activeLedgerIdFallback,
+  ]);
+
+  useEffect(() => {
+    setDetailTab("all");
+  }, [activeLedgerIdFallback]);
 
   const visibleLedgers = useMemo(() => {
     const synced =
@@ -431,39 +566,6 @@ export function LedgersView({
           visibleLedgers.some((item) => item.id === localSelectedId)
         ? localSelectedId
         : visibleLedgers[0]?.id;
-
-  useEffect(() => {
-    setDetailTab("all");
-    if (!activeLedgerId) {
-      detailSeqRef.current += 1;
-      setDetailLedger(null);
-      setDetailError("");
-      setDetailLoading(false);
-      return;
-    }
-    const seq = ++detailSeqRef.current;
-    setDetailError("");
-    setDetailLoading(true);
-    void api.getLedger(stableConfig, kb.id, activeLedgerId).then(
-      (ledger) => {
-        if (detailSeqRef.current !== seq || !mountedRef.current) return;
-        setDetailLedger(ledger);
-        setDetailError("");
-        setDetailLoading(false);
-      },
-      (err: unknown) => {
-        if (detailSeqRef.current !== seq || !mountedRef.current) return;
-        setDetailLedger(null);
-        setDetailError(
-          err instanceof api.ApiClientError &&
-            (err.status === 404 || err.status === 403)
-            ? "未找到该核验台账或无权访问"
-            : errMsg(err, "未找到该核验台账或无权访问"),
-        );
-        setDetailLoading(false);
-      },
-    );
-  }, [stableConfig, kb.id, activeLedgerId, detailRetryNonce]);
 
   const activeDetail =
     activeLedgerId &&
@@ -507,7 +609,6 @@ export function LedgersView({
 
   const selectLedger = (ledgerId?: string, replace?: boolean) => {
     setLocalSelectedId(ledgerId);
-    setDetailError("");
     setDetailTab("all");
     if (ledgerId) setMobilePane("detail");
     else setMobilePane("list");
@@ -517,7 +618,6 @@ export function LedgersView({
   const handleClearScenarioFilter = () => {
     setScenarioFilter(undefined);
     setLocalSelectedId(undefined);
-    setDetailError("");
     onSyncRoute?.({ ledgerId: undefined, scenarioPath: undefined });
   };
 
@@ -527,21 +627,18 @@ export function LedgersView({
     setSearchInput("");
     setDebouncedQuery("");
     setLocalSelectedId(undefined);
-    setDetailError("");
     onSyncRoute?.({ ledgerId: undefined, scenarioPath: undefined });
   };
 
   const handleReturnToList = () => {
     setLocalSelectedId(undefined);
-    setDetailError("");
-    setDetailLedger(null);
     setMobilePane("list");
     onSyncRoute?.({ ledgerId: undefined, scenarioPath: scenarioFilter }, true);
   };
 
   const handleRefresh = () => {
-    fetchList(listLoaded);
-    if (activeLedgerId) setDetailRetryNonce((n) => n + 1);
+    void refetchList();
+    if (activeLedgerIdFallback) void refetchDetail();
   };
 
   const listTotal = listPagination?.total ?? 0;
@@ -1097,6 +1194,42 @@ export function LedgersView({
     </section>
   );
 
+  const handleRetryKbAccess = () => {
+    lastDeniedSigRef.current = "";
+    setLocalDeniedScope(null);
+    void queryClient.resetQueries({
+      queryKey: qk.kbLedgers(stableConfig, kb.id),
+      predicate: (q) => isAccessDeniedError(q.state.error),
+    });
+    void queryClient.resetQueries({
+      queryKey: ledgerDetailFamilyKey,
+      predicate: (q) => isAccessDeniedError(q.state.error),
+    });
+    onRetryKbAccess?.();
+    void recoverKbCache(queryClient, stableConfig, kb.id);
+  };
+
+  if (kbDenied) {
+    return (
+      <PageShell>
+        <PageHeader
+          icon={<I.ClipboardCheck size={17} />}
+          title="核验台账"
+          meta={
+            <span className="truncate text-[12px] text-muted-foreground">
+              {kb.name}
+            </span>
+          }
+        />
+        <PageState
+          title="没有访问权限"
+          description="当前账号没有查看此知识库核验台账的权限，请联系工作区管理员或重试。"
+          retry={handleRetryKbAccess}
+        />
+      </PageShell>
+    );
+  }
+
   return (
     <PageShell>
       <PageHeader
@@ -1246,8 +1379,20 @@ export function LedgersView({
         <PageState
           title="未能加载核验台账"
           description={listError}
-          retry={() => setListRetryNonce((n) => n + 1)}
-        />
+          retry={() => void refetchList()}
+        >
+          {currentPage > 1 && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              <I.ChevronLeft size={14} aria-hidden />
+              <span>上一页</span>
+            </Button>
+          )}
+        </PageState>
       ) : !visibleLedgers.length && !selectedLedgerId && !hasActiveFilters ? (
         <PageState
           icon={<I.ClipboardCheck size={20} />}
@@ -1305,11 +1450,64 @@ export function LedgersView({
               )}
             </div>
 
+            {listRefreshWarning && (
+              <div
+                role="alert"
+                className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+              >
+                <span className="min-w-0 truncate" title={listRefreshWarning}>
+                  列表刷新失败，当前保留上次内容
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="h-6 shrink-0 bg-surface px-2"
+                  onClick={() => void refetchList()}
+                >
+                  重试
+                </Button>
+              </div>
+            )}
+
             <div
               ref={listScrollRef}
               className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2"
             >
-              {!visibleLedgers.length ? (
+              {listError && !ledgers.length ? (
+                <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
+                  <p className="m-0 text-[13px] font-medium text-foreground">
+                    未能加载核验台账列表
+                  </p>
+                  <p className="m-0 text-xs leading-5 text-muted-foreground">
+                    {listError}
+                  </p>
+                  <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => void refetchList()}
+                    >
+                      重试
+                    </Button>
+                    {currentPage > 1 && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() => {
+                          setPage((p) => Math.max(1, p - 1));
+                          listScrollRef.current?.scrollTo({ top: 0 });
+                        }}
+                      >
+                        <I.ChevronLeft size={12} aria-hidden />
+                        <span>上一页</span>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ) : !visibleLedgers.length ? (
                 <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
                   <div className="flex size-10 items-center justify-center rounded-[10px] border border-border bg-surface-subtle text-muted-foreground">
                     <I.ClipboardCheck size={18} aria-hidden />
@@ -1559,7 +1757,7 @@ export function LedgersView({
                       ? `${detailError}（台账标识：${middleTruncate(activeLedgerId, 32)}）`
                       : detailError
                   }
-                  retry={() => setDetailRetryNonce((n) => n + 1)}
+                  retry={() => void refetchDetail()}
                 >
                   <Button
                     type="button"
@@ -1640,6 +1838,28 @@ export function LedgersView({
 
                 return (
                   <div className="mx-auto flex w-full max-w-[980px] flex-col gap-5 px-6 py-5 max-[860px]:px-4">
+                    {detailRefreshWarning && (
+                      <div
+                        role="alert"
+                        className="flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+                      >
+                        <span
+                          className="min-w-0 truncate"
+                          title={detailRefreshWarning}
+                        >
+                          详情刷新失败，当前保留上次加载的内容。
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="h-6 shrink-0 bg-surface px-2"
+                          onClick={() => void refetchDetail()}
+                        >
+                          重试
+                        </Button>
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle pb-4">
                       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                         <div className="flex items-center gap-2 md:hidden">
@@ -1677,7 +1897,7 @@ export function LedgersView({
                               {activeDetail.environment}
                             </Badge>
                           )}
-                          {detailLoading && (
+                          {detailRefreshing && (
                             <I.Loader2
                               size={13}
                               className="animate-spin text-muted-foreground"
