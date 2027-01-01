@@ -11,6 +11,7 @@ import { TieredCache } from "./lib/cache.js";
 import { createLogger, type Logger, withSpan } from "./lib/logger.js";
 import { MetricsRegistry } from "./lib/metrics.js";
 import { createMcpRequestHandler } from "./mcp/server.js";
+import { createCompressionMiddleware } from "./middleware/compress.js";
 import {
   createBodySizeLimitMiddleware,
   createRequestTimeoutMiddleware,
@@ -168,6 +169,8 @@ export function assembleHttpApp(
       ],
     }),
   );
+
+  app.use("*", createCompressionMiddleware());
 
   app.onError((error, c) => {
     const requestId = c.get("requestId");

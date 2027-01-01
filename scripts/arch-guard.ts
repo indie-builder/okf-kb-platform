@@ -48,7 +48,7 @@ const EXPECTED_MULTI_HANDLER_COUNTS = new Map<string, number>([
   ["POST /api/v1/auth/invitations/{token}/accept", 2],
 ]);
 const EXPECTED_WILDCARD_MIDDLEWARE_COUNTS = new Map<string, number>([
-  ["/*", 3],
+  ["/*", 4],
   ["/api/v1/*", 5],
 ]);
 const EXPECTED_PUBLIC_ORPC_ROUTES = new Set([
