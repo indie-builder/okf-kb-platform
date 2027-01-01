@@ -1,6 +1,5 @@
-import * as S from "@okf-kb/shared";
 import * as A from "../args.js";
-import { createKbClient, enc, K } from "../client.js";
+import { createKbClient, toContractPaginationQuery } from "../client.js";
 
 const USAGE = `Usage: okfkb request <subcommand> [--kb <kbId>] [--json]
   submit <question>    Send this question to library maintainers
@@ -16,14 +15,23 @@ export async function requestCommand(argv: readonly string[]) {
   if (!m) return;
   const { sub, s, b, pos } = m;
   const { client, kbId } = await createKbClient(s.kb);
-  const path = K(kbId, "/requests");
   if (sub === "list") {
-    const data = await client.g(path, S.KnowledgeRequestListSchema, {
-      status: s.status,
-      scope: b.team ? "team" : "mine",
-      q: s.q,
-      page: A.parseOptInt(s.page, "page"),
-      pageSize: A.parseOptInt(s["page-size"], "page-size"),
+    const status = A.parseOptEnum(
+      s.status,
+      ["open", "answered"] as const,
+      "--status",
+    );
+    const data = await client.rpc.kbs.listRequests({
+      params: { kbId },
+      query: {
+        ...toContractPaginationQuery({
+          q: s.q?.trim() || undefined,
+          page: A.parseOptInt(s.page, "page"),
+          pageSize: A.parseOptInt(s["page-size"], "page-size"),
+        }),
+        ...(status !== undefined ? { status } : {}),
+        scope: b.team ? "team" : "mine",
+      },
     });
     if (b.json) return A.printJson({ kbId, ...data });
     if (!data.items.length) return A.out("No knowledge requests found.");
@@ -42,13 +50,15 @@ export async function requestCommand(argv: readonly string[]) {
   const reply = sub === "reply";
   const question = pos.join(" ").trim();
   if (!question || (reply && !s.answer?.trim())) throw new A.CliError(USAGE);
-  const request = await client.u(
-    "POST",
-    reply ? `${path}/${enc(pos[0]!)}/reply` : path,
-    "request",
-    S.KnowledgeRequestSchema,
-    reply ? { answer: s.answer, sourcePage: s["source-page"] } : { question },
-  );
+  const { request } = reply
+    ? await client.rpc.kbs.replyToRequest({
+        params: { kbId, requestId: pos[0]! },
+        body: { answer: s.answer!, sourcePage: s["source-page"] },
+      })
+    : await client.rpc.kbs.createRequest({
+        params: { kbId },
+        body: { question },
+      });
   if (b.json) return A.printJson({ request });
   A.out(`${reply ? "Answered" : "Submitted"} ${request.id} in ${kbId}.`);
 }

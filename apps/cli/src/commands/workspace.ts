@@ -1,6 +1,6 @@
 import * as S from "@okf-kb/shared";
 import * as A from "../args.js";
-import { createClient, enc, W } from "../client.js";
+import { createClient } from "../client.js";
 import { maskConfig, updateConfig } from "../config.js";
 const WS_USAGE = `Usage: okfkb workspace <subcommand> [options]
 Subcommands:
@@ -25,10 +25,14 @@ export async function apiKeyCommand(argv: readonly string[]): Promise<void> {
   const { config, client } = await createClient();
   const wsId = s.workspace?.trim() || config.workspaceId;
   if (sub === "list") {
-    const { items: apiKeys, pagination } = await client.pageOrAll(
-      W(wsId, "/api-keys"),
-      "apiKeys",
-      S.ApiKeySchema,
+    const { items: apiKeys, pagination } = await client.pageOrAllRpc(
+      async (query) => {
+        const d = await client.rpc.workspaces.listApiKeys({
+          params: { wsId },
+          query,
+        });
+        return { items: d.apiKeys, pagination: d.pagination };
+      },
       p,
     );
     if (b.json) return A.printJson({ workspaceId: wsId, apiKeys, pagination });
@@ -71,18 +75,21 @@ export async function apiKeyCommand(argv: readonly string[]): Promise<void> {
       throw new A.CliError(
         `Invalid --expires-at "${expiresAt}". Expected an ISO-8601 timestamp.`,
       );
-    const created = await client.p(
-      W(wsId, "/api-keys"),
-      S.CreateApiKeyResponseSchema,
-      {
+    const created = await client.rpc.workspaces.createApiKey({
+      params: { wsId },
+      body: {
         name,
         role,
         scopes: scopes.length ? scopes : undefined,
         allowedKbIds: allowedKbIds.length ? allowedKbIds : undefined,
         expiresAt,
       },
-    );
-    if (b.json) return A.printJson(created);
+    });
+    if (b.json)
+      return A.printJson({
+        secretKey: created.secretKey,
+        apiKey: created.apiKey,
+      });
     const k = created.apiKey;
     return A.outLines(
       `Created API key ${k.name} (${k.id})`,
@@ -97,7 +104,9 @@ export async function apiKeyCommand(argv: readonly string[]): Promise<void> {
     );
   }
   const keyId = A.reqPos(pos, `API key ID is required.\n\n${KEY_USAGE}`);
-  const res = await client.d(W(wsId, `/api-keys/${enc(keyId)}`));
+  const res = await client.rpc.workspaces.revokeApiKey({
+    params: { wsId, keyId },
+  });
   return b.json
     ? A.printJson({ workspaceId: wsId, keyId, ...res })
     : A.out(`Revoked API key ${keyId} in workspace ${wsId}.`);
@@ -114,10 +123,11 @@ export async function workspaceCommand(argv: readonly string[]): Promise<void> {
   const { sub, p, s, b, pos } = m;
   const { config, client } = await createClient();
   if (sub === "list") {
-    const { items: workspaces, pagination } = await client.pageOrAll(
-      "/api/v1/workspaces",
-      "workspaces",
-      S.WorkspaceSchema,
+    const { items: workspaces, pagination } = await client.pageOrAllRpc(
+      async (query) => {
+        const d = await client.rpc.workspaces.list({ query });
+        return { items: d.workspaces, pagination: d.pagination };
+      },
       p,
     );
     if (b.json)
@@ -143,13 +153,11 @@ export async function workspaceCommand(argv: readonly string[]): Promise<void> {
     const name = pos.join(" ").trim();
     if (!name)
       throw new A.CliError(`Workspace name is required.\n\n${WS_USAGE}`);
-    const workspace = await client.u(
-      "POST",
-      "/api/v1/workspaces",
-      "workspace",
-      S.WorkspaceSchema,
-      { name, slug: s.slug, description: s.description },
-    );
+    const workspace = await client.createWorkspace({
+      name,
+      slug: s.slug,
+      description: s.description,
+    });
     if (b.use)
       await updateConfig({ workspaceId: workspace.id, defaultKbId: null });
     return b.json
@@ -176,11 +184,10 @@ export async function workspaceCommand(argv: readonly string[]): Promise<void> {
       ? A.printJson({ workspace: match, config: maskConfig(next) })
       : A.out(`Active workspace set to ${match.name} (${match.id})`);
   }
-  const u = await client.g(
-    W(pos[0]?.trim() || config.workspaceId, "/usage"),
-    S.WorkspaceUsageSummarySchema,
-    { days: A.parseOptInt(s.days, "days") ?? 30 },
-  );
+  const u = await client.rpc.workspaces.usage({
+    params: { wsId: pos[0]?.trim() || config.workspaceId },
+    query: { days: String(A.parseOptInt(s.days, "days") ?? 30) },
+  });
   if (b.json) return A.printJson(u);
   const f = (n: number) => n.toLocaleString("en-US");
   const quota =

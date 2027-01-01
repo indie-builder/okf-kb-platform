@@ -1,6 +1,5 @@
-import * as S from "@okf-kb/shared";
 import * as A from "../args.js";
-import { createKbClient, K, wpg } from "../client.js";
+import { createKbClient, toContractPaginationQuery } from "../client.js";
 import { printProvenance } from "./read.js";
 const USAGE = `Usage: okfkb page <subcommand> [options]
 Subcommands:
@@ -38,18 +37,12 @@ export async function pageCommand(argv: readonly string[]): Promise<void> {
   if (sub === "put") {
     const pagePath = reqPath();
     const markdown = await A.readMarkdownInput(p, USAGE);
-    const res = await client.req<{
-      page: S.OkfPage;
-      validation: unknown;
-      repaired: boolean;
-    }>("PUT", K(kbId, "/pages/content"), {
-      body: {
-        path: pagePath,
-        markdown,
-        commitMessage: s.message?.trim() || undefined,
-        authorName: s["author-name"]?.trim() || undefined,
-        authorEmail: s["author-email"]?.trim() || undefined,
-      },
+    const res = await client.upsertPageContent(kbId, {
+      path: pagePath,
+      markdown,
+      commitMessage: s.message?.trim() || undefined,
+      authorName: s["author-name"]?.trim() || undefined,
+      authorEmail: s["author-email"]?.trim() || undefined,
     });
     return b.json
       ? A.printJson({ kbId, ...res })
@@ -59,18 +52,20 @@ export async function pageCommand(argv: readonly string[]): Promise<void> {
   }
   if (sub === "delete") {
     const pagePath = reqPath();
-    const res = await client.d(K(kbId, "/pages/content"), { path: pagePath });
+    const res = await client.deletePageContent(kbId, pagePath);
     return b.json
       ? A.printJson({ kbId, path: pagePath, ...res })
       : A.out(`Deleted page ${pagePath} from KB ${kbId}.`);
   }
   if (sub === "history") {
     const pagePath = pos[0]?.trim() || undefined;
-    const { revisions, pagination } = await client.g(
-      K(kbId, "/pages/history"),
-      wpg("revisions", S.PageRevisionSchema),
-      { ...A.parsePagination(s, 50), path: pagePath },
-    );
+    const { revisions, pagination } = await client.rpc.kbs.getPageHistory({
+      params: { kbId },
+      query: {
+        ...toContractPaginationQuery(A.parsePagination(s, 50)),
+        ...(pagePath ? { path: pagePath } : {}),
+      },
+    });
     if (b.json)
       return A.printJson({ kbId, path: pagePath, revisions, pagination });
     return A.printTable(
@@ -85,14 +80,10 @@ export async function pageCommand(argv: readonly string[]): Promise<void> {
     const fromSha = s.from?.trim();
     if (!fromSha)
       throw new A.CliError(`Option --from <sha> is required.\n\n${USAGE}`);
-    const diff = await client.u(
-      "GET",
-      K(kbId, "/pages/diff"),
-      "diff",
-      S.PageDiffSchema,
-      undefined,
-      { path: pagePath, from: fromSha, to: s.to?.trim() || "HEAD" },
-    );
+    const { diff } = await client.rpc.kbs.getPageDiff({
+      params: { kbId },
+      query: { path: pagePath, from: fromSha, to: s.to?.trim() || "HEAD" },
+    });
     if (b.json) return A.printJson({ kbId, diff });
     A.out(
       `Diff ${diff.pagePath} (${diff.fromSha}..${diff.toSha}) +${diff.additions} -${diff.deletions}`,
@@ -110,19 +101,16 @@ export async function pageCommand(argv: readonly string[]): Promise<void> {
     const revisionSha = s.to?.trim();
     if (!revisionSha)
       throw new A.CliError(`Option --to <sha> is required.\n\n${USAGE}`);
-    const page = await client.u(
-      "POST",
-      K(kbId, "/pages/rollback"),
-      "page",
-      S.OkfPageSchema,
-      {
+    const { page } = await client.rpc.kbs.rollbackPage({
+      params: { kbId },
+      body: {
         path: pagePath,
         revisionSha,
         message: s.message?.trim() || undefined,
         authorName: s["author-name"]?.trim() || undefined,
         authorEmail: s["author-email"]?.trim() || undefined,
       },
-    );
+    });
     return b.json
       ? A.printJson({ kbId, page })
       : A.out(
@@ -134,16 +122,15 @@ export async function pageCommand(argv: readonly string[]): Promise<void> {
     throw new A.CliError(
       `Both <fromPath> and <toPath> are required.\n\n${USAGE}`,
     );
-  const res = await client.p(
-    K(kbId, "/pages/move"),
-    S.MoveOkfPageResponseSchema,
-    {
+  const res = await client.rpc.kbs.movePage({
+    params: { kbId },
+    body: {
       fromPath,
       toPath,
       rewriteLinks: b["no-rewrite-links"] ? false : undefined,
       commitMessage: s.message?.trim() || undefined,
     },
-  );
+  });
   return b.json
     ? A.printJson(res)
     : A.out(

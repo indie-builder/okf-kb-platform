@@ -1,8 +1,8 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import * as S from "@okf-kb/shared";
+import type * as S from "@okf-kb/shared";
 import * as A from "../args.js";
-import { createKbClient, K } from "../client.js";
+import { createKbClient } from "../client.js";
 import { COMPILE_MODES, COMPILER_MODES, waitForCompileJob } from "./compile.js";
 const PUSH_USAGE = `Usage: okfkb push <fileOrDir> [--kb <kbId>] [--max-size <size>] [--concurrency <n>] [--dry-run] [--no-gitignore] [--compile] [--mode init|update] [--compiler-mode auto|claude-agent-sdk|fallback] [--max-wait <ms>] [--json]
 Upload a file or directory of text/code/document files as data sources into a knowledge base.`;
@@ -220,7 +220,7 @@ export async function pushCommand(argv: readonly string[]): Promise<void> {
       while (next < cands.length) {
         const idx = next++;
         const f = cands[idx];
-        let body: unknown;
+        let src: S.DataSource;
         if (f.kind === "doc" || f.size > 1536 * 1024) {
           const form = new FormData();
           form.append(
@@ -232,23 +232,17 @@ export async function pushCommand(argv: readonly string[]): Promise<void> {
             ),
           );
           form.append("name", f.rel);
-          body = form;
-        } else
-          body = {
+          src = await client.ingestSource(kbId, form);
+        } else {
+          src = await client.ingestSource(kbId, {
             type: "upload",
             name: f.rel,
             filename: path.basename(f.rel),
             uri: `repo://${f.rel}`,
             content: await readFile(f.abs, "utf8"),
             mimeType: f.mimeType,
-          };
-        const src = await client.u(
-          "POST",
-          K(kbId, "/sources"),
-          "source",
-          S.DataSourceSchema,
-          body,
-        );
+          });
+        }
         uploaded[idx] = src;
         if (!b.json)
           A.out(`[${++done}/${cands.length}] pushed ${f.rel} (${src.id})`);

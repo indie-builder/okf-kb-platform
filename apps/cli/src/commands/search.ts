@@ -43,7 +43,7 @@ export async function searchCommand(argv: readonly string[]): Promise<void> {
       })
     : await (async () => {
         const { config, client } = await createClient();
-        return client.p("/api/v1/search", S.KbSearchResponseSchema, {
+        return client.search({
           query,
           ...A.resolveKbScope(p, config),
           paths,

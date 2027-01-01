@@ -1,6 +1,5 @@
-import * as S from "@okf-kb/shared";
 import * as A from "../args.js";
-import { createKbClient, enc, K } from "../client.js";
+import { createKbClient, toContractPaginationQuery } from "../client.js";
 const USAGE = `Usage: okfkb faq <subcommand> [options]
 Subcommands:
   list [--kb <kbId>] [--q <query>] [--page <n>] [--page-size <n>] [--json]
@@ -17,10 +16,13 @@ export async function faqCommand(argv: readonly string[]): Promise<void> {
   const { client, kbId } = await createKbClient(s.kb);
   if (sub === "list") {
     const q = s.q?.trim() || undefined;
-    const res = await client.g(K(kbId, "/faqs"), S.KbFaqListResponseSchema, {
-      q,
-      page: A.parseOptInt(s.page, "page"),
-      pageSize: A.parseOptInt(s["page-size"], "page-size"),
+    const res = await client.rpc.kbs.listFaqs({
+      params: { kbId },
+      query: toContractPaginationQuery({
+        q,
+        page: A.parseOptInt(s.page, "page"),
+        pageSize: A.parseOptInt(s["page-size"], "page-size"),
+      }),
     });
     if (b.json) return A.printJson({ kbId, ...res });
     return A.printTable(
@@ -48,12 +50,17 @@ export async function faqCommand(argv: readonly string[]): Promise<void> {
       ...new Set((ms.similar ?? []).map((x) => x.trim()).filter(Boolean)),
     ];
     const tags = [...new Set((ms.tags ?? []).flatMap(A.splitCsv))];
-    const faq = await client.u("POST", K(kbId, "/faqs"), "faq", S.KbFaqSchema, {
-      question,
-      answer,
-      similarQuestions: similarQuestions.length ? similarQuestions : undefined,
-      sourcePage: s["source-page"]?.trim() || undefined,
-      tags: tags.length ? tags : undefined,
+    const { faq } = await client.rpc.kbs.createFaq({
+      params: { kbId },
+      body: {
+        question,
+        answer,
+        similarQuestions: similarQuestions.length
+          ? similarQuestions
+          : undefined,
+        sourcePage: s["source-page"]?.trim() || undefined,
+        tags: tags.length ? tags : undefined,
+      },
     });
     if (b.json) return A.printJson({ kbId, faq });
     return A.outLines(
@@ -65,7 +72,7 @@ export async function faqCommand(argv: readonly string[]): Promise<void> {
     );
   }
   const faqId = A.reqPos(pos, `FAQ <faqId> is required.\n\n${USAGE}`);
-  const res = await client.d(K(kbId, `/faqs/${enc(faqId)}`));
+  const res = await client.rpc.kbs.deleteFaq({ params: { kbId, faqId } });
   return b.json
     ? A.printJson({ kbId, faqId, ...res })
     : A.out(`Deleted FAQ ${faqId} from KB ${kbId}.`);

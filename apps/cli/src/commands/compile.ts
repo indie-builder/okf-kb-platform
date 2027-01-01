@@ -1,12 +1,7 @@
 import { errMsg } from "@okf-kb/okf-core";
-import * as S from "@okf-kb/shared";
+import type * as S from "@okf-kb/shared";
 import * as A from "../args.js";
-import {
-  createClient,
-  createKbClient,
-  K,
-  type OkfKbClient,
-} from "../client.js";
+import { createClient, createKbClient, type OkfKbClient } from "../client.js";
 const COMPILE_USAGE = `Usage:
   okfkb compile [--kb <kbId>] [--mode init|update] [--compiler-mode auto|claude-agent-sdk|fallback] [--instructions <text>] [--max-pages <n>] [--language <lang>] [--force] [--wait] [--interval <ms>] [--max-wait <ms>] [--json]
   okfkb compile status <jobId> [--wait] [--interval <ms>] [--max-wait <ms>] [--json]
@@ -112,10 +107,11 @@ export async function compileCommand(argv: readonly string[]): Promise<void> {
     const p = A.parseOrHelp(rest, `all:b ${A.KB_PAGE_OPT_SPEC}`, COMPILE_USAGE);
     if (!p) return;
     const { client, kbId } = await createKbClient(p.strings.kb);
-    const { items: jobs, pagination } = await client.pageOrAll(
-      K(kbId, "/jobs"),
-      "jobs",
-      S.CompileJobSchema,
+    const { items: jobs, pagination } = await client.pageOrAllRpc(
+      async (query) => {
+        const d = await client.rpc.kbs.listJobs({ params: { kbId }, query });
+        return { items: d.jobs, pagination: d.pagination };
+      },
       p,
     );
     if (p.booleans.json) return A.printJson({ kbId, jobs, pagination });

@@ -1,4 +1,3 @@
-import * as S from "@okf-kb/shared";
 import * as A from "../args.js";
 import { createKbClient } from "../client.js";
 const READ_USAGE = `Usage: okfkb read <page>[#<anchor>] [--section <anchor>]... [--kb <kbId>] [--provenance] [--json]
@@ -9,7 +8,8 @@ export function printProvenance(
     id: string;
     statement?: string;
     status?: string;
-    evidence?: ReadonlyArray<{ resource: string; version?: string }>;
+    issue?: { kind: string; resources?: readonly string[] };
+    evidence?: ReadonlyArray<string | { resource: string; version?: string }>;
   }>,
 ) {
   A.outLines(
@@ -25,13 +25,17 @@ export function printProvenance(
     ...(claims.length
       ? [
           "Claims:",
-          ...claims.flatMap((c) => [
-            `  - [${c.id}] ${c.statement ?? "(statement omitted)"}${c.status ? ` (${c.status})` : ""}`,
-            ...(c.evidence ?? []).map(
-              (e) =>
-                `      evidence: ${e.resource}${e.version ? ` @ ${e.version}` : ""}`,
-            ),
-          ]),
+          ...claims.flatMap((c) => {
+            const st = c.status ?? c.issue?.kind;
+            return [
+              `  - [${c.id}] ${c.statement ?? "(statement omitted)"}${st ? ` (${st})` : ""}`,
+              ...(c.evidence ?? []).map((e) =>
+                typeof e === "string"
+                  ? `      evidence: ${e}`
+                  : `      evidence: ${e.resource}${e.version ? ` @ ${e.version}` : ""}`,
+              ),
+            ];
+          }),
         ]
       : ["Claims: (none)"]),
   );
@@ -70,7 +74,7 @@ export async function readCommand(argv: readonly string[]): Promise<void> {
     if (p.booleans.provenance) printProvenance(full.page.sources, full.claims);
     return;
   }
-  const res = await client.p("/api/v1/read", S.KbReadResponseSchema, {
+  const res = await client.read({
     kbId,
     page,
     sections,

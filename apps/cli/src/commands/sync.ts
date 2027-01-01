@@ -2,11 +2,9 @@ import { errMsg, isRecord } from "@okf-kb/okf-core";
 import * as S from "@okf-kb/shared";
 import * as A from "../args.js";
 import {
-  C,
   createClient,
   createKbClient,
-  enc,
-  W,
+  toContractPaginationQuery,
   type OkfKbClient,
 } from "../client.js";
 import { waitForCompileJob } from "./compile.js";
@@ -169,12 +167,12 @@ async function waitForProvisionOp(
     const remaining = remainingMs(opts.deadline);
     if (remaining !== undefined && remaining <= 0)
       throw provisionTimeoutErr(opts.maxWaitMs, op.id);
-    const next = await client
-      .g(
-        W(wsId, `/sync/operations/${enc(op.id)}`),
-        S.ProvisioningOperationResponseSchema,
-        undefined,
-        remaining !== undefined ? { timeoutMs: remaining } : undefined,
+    const next = await client.rpc.sync
+      .getProvisioningOperation(
+        { params: { wsId, opId: op.id } },
+        remaining !== undefined
+          ? { context: { timeoutMs: remaining } }
+          : undefined,
       )
       .then(
         (r) => ({ ok: true as const, op: r.operation }),
@@ -280,10 +278,7 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
   if (sub === "plugins") {
     const { plugins } = await (
       await createClient()
-    ).client.g(
-      "/api/v1/connectors/plugins",
-      S.ConnectorPluginListResponseSchema,
-    );
+    ).client.rpc.sync.listPlugins();
     if (b.json) return A.printJson({ plugins });
     return A.printTable(
       "ID|NAME|CATEGORY|SCHEME|CAPABILITIES|REQUIRED FIELDS",
@@ -357,13 +352,12 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
     const postRem = remainingMs(deadline);
     if (postRem !== undefined && postRem <= 0)
       throw provisionTimeoutErr(maxWaitMs);
-    const res = await client
-      .p(
-        W(wsId, "/sync/provision"),
-        S.ProvisionExternalKbResponseSchema,
-        body,
-        postRem !== undefined ? { timeoutMs: postRem } : undefined,
+    const res = await client.rpc.sync
+      .provisionExternalKb(
+        { params: { wsId }, body },
+        postRem !== undefined ? { context: { timeoutMs: postRem } } : undefined,
       )
+      .then((r) => r.body)
       .catch((e: unknown) => {
         if (
           deadline !== undefined &&
@@ -401,22 +395,27 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
     const { client, wsId } = await resolveWorkspaceClient(s.workspace);
     const opId = s.op?.trim() || pos[0]?.trim();
     if (opId) {
-      const { operation } = await client.g(
-        W(wsId, `/sync/operations/${enc(opId)}`),
-        S.ProvisioningOperationResponseSchema,
-      );
+      const { operation } = await client.rpc.sync.getProvisioningOperation({
+        params: { wsId, opId },
+      });
       if (b.json) return A.printJson({ operation });
       return printOpDetails(operation);
     }
-    const { operations, pagination } = await client.g(
-      W(wsId, "/sync/operations"),
-      S.ProvisioningOperationListResponseSchema,
-      {
-        ...A.parsePagination(s),
-        kbId: s.kb?.trim() || undefined,
-        connectionId: s.connection?.trim() || undefined,
-      },
-    );
+    const pgQuery = toContractPaginationQuery(A.parsePagination(s));
+    const kbFilter = s.kb?.trim() || undefined;
+    const connFilter = s.connection?.trim() || undefined;
+    const { operations, pagination } =
+      await client.rpc.sync.listProvisioningOperations({
+        params: { wsId },
+        query:
+          pgQuery || kbFilter || connFilter
+            ? {
+                ...pgQuery,
+                ...(kbFilter ? { kbId: kbFilter } : {}),
+                ...(connFilter ? { connectionId: connFilter } : {}),
+              }
+            : undefined,
+      });
     if (b.json)
       return A.printJson({ workspaceId: wsId, operations, pagination });
     return A.printTable(
@@ -439,11 +438,10 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
   }
   const { client, kbId } = await createKbClient(s.kb);
   if (sub === "list") {
-    const { connections, pagination } = await client.g(
-      C(kbId),
-      S.SyncConnectionListResponseSchema,
-      A.parsePagination(s),
-    );
+    const { connections, pagination } = await client.rpc.sync.listConnections({
+      params: { kbId },
+      query: toContractPaginationQuery(A.parsePagination(s)),
+    });
     if (b.json) return A.printJson({ kbId, connections, pagination });
     return A.printTable(
       "ID|NAME|TYPE|STATUS|MODE|SCHEDULE|AUTO-COMPILE|AUTO-EVAL|LAST SYNC",
@@ -481,12 +479,9 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
       "--auto-scenarios",
       "--no-auto-scenarios",
     );
-    const c = await client.u(
-      "POST",
-      C(kbId),
-      "connection",
-      S.ExternalSyncConnectionSchema,
-      {
+    const { connection: c } = await client.rpc.sync.createConnection({
+      params: { kbId },
+      body: {
         name,
         type,
         config: buildCfg(s, ms),
@@ -504,7 +499,7 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
         ),
         syncDeletions: b["sync-deletions"] || undefined,
       },
-    );
+    });
     return done(
       { connection: c },
       `Created sync connection ${c.name} (${c.id})\n  KB:             ${c.kbId}\n  Type:           ${c.type}\n  Mode:           ${c.syncMode}\n  Schedule:       ${c.syncSchedule ?? "(manual)"}\n  Auto-compile:   ${c.autoCompile ? "enabled" : "disabled"}\n  Auto-scenarios: ${c.autoGenerateScenarios ? "enabled" : "disabled"}\n  Auto-eval:      ${c.autoEvalSuiteId ?? "(none)"}\n  Credentials:    token=${c.configSummary.hasToken ? "set" : "unset"}, appSecret=${c.configSummary.hasAppSecret ? "set" : "unset"}`,
@@ -588,26 +583,20 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
       throw new A.CliError(
         "Provide at least one field to update on the sync connection.",
       );
-    const c = await client.u(
-      "PATCH",
-      C(kbId, connId),
-      "connection",
-      S.ExternalSyncConnectionSchema,
-      patch,
-    );
+    const { connection: c } = await client.rpc.sync.updateConnection({
+      params: { kbId, connId },
+      body: patch,
+    });
     return done(
       { connection: c },
       `Updated sync connection ${c.name} (${c.id}) [status: ${c.status}, mode: ${c.syncMode}, schedule: ${c.syncSchedule ?? "(manual)"}, auto-eval: ${c.autoEvalSuiteId ?? "(none)"}]`,
     );
   }
   if (sub === "pause" || sub === "resume") {
-    const c = await client.u(
-      "PATCH",
-      C(kbId, reqId()),
-      "connection",
-      S.ExternalSyncConnectionSchema,
-      { status: sub === "pause" ? "paused" : "active" },
-    );
+    const { connection: c } = await client.rpc.sync.updateConnection({
+      params: { kbId, connId: reqId() },
+      body: { status: sub === "pause" ? "paused" : "active" },
+    });
     return done(
       { connection: c },
       `${sub === "pause" ? "Paused" : "Resumed"} sync connection ${c.name} (${c.id}) [status: ${c.status}]`,
@@ -620,20 +609,18 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
       : reqId(
           `Pass a connection ID or --type <plugin> for ad-hoc ${sub}.\n\n${USAGE}`,
         );
-    const ep = C(kbId, connId ?? "", `/${sub}`);
     const parentId =
       sub === "browse" ? s.parent?.trim() || undefined : undefined;
-    const body = type
-      ? { type, config: buildCfg(s, ms), parentId }
-      : parentId
-        ? { parentId }
-        : {};
     if (sub === "browse") {
-      const { items } = await client.p(
-        ep,
-        S.BrowseSyncResourcesResponseSchema,
-        body,
-      );
+      const { items } = type
+        ? await client.rpc.sync.browseResourcesAdHoc({
+            params: { kbId },
+            body: { type, config: buildCfg(s, ms), parentId },
+          })
+        : await client.rpc.sync.browseResources({
+            params: { kbId, connId: connId! },
+            body: parentId ? { parentId } : {},
+          });
       if (b.json) return A.printJson({ kbId, items });
       return A.printTable(
         "ID|KIND|NAME|PATH|UPDATED",
@@ -647,7 +634,14 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
         `No upstream resources found for ${type ? `${type} (ad-hoc)` : connId}.`,
       );
     }
-    const res = await client.p(ep, S.TestSyncConnectionResponseSchema, body);
+    const res = type
+      ? await client.rpc.sync.testConnectionAdHoc({
+          params: { kbId },
+          body: { type, config: buildCfg(s, ms) },
+        })
+      : await client.rpc.sync.testConnection({
+          params: { kbId, connId: connId! },
+        });
     if (b.json)
       A.printJson({
         kbId,
@@ -666,12 +660,12 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
   }
   if (sub === "run") {
     const connId = reqId();
-    const { syncRun, compileJob } = await client.p<{
-      syncRun: S.SyncRunLog;
-      compileJob?: S.CompileJob | null;
-    }>(C(kbId, connId, "/run"), undefined, {
-      trigger: "manual",
-      syncMode: parseMode(s.mode),
+    const { syncRun, compileJob } = await client.rpc.sync.runSync({
+      params: { kbId, connId },
+      body: {
+        trigger: "manual",
+        syncMode: parseMode(s.mode),
+      },
     });
     const jobId = compileJob?.id ?? syncRun.compileJobId ?? undefined;
     let finalJob: S.CompileJob | null | undefined = compileJob;
@@ -705,11 +699,10 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
   }
   if (sub === "logs") {
     const connId = reqId();
-    const { logs, pagination } = await client.g(
-      C(kbId, connId, "/logs"),
-      S.SyncRunLogListResponseSchema,
-      A.parsePagination(s),
-    );
+    const { logs, pagination } = await client.rpc.sync.listRunLogs({
+      params: { kbId, connId },
+      query: toContractPaginationQuery(A.parsePagination(s)),
+    });
     if (b.json)
       return A.printJson({ kbId, connectionId: connId, logs, pagination });
     return A.printTable(
@@ -730,7 +723,11 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
   }
   const connId = reqId();
   return done(
-    { kbId, connectionId: connId, ...(await client.d(C(kbId, connId))) },
+    {
+      kbId,
+      connectionId: connId,
+      ...(await client.rpc.sync.deleteConnection({ params: { kbId, connId } })),
+    },
     `Deleted sync connection ${connId} from KB ${kbId}.`,
   );
 }

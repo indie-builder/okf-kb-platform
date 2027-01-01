@@ -1,6 +1,6 @@
 import * as S from "@okf-kb/shared";
 import * as A from "../args.js";
-import { createKbClient, enc, K } from "../client.js";
+import { createKbClient, toContractPaginationQuery } from "../client.js";
 const USAGE = `Usage: okfkb proposal <subcommand> [options]
 Subcommands:
   create <pagePath> [--file <mdPath> | --stdin] [--summary <text>] [--base-version <hash>] [--kb <kbId>] [--json]
@@ -23,18 +23,15 @@ export async function proposalCommand(argv: readonly string[]): Promise<void> {
     const markdown = await A.readMarkdownInput(p, USAGE);
     if (!markdown.trim())
       throw new A.CliError("Proposal Markdown content cannot be empty.");
-    const pr = await client.u(
-      "POST",
-      K(kbId, "/proposals"),
-      "proposal",
-      S.KbProposalSchema,
-      {
+    const { proposal: pr } = await client.rpc.kbs.createProposal({
+      params: { kbId },
+      body: {
         path: pagePath,
         markdown,
         summary: s.summary?.trim() || undefined,
         baseVersionHash: s["base-version"]?.trim() || undefined,
       },
-    );
+    });
     return b.json
       ? A.printJson({ kbId, proposal: pr })
       : A.out(
@@ -47,11 +44,14 @@ export async function proposalCommand(argv: readonly string[]): Promise<void> {
       [...S.KB_PROPOSAL_STATUSES, "all"] as const,
       "--status",
     );
-    const res = await client.g(
-      K(kbId, "/proposals"),
-      S.KbProposalListResponseSchema,
-      { status, ...A.parsePagination(s) },
-    );
+    const pgQuery = toContractPaginationQuery(A.parsePagination(s));
+    const res = await client.rpc.kbs.listProposals({
+      params: { kbId },
+      query:
+        pgQuery || status !== undefined
+          ? { ...pgQuery, ...(status !== undefined ? { status } : {}) }
+          : undefined,
+    });
     if (b.json) return A.printJson({ kbId, ...res });
     A.out(
       res.items.length
@@ -92,16 +92,21 @@ export async function proposalCommand(argv: readonly string[]): Promise<void> {
       pr.lintWarnings.length > 0 && `  Lint warns:   ${pr.lintWarnings.length}`,
     );
   }
-  const pr = await client.u(
-    "POST",
-    K(kbId, `/proposals/${enc(pid)}/${sub}`),
-    "proposal",
-    S.KbProposalSchema,
-    {
-      note: s.note?.trim() || undefined,
-      ...(sub === "approve" && b.force ? { force: true } : {}),
-    },
-  );
+  const { proposal: pr } =
+    sub === "approve"
+      ? await client.rpc.kbs.approveProposal({
+          params: { kbId, proposalId: pid },
+          body: {
+            note: s.note?.trim() || undefined,
+            ...(b.force ? { force: true } : {}),
+          },
+        })
+      : await client.rpc.kbs.rejectProposal({
+          params: { kbId, proposalId: pid },
+          body: {
+            note: s.note?.trim() || undefined,
+          },
+        });
   return b.json
     ? A.printJson({ kbId, proposal: pr })
     : A.out(

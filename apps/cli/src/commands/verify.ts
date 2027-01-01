@@ -1,9 +1,8 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { errMsg } from "@okf-kb/okf-core";
-import * as S from "@okf-kb/shared";
 import * as A from "../args.js";
-import { createKbClient, K } from "../client.js";
+import { createKbClient } from "../client.js";
 const execFileAsync = promisify(execFile);
 const runGit = async (args: readonly string[]) =>
   (
@@ -98,16 +97,15 @@ export async function verifyCommand(argv: readonly string[]): Promise<void> {
     ? (await collectLocalGitDiff(diffRange)).gitDiff.slice(0, 500_000)
     : undefined;
   const { client, kbId } = await createKbClient(p.strings.kb);
-  const res = await client.p(
-    K(kbId, "/claims/check-diff"),
-    S.CheckDiffResponseSchema,
-    {
+  const res = await client.rpc.kbs.checkDiff({
+    params: { kbId },
+    body: {
       gitDiff,
       changedFiles: files.length ? files.map((path) => ({ path })) : undefined,
       includePrompt: Boolean(p.booleans.prompt),
       repository: p.strings.repository,
     },
-  );
+  });
   if (p.booleans.json) A.printJson(res);
   else if (p.booleans.prompt) {
     if (res.hasDrift && res.repairPrompt)

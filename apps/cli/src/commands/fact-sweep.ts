@@ -1,28 +1,7 @@
 import * as A from "../args.js";
-import { createKbClient, K } from "../client.js";
+import { createKbClient } from "../client.js";
 const FACT_SWEEP_USAGE = `Usage: okfkb fact-sweep --target <path> --stale <oldClaim> --new <newFact> [--kb <kbId>] [--propose] [--summary <text>] [--json]
 Tri-state fact sweep: authoritative updated in-place, restatement refactored to link, historical preserved.`;
-type SweepEdit = {
-  path: string;
-  classification: "authoritative" | "restatement";
-  matchCount: number;
-};
-type SweepRes = {
-  applied?: boolean;
-  targetPath: string;
-  targetTitle?: string;
-  totalScanned?: number;
-  totalAffected?: number;
-  authoritative?: SweepEdit | null;
-  restatements?: SweepEdit[];
-  plannedEdits?: SweepEdit[];
-  historicalPreserved?: Array<{
-    path: string;
-    reason: string;
-    matchCount: number;
-  }>;
-  createdProposals?: Array<{ id: string; path: string; status?: string }>;
-};
 export async function factSweepCommand(argv: readonly string[]): Promise<void> {
   if (argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help")
     return A.out(FACT_SWEEP_USAGE);
@@ -43,24 +22,21 @@ export async function factSweepCommand(argv: readonly string[]): Promise<void> {
     );
   const applyAsProposals = Boolean(p.booleans.propose);
   const { client, kbId } = await createKbClient(p.strings.kb);
-  const res = await client.p<SweepRes>(K(kbId, "/facts/sweep"), undefined, {
-    targetPath,
-    staleClaim,
-    newFact,
-    applyAsProposals,
-    summary: p.strings.summary?.trim() || undefined,
+  const { body: res } = await client.rpc.kbs.runFactSweep({
+    params: { kbId },
+    body: {
+      targetPath,
+      staleClaim,
+      newFact,
+      applyAsProposals,
+      summary: p.strings.summary?.trim() || undefined,
+    },
   });
-  if (p.booleans.json) return A.printJson({ kbId, ...res });
-  const planned = res.plannedEdits ?? [];
-  const hist = res.historicalPreserved ?? [];
-  const props = res.createdProposals ?? [];
-  const auth =
-    res.authoritative !== undefined
-      ? res.authoritative
-      : (planned.find((e) => e.classification === "authoritative") ?? null);
-  const restatements =
-    res.restatements ??
-    planned.filter((e) => e.classification === "restatement");
+  if (p.booleans.json) return A.printJson(res);
+  const hist = res.historicalPreserved;
+  const props = res.createdProposals;
+  const auth = res.authoritative;
+  const restatements = res.restatements;
   const sec = (
     title: string,
     hdrs: string,
@@ -71,7 +47,7 @@ export async function factSweepCommand(argv: readonly string[]): Promise<void> {
   A.outLines(
     `Fact Sweep [${res.applied ? "proposals created" : "dry-run preview"}] — KB ${kbId}`,
     `Target: ${res.targetTitle ? `${res.targetPath} (${res.targetTitle})` : res.targetPath}`,
-    `Scanned: ${res.totalScanned ?? 0} page(s) | Affected: ${res.totalAffected ?? 0} page(s) | Historical preserved: ${hist.length}`,
+    `Scanned: ${res.totalScanned} page(s) | Affected: ${res.totalAffected} page(s) | Historical preserved: ${hist.length}`,
     `\nAuthoritative Page:\n  ${auth ? `${auth.path} (${auth.matchCount} match(es) updated in-place)` : "(no matching stale claim in authoritative page)"}`,
     sec(
       "Restatement Pages Refactored",
@@ -87,7 +63,7 @@ export async function factSweepCommand(argv: readonly string[]): Promise<void> {
       sec(
         "Created Proposals",
         "PROPOSAL ID|PATH|STATUS",
-        props.map((pr) => [pr.id, pr.path, pr.status ?? "open"]),
+        props.map((pr) => [pr.id, pr.path, pr.status]),
         "  (no proposals created)",
       ),
   );

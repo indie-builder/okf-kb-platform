@@ -1,6 +1,5 @@
 import { createInterface } from "node:readline/promises";
 import { errMsg } from "@okf-kb/okf-core";
-import type * as S from "@okf-kb/shared";
 import * as A from "../args.js";
 import {
   createClient,
@@ -129,11 +128,11 @@ export async function loginCommand(argv: readonly string[]): Promise<void> {
       throw new A.CliError(
         `${!email ? "Email" : "Password"} is required for password login.`,
       );
-    const r = await new OkfKbClient({ serverUrl }).p<{
-      user: S.User;
-      workspaces: WsLike[];
-      token: string;
-    }>("/api/v1/auth/login", undefined, { email, password, clientType: "cli" });
+    const r = await new OkfKbClient({ serverUrl }).rpc.auth.login({
+      body: { email, password, clientType: "cli" },
+    });
+    if (!r.token)
+      throw new A.CliError("Login response did not include a CLI token.");
     [cred, loginUser] = [r.token, r.user];
     const cl = new OkfKbClient({ serverUrl, token: cred });
     [health, me] = await Promise.all([
@@ -265,12 +264,10 @@ export async function logoutCommand(argv: readonly string[]): Promise<void> {
   if (!p) return;
   const stored = await CFG.readStoredConfig();
   const serverRevoked = stored
-    ? await new OkfKbClient(stored)
-        .p<{ ok: boolean }>("/api/v1/auth/logout", undefined, {})
-        .then(
-          (r) => r.ok,
-          () => false,
-        )
+    ? await new OkfKbClient(stored).rpc.auth.logout().then(
+        (r) => r.ok,
+        () => false,
+      )
     : false;
   const res = await CFG.removeStoredConfig();
   if (p.booleans.json)

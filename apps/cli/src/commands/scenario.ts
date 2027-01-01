@@ -1,7 +1,6 @@
-import { z } from "zod";
 import * as S from "@okf-kb/shared";
 import * as A from "../args.js";
-import { createKbClient, K } from "../client.js";
+import { createKbClient } from "../client.js";
 import { listLocalScenarios } from "../local-okf.js";
 
 const usage = `Usage: okfkb scenario <command> [--kb <id>] [--json]
@@ -43,11 +42,6 @@ const LEDGER_OPS = [
   "report_gap",
   "finalize",
 ] as const;
-
-const saved = z.union([
-  z.object({ proposal: S.KbProposalSchema }),
-  z.object({ page: S.OkfPageSchema }),
-]);
 
 function printAuditRun(run: S.ScenarioAuditRun) {
   A.out(
@@ -357,7 +351,7 @@ export async function scenarioCommand(argv: readonly string[]) {
     const { items, domains, invalid } = s.local
       ? await listLocalScenarios(s.local)
       : await createKbClient(s.kb).then(({ client, kbId }) =>
-          client.g(K(kbId, "/scenarios"), S.ScenarioListSchema),
+          client.rpc.kbs.listScenarios({ params: { kbId } }),
         );
     if (sub === "domains")
       return b.json
@@ -444,7 +438,6 @@ export async function scenarioCommand(argv: readonly string[]) {
     return;
   }
   const { client, kbId } = await createKbClient(s.kb);
-  const path = K(kbId, "/scenarios");
   if (sub === "impact") {
     const target = A.reqPos(pos, usage);
     const direction = A.parseOptEnum(
@@ -533,95 +526,117 @@ export async function scenarioCommand(argv: readonly string[]) {
   }
   if (sub === "evidence") {
     if (!s.resource) throw new A.CliError(usage);
-    const result = await client.p(
-      path + "/evidence",
-      S.ScenarioEvidenceResultSchema,
-      {
+    const result = await client.rpc.kbs.readScenarioEvidence({
+      params: { kbId },
+      body: {
         scenario: A.reqPos(pos, usage),
         resource: s.resource,
         startLine: A.parseOptInt(s["start-line"], "start-line"),
         endLine: A.parseOptInt(s["end-line"], "end-line"),
       },
-    );
+    });
     if (b.json) return A.printJson(result);
     A.out(
       `${result.evidence.resource}  L${result.startLine}-L${result.endLine} [${result.evidence.state}]\n${result.text}`,
     );
     return;
   }
-  let payload: S.SaveScenario | S.SaveDomain;
-  if (sub === "compile") {
-    const includeCrossKbIds = [
-      ...new Set((ms["cross-kb"] ?? []).flatMap(A.splitCsv)),
-    ];
-    const plan = await client.compileScenario(kbId, {
-      query: pos.join(" ").trim() || undefined,
-      title: s.title,
-      domain: s.domain,
-      owner: s.owner,
-      environment: s.environment,
-      scenario: s.scenario,
-      pages: ms.page,
-      sourceIds: ms.source,
-      symbols: ms.symbol,
-      aliases: ms.alias,
-      autoUpdate: b["auto-update"],
-      mode: A.parseOptEnum(s.mode, S.SCENARIO_COMPILE_MODES, "--mode"),
-      escalateGaps: b["escalate-gaps"] || undefined,
-      includeCrossKbIds: includeCrossKbIds.length
-        ? includeCrossKbIds
-        : undefined,
-    });
-    if (!b.save) {
-      if (b.json) return A.printJson(plan);
-      if (plan.synthesisMode)
-        A.out(
-          `Synthesis: ${plan.synthesisMode} · calls=${plan.callChains?.length ?? 0} · callers=${plan.reverseCallers?.length ?? 0} · mq=${plan.mqConsumers?.length ?? 0} · regs=${plan.registrations?.length ?? 0} · comp=${plan.compensations?.length ?? 0} · controls=${plan.detectedControls?.length ?? 0}`,
-        );
-      if (plan.escalatedRequestIds?.length)
-        A.out("Escalated requests: " + plan.escalatedRequestIds.join(", "));
-      A.printTable(
-        "MATCH|DOCUMENT|TYPE|SYMBOLS|SOURCE",
-        plan.candidates.map((c) => [
-          c.match,
-          c.page,
-          c.kind,
-          c.symbols.join(", "),
-          c.resource ?? "-",
-        ]),
-        "No linked documents",
-      );
-      for (const w of [...plan.warnings, ...plan.unresolved]) A.err(w);
-      if (plan.draft) A.printJson(plan.draft);
-      return;
-    }
-    if (!plan.draft)
-      throw new A.CliError(
-        [...plan.warnings, ...plan.unresolved].join("\n") || usage,
-      );
-    payload = plan.draft;
-  } else {
+  let result:
+    | Awaited<ReturnType<typeof client.rpc.kbs.saveDomain>>
+    | Awaited<ReturnType<typeof client.rpc.kbs.saveScenario>>;
+  if (sub === "domain") {
     const data = A.parseJson(
       await A.readMarkdownInput(p, usage),
       "Invalid JSON",
     );
-    const parsed = (
-      sub === "domain" ? S.SaveDomainSchema : S.SaveScenarioSchema
-    ).safeParse(data);
+    const parsed = S.SaveDomainSchema.safeParse(data);
     if (!parsed.success)
       throw new A.CliError(
         parsed.error.issues
           .map((i) => i.path.join(".") + " " + i.message)
           .join("\n"),
       );
-    payload = parsed.data;
+    result = await client.rpc.kbs.saveDomain({
+      params: { kbId },
+      body: parsed.data,
+    });
+  } else {
+    let payload: S.SaveScenario;
+    if (sub === "compile") {
+      const includeCrossKbIds = [
+        ...new Set((ms["cross-kb"] ?? []).flatMap(A.splitCsv)),
+      ];
+      const plan = await client.compileScenario(kbId, {
+        query: pos.join(" ").trim() || undefined,
+        title: s.title,
+        domain: s.domain,
+        owner: s.owner,
+        environment: s.environment,
+        scenario: s.scenario,
+        pages: ms.page,
+        sourceIds: ms.source,
+        symbols: ms.symbol,
+        aliases: ms.alias,
+        autoUpdate: b["auto-update"],
+        mode: A.parseOptEnum(s.mode, S.SCENARIO_COMPILE_MODES, "--mode"),
+        escalateGaps: b["escalate-gaps"] || undefined,
+        includeCrossKbIds: includeCrossKbIds.length
+          ? includeCrossKbIds
+          : undefined,
+      });
+      if (!b.save) {
+        if (b.json) return A.printJson(plan);
+        if (plan.synthesisMode)
+          A.out(
+            `Synthesis: ${plan.synthesisMode} · calls=${plan.callChains?.length ?? 0} · callers=${plan.reverseCallers?.length ?? 0} · mq=${plan.mqConsumers?.length ?? 0} · regs=${plan.registrations?.length ?? 0} · comp=${plan.compensations?.length ?? 0} · controls=${plan.detectedControls?.length ?? 0}`,
+          );
+        if (plan.escalatedRequestIds?.length)
+          A.out("Escalated requests: " + plan.escalatedRequestIds.join(", "));
+        A.printTable(
+          "MATCH|DOCUMENT|TYPE|SYMBOLS|SOURCE",
+          plan.candidates.map((c) => [
+            c.match,
+            c.page,
+            c.kind,
+            c.symbols.join(", "),
+            c.resource ?? "-",
+          ]),
+          "No linked documents",
+        );
+        for (const w of [...plan.warnings, ...plan.unresolved]) A.err(w);
+        if (plan.draft) A.printJson(plan.draft);
+        return;
+      }
+      if (!plan.draft)
+        throw new A.CliError(
+          [...plan.warnings, ...plan.unresolved].join("\n") || usage,
+        );
+      payload = plan.draft;
+    } else {
+      const data = A.parseJson(
+        await A.readMarkdownInput(p, usage),
+        "Invalid JSON",
+      );
+      const parsed = S.SaveScenarioSchema.safeParse(data);
+      if (!parsed.success)
+        throw new A.CliError(
+          parsed.error.issues
+            .map((i) => i.path.join(".") + " " + i.message)
+            .join("\n"),
+        );
+      payload = parsed.data;
+    }
+    result = await client.rpc.kbs.saveScenario({
+      params: { kbId },
+      body: payload,
+    });
   }
-  const result = await client.p(
-    sub === "domain" ? K(kbId, "/domains") : path,
-    saved,
-    payload,
-  );
-  if (b.json) return A.printJson({ kbId, ...result });
+  if (b.json)
+    return A.printJson(
+      "proposal" in result
+        ? { kbId, proposal: result.proposal }
+        : { kbId, page: result.page },
+    );
   return A.out(
     "proposal" in result
       ? `Proposal ${result.proposal.id} · ${result.proposal.path}`

@@ -4,13 +4,7 @@ import * as C from "@okf-kb/okf-core";
 import * as S from "@okf-kb/shared";
 import { z } from "zod";
 import * as A from "../args.js";
-import {
-  createClient,
-  createKbClient,
-  K,
-  W,
-  type ImportOkfFile,
-} from "../client.js";
+import { createClient, createKbClient, type ImportOkfFile } from "../client.js";
 import { readStoredConfig, updateConfig } from "../config.js";
 const UTF8_DECODER = new TextDecoder("utf-8", {
   fatal: true,
@@ -120,10 +114,14 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
     const { config, client } = await createClient();
     const wsId = s.workspace?.trim() || config.workspaceId;
     if (sub === "list") {
-      const { items: kbs, pagination } = await client.pageOrAll(
-        W(wsId, "/kbs"),
-        "kbs",
-        S.KnowledgeBaseSchema,
+      const { items: kbs, pagination } = await client.pageOrAllRpc(
+        async (query) => {
+          const d = await client.rpc.workspaces.listKbs({
+            params: { wsId },
+            query,
+          });
+          return { items: d.kbs, pagination: d.pagination };
+        },
         p,
       );
       if (b.json)
@@ -152,19 +150,13 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
       const name = pos.join(" ").trim();
       if (!name)
         throw new A.CliError(`Knowledge base name is required.\n\n${USAGE}`);
-      const kb = await client.u(
-        "POST",
-        W(wsId, "/kbs"),
-        "kb",
-        S.KnowledgeBaseSchema,
-        {
-          name,
-          mode: A.parseOptEnum(s.mode, MODES, "--mode"),
-          description: s.description,
-          language: s.language,
-          slug: s.slug,
-        },
-      );
+      const kb = await client.createKb(wsId, {
+        name,
+        mode: A.parseOptEnum(s.mode, MODES, "--mode"),
+        description: s.description,
+        language: s.language,
+        slug: s.slug,
+      });
       if (b.use) await updateConfig({ workspaceId: wsId, defaultKbId: kb.id });
       return done(
         { kb, active: Boolean(b.use) },
@@ -300,29 +292,27 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
       throw new A.CliError(
         "Provide at least one option to update (--name, --description, --mode, or --language).",
       );
-    const kb = await client.u(
-      "PATCH",
-      K(kbId),
-      "kb",
-      S.KnowledgeBaseSchema,
-      patch,
-    );
+    const { kb } = await client.rpc.kbs.update({
+      params: { kbId },
+      body: patch,
+    });
     return done(
       { kb },
       `Updated KB ${kb.name} (${kb.id}, mode: ${kb.mode}, lang: ${kb.language})`,
     );
   }
   if (sub === "delete") {
-    const res = await client.d(K(kbId));
+    const res = await client.rpc.kbs.delete({ params: { kbId } });
     if ((await readStoredConfig())?.defaultKbId === kbId)
       await updateConfig({ defaultKbId: null });
     return done({ kbId, ...res }, `Deleted KB ${kbId}.`);
   }
   if (sub === "pages") {
-    const { items: pages, pagination } = await client.pageOrAll(
-      K(kbId, "/pages"),
-      "pages",
-      S.OkfPageSummarySchema,
+    const { items: pages, pagination } = await client.pageOrAllRpc(
+      async (query) => {
+        const d = await client.listPages(kbId, query);
+        return { items: d.pages, pagination: d.pagination };
+      },
       p,
     );
     if (b.json) return A.printJson({ kbId, pages, pagination });
@@ -340,15 +330,15 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
     );
   }
   if (sub === "claims") {
-    const raw = await client.g<{
-      pages:
-        | Record<string, { claims: S.Claim[] }>
-        | Array<{ page: string; claims: S.Claim[] }>;
-      issues: S.GroundingIssue[];
-    }>(K(kbId, "/claims"));
+    const raw = await client.getKbClaims(kbId);
     const pages = Array.isArray(raw.pages)
       ? Object.fromEntries(raw.pages.map((e) => [e.page, { claims: e.claims }]))
-      : raw.pages;
+      : Object.fromEntries(
+          Object.entries(raw.pages).map(([page, entry]) => [
+            page,
+            Array.isArray(entry) ? { claims: entry } : entry,
+          ]),
+        );
     if (b.json) return A.printJson({ kbId, pages, issues: raw.issues });
     const es = Object.entries(pages);
     A.out(
@@ -369,13 +359,12 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
     return;
   }
   if (sub === "graph") {
-    const g = await client.g<{
-      root: string;
-      generatedAt: string;
-      types: string[];
-      nodes: Array<{ path: string; type: string; title: string }>;
-      edges: unknown[];
-    }>(K(kbId, "/graph"));
+    const res = await client.rpc.cachedKbRead.graph({ params: { kbId } });
+    if (res.status !== 200 || !("edges" in res.body))
+      throw new A.CliError(
+        `Unexpected ${res.status} response from /api/v1/kbs/${kbId}/graph`,
+      );
+    const g = res.body;
     if (b.json) return A.printJson(g);
     A.out(
       `Knowledge Graph for ${kbId}: ${g.nodes.length} nodes, ${g.edges.length} edges, types: ${g.types.join(", ") || "(none)"}`,
@@ -384,22 +373,19 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
       A.out(
         `\n${A.formatTable(
           "PATH|TYPE|TITLE",
-          g.nodes.map((n) => [n.path, n.type, n.title]),
+          g.nodes.map((n) => [n.id, n.type, n.title]),
         )}`,
       );
     return;
   }
   if (sub === "lint") {
-    const d = await client.g<{
-      pageCount: number;
-      warnings: S.OkfLintWarningDto[];
-      wantedPages?: Array<{
-        target: string;
-        count: number;
-        referencedBy: string[];
-      }>;
-    }>(K(kbId, "/lint"));
-    const wantedPages = d.wantedPages ?? [];
+    const res = await client.rpc.cachedKbRead.lint({ params: { kbId } });
+    if (res.status !== 200)
+      throw new A.CliError(
+        `Unexpected ${res.status} response from /api/v1/kbs/${kbId}/lint`,
+      );
+    const d = res.body;
+    const wantedPages = d.wantedPages;
     if (b.json)
       return A.printJson({
         kbId,
@@ -450,11 +436,7 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
     return;
   }
   if (sub === "reindex") {
-    const r = await client.p<{
-      kbId: string;
-      pageCount: number;
-      sectionCount: number;
-    }>(K(kbId, "/reindex"), undefined, {});
+    const r = await client.rpc.kbs.reindex({ params: { kbId } });
     return done(
       r,
       `Reindexed KB ${r.kbId}: ${r.pageCount} page(s), ${r.sectionCount} section(s)`,
@@ -516,16 +498,15 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
         : hasPortableFiles
           ? true
           : undefined;
-  const res = await client.p(
-    K(kbId, "/import/okf"),
-    S.ImportOkfBundleResponseSchema,
-    {
+  const res = await client.rpc.kbs.importOkf({
+    params: { kbId },
+    body: {
       files,
       mode,
       ...(portable !== undefined ? { portable } : {}),
       commitMessage: s.message?.trim() || undefined,
     },
-  );
+  });
   return done(
     res,
     `Imported OKF bundle into KB ${res.kbId} (mode: ${res.mode})\n  Imported files: ${res.importedFiles}\n  Removed files:  ${res.removedFiles}\n  Pages indexed:  ${res.pageCount} (${res.sectionCount} sections)\n  Commit SHA:     ${res.commitSha ?? "(no changes)"}`,

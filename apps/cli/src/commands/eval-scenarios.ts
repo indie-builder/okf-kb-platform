@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import * as S from "@okf-kb/shared";
 import * as A from "../args.js";
-import { createKbClient, K, enc } from "../client.js";
+import { createKbClient } from "../client.js";
 import { listLocalScenarios, packLocalOkfContext } from "../local-okf.js";
 
 const usage = `Usage: okfkb eval-scenarios <tasks.json> [--kb <id> | --local <dir>] [--save <name>] [--fail-on-miss] [--json]
@@ -326,11 +326,9 @@ export async function evaluateScenarioCommand(args: readonly string[]) {
     );
   } else {
     const { client, kbId } = await createKbClient(s.kb);
-    const path = K(kbId, "/scenarios/evaluations");
     if (b.list) {
-      const runs = await client.g(
-        path,
-        S.EvaluationHistorySchema,
+      const runs = await client.listScenarioEvaluations(
+        kbId,
         A.parsePagination(s, 20),
       );
       if (b.json) return A.printJson(runs);
@@ -347,13 +345,16 @@ export async function evaluateScenarioCommand(args: readonly string[]) {
       );
     }
     const { scores, cases, ...run } = s.show
-      ? await client.g(path + "/" + enc(s.show), S.EvaluationRunSchema)
-      : await client.p(K(kbId, "/scenarios/evaluate"), S.EvaluationRunSchema, {
-          name: s.save,
-          save: Boolean(s.save),
-          replay: s.replay,
-          cases: tasks,
-          maxTokens,
+      ? await client.getScenarioEvaluation(kbId, s.show)
+      : await client.rpc.kbs.evaluateScenarios({
+          params: { kbId },
+          body: {
+            name: s.save,
+            save: Boolean(s.save),
+            replay: s.replay,
+            cases: tasks,
+            maxTokens,
+          },
         });
     result = { ...scores, cases };
     metadata = run;

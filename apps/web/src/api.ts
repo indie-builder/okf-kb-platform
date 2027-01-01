@@ -1,15 +1,41 @@
+import {
+  type ClientLink,
+  type ClientOptions,
+  createORPCClient,
+} from "@orpc/client";
+import {
+  ProcedureContract,
+  type RouterContractClient,
+  getRouterContract,
+} from "@orpc/contract";
+import { getOpenAPIMeta } from "@orpc/openapi";
+import { OpenAPILink } from "@orpc/openapi/fetch";
+import { OpenAPILinkCodec } from "@orpc/openapi/standard";
+import {
+  clientContract,
+  NATIVE_VERSIONED_OPERATIONS,
+} from "@okf-kb/shared/contract";
 import type * as T from "./types";
 
 type C = T.ApiConfig;
 type S = string;
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
-type QVal = S | number | boolean | readonly S[] | undefined;
 type Pg = { page?: number; pageSize?: number };
-interface Opts {
-  body?: unknown;
-  signal?: AbortSignal;
-  clear?: boolean;
+type HeaderRecord = Record<S, S | S[] | undefined>;
+
+interface CallMeta {
+  reqPath: S;
+  isGet: boolean;
+  cached?: { etag: S; data: unknown };
+  status: number;
+  etag: S | null;
 }
+
+type WebCallContext = {
+  clear?: boolean;
+  _meta?: CallMeta;
+};
+
+type ApiClient = RouterContractClient<typeof clientContract, WebCallContext>;
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -43,22 +69,32 @@ const etagCache = new Map<S, { etag: S; data: unknown }>();
 const inflight = new Map<S, Promise<unknown>>();
 const recentGets = new Map<S, { exp: number; data: unknown }>();
 const unauthCbs = new Set<() => void>();
+let cacheEpoch = 0;
 
-const e = encodeURIComponent;
+const urlCodec = new OpenAPILinkCodec(clientContract);
+const CHAT_PATH =
+  NATIVE_VERSIONED_OPERATIONS.find((op) => op.operationId === "retrieval.chat")
+    ?.path ?? "/api/v1/chat";
+
 const baseUrl = (c: C) => c.serverUrl.trim().replace(/\/+$/, "");
-const wsP = (id: S, sub = "") => `/api/v1/workspaces/${e(id)}${sub}`;
-const kbP = (id: S, sub = "") => `/api/v1/kbs/${e(id)}${sub}`;
-const authP = (sub: S) => `/api/v1/auth/${sub}`;
-const chatP = (sub: S) => `/api/v1/chat/${sub}`;
 const str = (v: unknown) =>
   typeof v === "string" && v.trim() ? v.trim() : undefined;
-
-const authHeaders = (c: C, extra?: Record<S, S>): Record<S, S> => {
-  const k = c.apiKey.trim();
-  return k
-    ? { ...extra, Authorization: `Bearer ${k}`, "X-API-Key": k }
-    : { ...extra };
+const optStr = (v?: S) => {
+  const s = v?.trim();
+  return s || undefined;
 };
+const optNum = (v?: number) => (v === undefined ? undefined : String(v));
+const trimList = (v?: readonly S[]) => {
+  const items = v?.map((x) => x.trim()).filter(Boolean);
+  return items?.length ? items : undefined;
+};
+const firstHeader = (v: S | S[] | undefined) => (Array.isArray(v) ? v[0] : v);
+
+const keyHeaders = (k: S, extra?: Record<S, S>): Record<S, S> =>
+  k ? { ...extra, Authorization: `Bearer ${k}`, "X-API-Key": k } : { ...extra };
+
+const authHeaders = (c: C, extra?: Record<S, S>): Record<S, S> =>
+  keyHeaders(c.apiKey.trim(), extra);
 
 function parseErr(payload: unknown, fb: S, rHdr?: S | null, tHdr?: S | null) {
   const req0 = rHdr?.trim() || undefined;
@@ -89,19 +125,47 @@ function parseErr(payload: unknown, fb: S, rHdr?: S | null, tHdr?: S | null) {
   return { message: fb, requestId: req0, traceId: tr0, details: payload };
 }
 
+function decodeApiError(
+  body: unknown,
+  response: { status: number; headers: HeaderRecord },
+) {
+  const info = parseErr(
+    body,
+    `Request failed (${response.status})`,
+    firstHeader(response.headers["x-request-id"]),
+    firstHeader(response.headers.traceparent),
+  );
+  return new ApiClientError(response.status, info.message, info);
+}
+
 export const onApiUnauthorized = (h: () => void): (() => void) => {
   unauthCbs.add(h);
   return () => void unauthCbs.delete(h);
 };
+
 export const clearApiCaches = (): void => {
+  cacheEpoch += 1;
   etagCache.clear();
   recentGets.clear();
   inflight.clear();
 };
 
-const SELF_AUTH = new Set(
-  ["status", "me", "login", "register", "setup"].map(authP),
-);
+function setEtagEntry(key: S, entry: { etag: S; data: unknown }) {
+  etagCache.delete(key);
+  etagCache.set(key, entry);
+  while (etagCache.size > 200) {
+    const oldest = etagCache.keys().next().value;
+    if (oldest !== undefined) etagCache.delete(oldest);
+  }
+}
+
+const SELF_AUTH = new Set([
+  "/api/v1/auth/status",
+  "/api/v1/auth/me",
+  "/api/v1/auth/login",
+  "/api/v1/auth/register",
+  "/api/v1/auth/setup",
+]);
 const NO_PRE = [
   "/api/v1/jobs/",
   "/health",
@@ -125,205 +189,411 @@ const NO_SUB = [
 const cacheable = (p: S) =>
   !NO_PRE.some((x) => p.startsWith(x)) && !NO_SUB.some((x) => p.includes(x));
 
-function qs(p: Record<S, QVal>) {
-  const sp = new URLSearchParams();
-  for (const [k, v] of Object.entries(p)) {
-    const val =
-      typeof v === "object"
-        ? v
-            .map((x) => x.trim())
-            .filter(Boolean)
-            .join(",")
-        : typeof v === "string"
-          ? v.trim()
-          : v;
-    if (val !== undefined && val !== "") sp.set(k, String(val));
-  }
-  const s = sp.toString();
-  return s ? `?${s}` : "";
-}
-const rawQs = (p: Record<S, S>) => `?${new URLSearchParams(p).toString()}`;
-const parseBody = (t: S, ct: S): unknown =>
-  !t
-    ? undefined
-    : ct.includes("application/json") || t[0] === "{" || t[0] === "["
-      ? (JSON.parse(t) as unknown)
-      : t;
-
-async function req<R>(c: C, method: Method, path: S, o: Opts = {}): Promise<R> {
-  const url = `${baseUrl(c)}${path}`;
-  const isGet = method === "GET";
-  const key = `${url}\0${c.apiKey.trim()}`;
-
-  if (!isGet) recentGets.clear();
-  if (isGet && !o.signal) {
-    const inf = inflight.get(key);
-    if (inf) return inf as Promise<R>;
-    if (cacheable(path)) {
-      const rec = recentGets.get(key);
-      if (rec && rec.exp > Date.now()) return rec.data as R;
-      recentGets.delete(key);
+const parseBody = (t: S, ct: S): unknown => {
+  const trimmed = t.trim();
+  if (!trimmed) return undefined;
+  if (
+    ct.toLowerCase().includes("application/json") ||
+    trimmed[0] === "{" ||
+    trimmed[0] === "["
+  ) {
+    try {
+      return JSON.parse(trimmed) as unknown;
+    } catch {
+      return t;
     }
   }
+  return t;
+};
 
-  const exec = async (): Promise<R> => {
-    const body = o.body === undefined ? undefined : JSON.stringify(o.body);
-    const cached = isGet ? etagCache.get(key) : undefined;
-    const headers: Record<S, S> = {
-      ...authHeaders(
-        c,
-        body === undefined ? undefined : { "Content-Type": "application/json" },
-      ),
-      ...(cached && { "If-None-Match": cached.etag }),
-    };
-    const res = await fetch(url, {
-      method,
-      body,
-      signal: o.signal,
-      credentials: "include",
+function isGetProcedure(path: S[]): boolean {
+  const proc = getRouterContract(clientContract, path);
+  if (!(proc instanceof ProcedureContract)) return false;
+  return (getOpenAPIMeta(proc)?.method ?? "POST").toUpperCase() === "GET";
+}
+
+function stableSerialize(v: unknown): S {
+  if (v === null || v === undefined) return "";
+  if (typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map(stableSerialize).join(",")}]`;
+  const entries = Object.entries(v as Record<S, unknown>)
+    .filter(([, val]) => val !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, val]) => `${JSON.stringify(k)}:${stableSerialize(val)}`).join(",")}}`;
+}
+
+async function normalizeSuccessResponse(res: Response): Promise<Response> {
+  if (res.status === 204 || res.status === 205) return res;
+  const text = await res.text();
+  const headers = new Headers(res.headers);
+  headers.delete("content-length");
+  headers.delete("content-disposition");
+  headers.delete("standard-server");
+  headers.set("content-type", "application/json; charset=utf-8");
+  if (!text) {
+    return new Response("", {
+      status: res.status,
+      statusText: res.statusText,
       headers,
     });
-    if (res.status === 304 && cached) {
-      if (isGet && cacheable(path))
-        recentGets.set(key, { exp: Date.now() + 1200, data: cached.data });
-      return cached.data as R;
-    }
-    const parsed = parseBody(
-      await res.text(),
-      res.headers.get("content-type") ?? "",
-    );
-    if (!res.ok) {
-      if (
-        res.status === 401 &&
-        !SELF_AUTH.has(path) &&
-        !path.startsWith("/api/v1/auth/invitations/")
-      )
-        for (const h of unauthCbs) h();
-      const info = parseErr(
-        parsed,
-        `Request failed (${res.status})`,
-        res.headers.get("x-request-id"),
-        res.headers.get("traceparent"),
-      );
-      throw new ApiClientError(res.status, info.message, info);
-    }
-    if (isGet) {
-      const etag = res.headers.get("etag");
-      if (etag) {
-        etagCache.delete(key);
-        etagCache.set(key, { etag, data: parsed });
-        if (etagCache.size > 200)
-          etagCache.delete(etagCache.keys().next().value as S);
-      }
-      if (cacheable(path))
-        recentGets.set(key, { exp: Date.now() + 1200, data: parsed });
-    } else if (o.clear) clearApiCaches();
-    return parsed as R;
-  };
-
-  if (!isGet || o.signal) return exec();
-  const p = exec().finally(() => void inflight.delete(key));
-  inflight.set(key, p);
-  return p;
+  }
+  const trimmed = text.trim();
+  const ct = (res.headers.get("content-type") ?? "").toLowerCase();
+  if (
+    ct.includes("application/json") ||
+    trimmed.startsWith("{") ||
+    trimmed.startsWith("[")
+  ) {
+    JSON.parse(text);
+    return new Response(text, {
+      status: res.status,
+      statusText: res.statusText,
+      headers,
+    });
+  }
+  return new Response(JSON.stringify(text), {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
 }
 
-const get = <R>(c: C, p: S) => req<R>(c, "GET", p);
-const post = <R>(c: C, p: S, body?: unknown, o?: Opts) =>
-  req<R>(c, "POST", p, { ...o, body });
-const del = async (c: C, p: S, clear?: boolean) => {
-  await req(c, "DELETE", p, clear ? { clear } : undefined);
-};
-const rk = async <V>(c: C, m: Method, p: S, k: S, o?: Opts): Promise<V> => {
-  const d = await req<Record<S, unknown>>(c, m, p, o);
-  return (d[k] ?? d) as V;
-};
-const postK = <V>(c: C, p: S, k: S, body?: unknown) =>
-  rk<V>(c, "POST", p, k, { body });
-const patchK = <V>(c: C, p: S, k: S, body?: unknown) =>
-  rk<V>(c, "PATCH", p, k, { body });
-const reqL = async <V>(
-  c: C,
-  m: Method,
-  p: S,
+async function normalizeErrorResponse(res: Response): Promise<Response> {
+  const ct = res.headers.get("content-type") ?? "";
+  const text = await res.text();
+  const headers = new Headers(res.headers);
+  headers.delete("content-length");
+  headers.delete("content-disposition");
+  headers.delete("standard-server");
+  headers.set("content-type", "application/json");
+  if (!text) {
+    return new Response("", {
+      status: res.status,
+      statusText: res.statusText,
+      headers,
+    });
+  }
+  const trimmed = text.trim();
+  const looksJson =
+    ct.includes("application/json") ||
+    trimmed.startsWith("{") ||
+    trimmed.startsWith("[");
+  if (looksJson) {
+    try {
+      JSON.parse(text);
+      return new Response(text, {
+        status: res.status,
+        statusText: res.statusText,
+        headers,
+      });
+    } catch {
+      return new Response(JSON.stringify(text), {
+        status: res.status,
+        statusText: res.statusText,
+        headers,
+      });
+    }
+  }
+  return new Response(JSON.stringify(text), {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
+
+let cachedClient: { key: S; client: ApiClient } | undefined;
+
+function api(c: C): ApiClient {
+  const origin = baseUrl(c);
+  const apiKey = c.apiKey.trim();
+  const configKey = `${origin}\0${apiKey}`;
+  if (cachedClient?.key === configKey) return cachedClient.client;
+  const staticHeaders = keyHeaders(apiKey);
+
+  const rawLink = new OpenAPILink<WebCallContext>(clientContract, {
+    origin,
+    headers: () => ({ ...staticHeaders }),
+    fetch: async (url, init, options) => {
+      const meta = options.context._meta;
+      const headers = new Headers(init.headers);
+      if (meta?.isGet && meta.cached && !headers.has("if-none-match")) {
+        headers.set("If-None-Match", meta.cached.etag);
+      }
+      const res = await fetch(url, {
+        ...init,
+        headers,
+        credentials: "include",
+      });
+      if (meta) {
+        meta.status = res.status;
+        meta.etag = res.headers.get("etag");
+      }
+      if (res.status >= 400) {
+        const reqPath =
+          (meta?.reqPath ?? new URL(url, "http://okf.local").pathname).split(
+            "?",
+          )[0] ?? "";
+        if (
+          res.status === 401 &&
+          !SELF_AUTH.has(reqPath) &&
+          !reqPath.startsWith("/api/v1/auth/invitations/")
+        ) {
+          for (const h of unauthCbs) h();
+        }
+        return normalizeErrorResponse(res);
+      }
+      if (res.status >= 200 && res.status < 300) {
+        return normalizeSuccessResponse(res);
+      }
+      return res;
+    },
+    errorResponseBodyDecoder: (body, response) =>
+      decodeApiError(body, response),
+  });
+
+  const link: ClientLink<WebCallContext> = {
+    call: (
+      path: S[],
+      input: unknown,
+      options: ClientOptions<WebCallContext>,
+    ): Promise<unknown> => {
+      const reqEpoch = cacheEpoch;
+      const isGet = isGetProcedure(path);
+      if (!isGet) recentGets.clear();
+
+      const inflightKey =
+        isGet && !options.signal
+          ? `${reqEpoch}\0${origin}\0${apiKey}\0${path.join(".")}\0${stableSerialize(input)}`
+          : undefined;
+      if (inflightKey !== undefined) {
+        const inf = inflight.get(inflightKey);
+        if (inf) return inf;
+      }
+
+      const exec = async (): Promise<unknown> => {
+        const encoded = await urlCodec.encodeInput(input, path, options);
+        const reqPath = encoded.url;
+        const key = `${origin}${reqPath}\0${apiKey}`;
+
+        if (
+          isGet &&
+          !options.signal &&
+          reqEpoch === cacheEpoch &&
+          cacheable(reqPath)
+        ) {
+          const rec = recentGets.get(key);
+          if (rec && rec.exp > Date.now()) return rec.data;
+          recentGets.delete(key);
+        }
+
+        const meta: CallMeta = {
+          reqPath,
+          isGet,
+          cached:
+            isGet && reqEpoch === cacheEpoch ? etagCache.get(key) : undefined,
+          status: 0,
+          etag: null,
+        };
+        const output = await rawLink.call(path, input, {
+          ...options,
+          context: { ...options.context, _meta: meta },
+        });
+        if (meta.status === 304) {
+          if (!meta.cached) {
+            throw new ApiClientError(
+              304,
+              "Unexpected 304 Not Modified without cached response",
+            );
+          }
+          if (reqEpoch === cacheEpoch) {
+            setEtagEntry(key, meta.cached);
+            if (isGet && cacheable(reqPath)) {
+              recentGets.set(key, {
+                exp: Date.now() + 1200,
+                data: meta.cached.data,
+              });
+            }
+          }
+          return meta.cached.data;
+        }
+        if (isGet) {
+          if (reqEpoch === cacheEpoch) {
+            if (meta.etag) {
+              setEtagEntry(key, { etag: meta.etag, data: output });
+            }
+            if (cacheable(reqPath)) {
+              recentGets.set(key, { exp: Date.now() + 1200, data: output });
+            }
+          }
+        } else if (options.context.clear) {
+          clearApiCaches();
+        }
+        return output;
+      };
+
+      if (inflightKey === undefined) return exec();
+      const p = exec().finally(() => {
+        if (inflight.get(inflightKey) === p) inflight.delete(inflightKey);
+      });
+      inflight.set(inflightKey, p);
+      return p;
+    },
+  };
+
+  const client = createORPCClient<ApiClient>(link);
+  cachedClient = { key: configKey, client };
+  return client;
+}
+
+function unwrapKey<V>(d: unknown, k: S): V {
+  if (d && typeof d === "object" && k in d) {
+    const val = (d as Record<S, unknown>)[k];
+    if (val !== undefined) return val as V;
+  }
+  return d as V;
+}
+
+function unwrapList<V>(d: unknown, k: S): V[] {
+  if (Array.isArray(d)) return d as V[];
+  if (d && typeof d === "object" && k in d) {
+    const val = (d as Record<S, unknown>)[k];
+    if (Array.isArray(val)) return val as V[];
+  }
+  return [];
+}
+
+function unwrapItems<V>(
+  d: unknown,
   k: S,
-  body?: unknown,
-): Promise<V[]> => {
-  const d = await req<V[] | Record<S, V[] | undefined>>(
-    c,
-    m,
-    p,
-    body === undefined ? undefined : { body },
-  );
-  return Array.isArray(d) ? d : (d[k] ?? []);
-};
-const getP = async <K extends S, V>(c: C, p: S, k: K) => {
-  const d = await get<
-    V[] | (Partial<Record<K, V[]>> & { pagination?: T.PaginationMeta })
-  >(c, p);
-  return (
-    Array.isArray(d)
-      ? { [k]: d }
-      : { [k]: d[k] ?? [], pagination: d.pagination }
-  ) as Record<K, V[]> & { pagination?: T.PaginationMeta };
-};
-async function allPWithTotal<V>(
-  c: C,
-  base: S,
-  k: S,
+): { items: V[]; pagination?: T.PaginationMeta } {
+  if (Array.isArray(d)) return { items: d as V[] };
+  const obj = (d && typeof d === "object" ? d : {}) as Record<S, unknown>;
+  return {
+    items: Array.isArray(obj[k]) ? (obj[k] as V[]) : [],
+    pagination: obj.pagination as T.PaginationMeta | undefined,
+  };
+}
+
+function unwrapPaginated<K extends S, V, R extends Record<K, V[]>>(
+  d: R | V[],
+  k: K,
+): R {
+  if (Array.isArray(d)) {
+    return { [k]: d } as R;
+  }
+  return { ...d, [k]: Array.isArray(d[k]) ? d[k] : [] };
+}
+
+function unwrap200<B>(res: { status: 200; body: B } | { status: 304 }): B {
+  if (res.status === 304) {
+    throw new ApiClientError(
+      304,
+      "Unexpected 304 Not Modified without cached response",
+    );
+  }
+  return res.body;
+}
+
+function toPgQuery(q: Partial<T.PaginationQuery> = {}) {
+  const out: {
+    page?: S;
+    pageSize?: S;
+    limit?: S;
+    offset?: S;
+    cursor?: S;
+    q?: S;
+    sortBy?: S;
+    sortOrder?: S;
+  } = {};
+  const page = optNum(q.page);
+  if (page !== undefined) out.page = page;
+  const pageSize = optNum(q.pageSize);
+  if (pageSize !== undefined) out.pageSize = pageSize;
+  const limit = optNum(q.limit);
+  if (limit !== undefined) out.limit = limit;
+  const offset = optNum(q.offset);
+  if (offset !== undefined) out.offset = offset;
+  const cursor = optStr(q.cursor);
+  if (cursor !== undefined) out.cursor = cursor;
+  const query = optStr(q.q);
+  if (query !== undefined) out.q = query;
+  const sortBy = optStr(q.sortBy);
+  if (sortBy !== undefined) out.sortBy = sortBy;
+  const sortOrder = optStr(q.sortOrder);
+  if (sortOrder !== undefined) out.sortOrder = sortOrder;
+  return Object.keys(out).length ? out : undefined;
+}
+
+async function collectPages<V>(
+  fetchPage: (
+    page: S,
+    pageSize: S,
+  ) => Promise<{ items: V[]; pagination?: T.PaginationMeta }>,
 ): Promise<{ items: V[]; total: number }> {
   const out: V[] = [];
-  const sep = base.includes("?") ? "&" : "?";
   let total: number | undefined;
+  let startEpoch = cacheEpoch;
+  let restarts = 0;
   for (let page = 1; page <= 50; page += 1) {
-    const d = await get<
-      V[] | (Record<S, unknown> & { pagination?: T.PaginationMeta })
-    >(c, `${base}${sep}page=${page}&pageSize=100`);
-    const items = Array.isArray(d) ? d : ((d[k] as V[] | undefined) ?? []);
+    const { items, pagination } = await fetchPage(String(page), "100");
+    if (cacheEpoch !== startEpoch) {
+      out.length = 0;
+      total = undefined;
+      startEpoch = cacheEpoch;
+      restarts += 1;
+      if (restarts > 3) {
+        throw new ApiClientError(409, "Session changed while paginating.");
+      }
+      page = 0;
+      continue;
+    }
     out.push(...items);
-    const pg = Array.isArray(d) ? undefined : d.pagination;
-    if (page === 1 && typeof pg?.total === "number") total = pg.total;
-    if (!(pg?.hasNext || pg?.hasMore) || !items.length) break;
+    if (page === 1 && typeof pagination?.total === "number")
+      total = pagination.total;
+    if (!(pagination?.hasNext || pagination?.hasMore) || !items.length) break;
   }
   return { items: out, total: total ?? out.length };
 }
-const allP = async <V>(c: C, base: S, k: S): Promise<V[]> =>
-  (await allPWithTotal<V>(c, base, k)).items;
 
-const kbGet =
-  <R>(sub: S) =>
-  (c: C, id: S) =>
-    get<R>(c, kbP(id, sub));
-const kbAll =
-  <V>(sub: S, k: S) =>
-  (c: C, id: S) =>
-    allP<V>(c, kbP(id, sub), k);
-const wsAll =
-  <V>(sub: S, k: S) =>
-  (c: C, id: S) =>
-    allP<V>(c, wsP(id, sub), k);
-const wsDel = (sub: S) => (c: C, w: S, id: S) =>
-  del(c, wsP(w, `${sub}/${e(id)}`));
-const kbPost =
-  <R, B>(sub: S, clear?: boolean) =>
-  (c: C, id: S, b: B) =>
-    post<R>(c, kbP(id, sub), b, clear ? { clear } : undefined);
-const kbPostK =
-  <V, B>(sub: S, k: S) =>
-  (c: C, id: S, b: B) =>
-    postK<V>(c, kbP(id, sub), k, b);
-const kbPatchK =
-  <V, B>(sub: S, k: S) =>
-  (c: C, kb: S, id: S, b: B) =>
-    patchK<V>(c, kbP(kb, `${sub}/${e(id)}`), k, b);
-const authPost =
-  <R, B>(sub: S) =>
-  (c: C, b: B) =>
-    post<R>(c, authP(sub), b, { clear: true });
+function parseChunkLoc(v: unknown): T.SourceChunkLoc | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const r = v as Record<S, unknown>;
+  const linesRaw = r.lines;
+  let lines: { from: number; to: number } | undefined;
+  if (linesRaw && typeof linesRaw === "object") {
+    const lr = linesRaw as Record<S, unknown>;
+    if (typeof lr.from === "number" && typeof lr.to === "number") {
+      lines = { from: lr.from, to: lr.to };
+    }
+  }
+  return {
+    ...(lines ? { lines } : {}),
+    ...(typeof r.pageNumber === "number" ? { pageNumber: r.pageNumber } : {}),
+    ...(typeof r.heading === "string" ? { heading: r.heading } : {}),
+  };
+}
+
+function parseChunkMetadata(
+  m: Record<S, unknown>,
+): T.SourceChunkItem["metadata"] {
+  const loc = parseChunkLoc(m.loc);
+  return {
+    ...m,
+    ...(typeof m.sourceId === "string" ? { sourceId: m.sourceId } : {}),
+    ...(typeof m.sourceName === "string" ? { sourceName: m.sourceName } : {}),
+    ...(loc ? { loc } : {}),
+    ...(typeof m.charCount === "number" ? { charCount: m.charCount } : {}),
+    ...(typeof m.heading === "string" ? { heading: m.heading } : {}),
+    ...(typeof m.pageNumber === "number" ? { pageNumber: m.pageNumber } : {}),
+  };
+}
 
 export async function getHealthReady(c: C): Promise<T.HealthReadyResponse> {
-  const res = await fetch(`${baseUrl(c)}/health/ready`, {
+  const origin = baseUrl(c);
+  const headers = keyHeaders(c.apiKey.trim());
+  const res = await fetch(`${origin}/health/ready`, {
     credentials: "include",
-    headers: authHeaders(c),
+    headers,
   });
   const text = await res.text();
   const parsed = parseBody(text, res.headers.get("content-type") ?? "");
@@ -335,13 +605,34 @@ export async function getHealthReady(c: C): Promise<T.HealthReadyResponse> {
   )
     return parsed as T.HealthReadyResponse;
   if (res.status === 404) {
-    const fb = await get<T.HealthResponse>(c, "/health");
+    const fbRes = await fetch(`${origin}/health`, {
+      credentials: "include",
+      headers,
+    });
+    const fbText = await fbRes.text();
+    const fbParsed = parseBody(fbText, fbRes.headers.get("content-type") ?? "");
+    if (!fbRes.ok) {
+      if (fbRes.status === 401) {
+        for (const h of unauthCbs) h();
+      }
+      const info = parseErr(
+        fbParsed ?? fbText,
+        `Health probe failed (${fbRes.status})`,
+        fbRes.headers.get("x-request-id"),
+        fbRes.headers.get("traceparent"),
+      );
+      throw new ApiClientError(fbRes.status, info.message, info);
+    }
+    const fb = fbParsed as T.HealthResponse;
     return {
       status: fb.status === "ok" ? "ok" : "degraded",
       runtime: fb.runtime,
       storageMode: fb.storageMode,
       version: fb.version,
     };
+  }
+  if (res.status === 401) {
+    for (const h of unauthCbs) h();
   }
   const info = parseErr(
     parsed ?? text,
@@ -352,83 +643,123 @@ export async function getHealthReady(c: C): Promise<T.HealthReadyResponse> {
   throw new ApiClientError(res.status, info.message, info);
 }
 
-export const getAuthStatus = (c: C) => get<T.AuthStatus>(c, authP("status"));
-export const setupAdmin = authPost<T.SetupResponse, T.SetupInput>("setup");
-export const login = authPost<T.LoginResponse, T.LoginInput>("login");
-export const register = authPost<T.RegisterResponse, T.RegisterInput>(
-  "register",
-);
+export const getAuthStatus = (c: C) => api(c).auth.status();
+export const setupAdmin = (c: C, b: T.SetupInput) =>
+  api(c).auth.setup({ body: b }, { context: { clear: true } });
+export const login = (c: C, b: T.LoginInput) =>
+  api(c).auth.login({ body: b }, { context: { clear: true } });
+export const register = (c: C, b: T.RegisterInput) =>
+  api(c).auth.register({ body: b }, { context: { clear: true } });
 export const logout = (c: C) =>
-  post<{ ok: boolean }>(c, authP("logout"), undefined, { clear: true });
+  api(c).auth.logout(undefined, { context: { clear: true } });
 export const logoutAll = (c: C) =>
-  post<{ revokedCount: number }>(c, authP("logout-all"), undefined, {
-    clear: true,
-  });
-export const getAuthMe = (c: C) => get<T.AuthMeResponse>(c, authP("me"));
-export const listSessions = (c: C) =>
-  reqL<T.SessionInfo>(c, "GET", authP("sessions"), "sessions");
-export const revokeSession = (c: C, id: S) =>
-  del(c, authP(`sessions/${e(id)}`));
+  api(c).auth.logoutAll(undefined, { context: { clear: true } });
+export const getAuthMe = (c: C) => api(c).auth.me();
+export const listSessions = async (c: C) =>
+  unwrapList<T.SessionInfo>(await api(c).auth.listSessions(), "sessions");
+export const revokeSession = async (c: C, id: S) => {
+  await api(c).auth.revokeSession({ params: { sessionId: id } });
+};
 export const getInvitation = (c: C, t: S) =>
-  get<T.InvitationPreviewResponse>(c, authP(`invitations/${e(t)}`));
+  api(c).auth.inspectInvitation({ params: { token: t } });
 export const acceptInvitation = (c: C, t: S, b: T.AcceptInvitationInput) =>
-  post<T.AcceptInvitationResponse>(c, authP(`invitations/${e(t)}/accept`), b, {
-    clear: true,
-  });
-export const updateMyProfile = (c: C, b: T.UpdateProfileInput) =>
-  patchK<T.User>(c, "/api/v1/users/me", "user", b);
+  api(c).auth.acceptInvitation(
+    { params: { token: t }, body: b },
+    { context: { clear: true } },
+  );
+export const updateMyProfile = async (c: C, b: T.UpdateProfileInput) =>
+  unwrapKey<T.User>(await api(c).auth.updateProfile({ body: b }), "user");
 export const changeMyPassword = (c: C, b: T.ChangePasswordInput) =>
-  post<{ ok: boolean }>(c, "/api/v1/users/me/password", b);
+  api(c).auth.changePassword({ body: b });
 
-export const listWorkspaces = (c: C) =>
-  allP<T.Workspace>(c, "/api/v1/workspaces", "workspaces");
-export const createWorkspace = (c: C, b: T.CreateWorkspaceInput) =>
-  postK<T.Workspace>(c, "/api/v1/workspaces", "workspace", b);
-export const updateWorkspace = (c: C, id: S, b: T.UpdateWorkspaceInput) =>
-  patchK<T.Workspace>(c, wsP(id), "workspace", b);
-export const deleteWorkspace = (c: C, id: S) => del(c, wsP(id), true);
-export const transferWorkspaceOwnership = (
+export const listWorkspaces = async (c: C) => {
+  const client = api(c);
+  return (
+    await collectPages(async (page, pageSize) =>
+      unwrapItems<T.Workspace>(
+        await client.workspaces.list({ query: { page, pageSize } }),
+        "workspaces",
+      ),
+    )
+  ).items;
+};
+export const createWorkspace = async (c: C, b: T.CreateWorkspaceInput) =>
+  unwrapKey<T.Workspace>(
+    await api(c).workspaces.create({ body: b }),
+    "workspace",
+  );
+export const updateWorkspace = async (c: C, id: S, b: T.UpdateWorkspaceInput) =>
+  unwrapKey<T.Workspace>(
+    await api(c).workspaces.update({ params: { wsId: id }, body: b }),
+    "workspace",
+  );
+export const deleteWorkspace = async (c: C, id: S) => {
+  await api(c).workspaces.delete(
+    { params: { wsId: id } },
+    { context: { clear: true } },
+  );
+};
+export const transferWorkspaceOwnership = async (
   c: C,
   id: S,
   b: T.TransferOwnershipInput,
 ) =>
-  reqL<T.WorkspaceMember>(
-    c,
-    "POST",
-    wsP(id, "/transfer-ownership"),
+  unwrapList<T.WorkspaceMember>(
+    await api(c).workspaces.transferOwnership({
+      params: { wsId: id },
+      body: b,
+    }),
     "members",
-    b,
   );
-export const listInvitations = (c: C, id: S) =>
-  reqL<T.WorkspaceInvitation>(c, "GET", wsP(id, "/invitations"), "invitations");
+export const listInvitations = async (c: C, id: S) =>
+  unwrapList<T.WorkspaceInvitation>(
+    await api(c).workspaces.listInvitations({ params: { wsId: id } }),
+    "invitations",
+  );
 export const createInvitation = (
   c: C,
   id: S,
   b: T.CreateWorkspaceInvitationInput,
-) => post<T.CreateInvitationResponse>(c, wsP(id, "/invitations"), b);
-export const revokeInvitation = wsDel("/invitations");
-export const listPlatformUsers = (c: C, page: number, q: string) =>
-  getP<"users", T.User>(
-    c,
-    `/api/v1/admin/users${qs({ page, q: q || undefined, pageSize: 25 })}`,
+) => api(c).workspaces.createInvitation({ params: { wsId: id }, body: b });
+export const revokeInvitation = async (c: C, w: S, id: S) => {
+  await api(c).workspaces.revokeInvitation({
+    params: { wsId: w, inviteId: id },
+  });
+};
+export const listPlatformUsers = async (c: C, page: number, q: string) =>
+  unwrapPaginated(
+    await api(c).auth.listAdminUsers({
+      query: toPgQuery({ page, q: q || undefined, pageSize: 25 }),
+    }),
     "users",
   );
-export const updatePlatformUser = (
+export const updatePlatformUser = async (
   c: C,
   id: S,
   patch: T.AdminUpdateUserInput,
-) => patchK<T.User>(c, `/api/v1/admin/users/${e(id)}`, "user", patch);
-export const listAuditLogs = (
+) =>
+  unwrapKey<T.User>(
+    await api(c).auth.updateAdminUser({ params: { userId: id }, body: patch }),
+    "user",
+  );
+export const listAuditLogs = async (
   c: C,
   id: S,
   o: Pg & { q?: string; role?: T.RbacRole; authType?: T.AuthType } = {},
 ) =>
-  getP<"logs", T.AuditLog>(
-    c,
-    wsP(
-      id,
-      `/audit-logs${qs({ ...o, page: o.page ?? 1, pageSize: o.pageSize ?? 25 })}`,
-    ),
+  unwrapPaginated(
+    await api(c).workspaces.listAuditLogs({
+      params: { wsId: id },
+      query: {
+        ...toPgQuery({
+          page: o.page ?? 1,
+          pageSize: o.pageSize ?? 25,
+          q: o.q,
+        }),
+        ...(o.role ? { role: o.role } : {}),
+        ...(o.authType ? { authType: o.authType } : {}),
+      },
+    }),
     "logs",
   );
 
@@ -436,14 +767,15 @@ export async function getWorkspaceOverview(
   c: C,
   wsId: S,
 ): Promise<T.WorkspaceOverview> {
+  const snap: C = { serverUrl: c.serverUrl, apiKey: c.apiKey };
   try {
-    return await get<T.WorkspaceOverview>(c, wsP(wsId, "/overview"));
+    return await api(snap).workspaces.overview({ params: { wsId } });
   } catch (err) {
     if (!(err instanceof ApiClientError && err.status === 404)) throw err;
     const [detail, kbs, keys] = await Promise.all([
-      getWorkspaceWithMembers(c, wsId),
-      listKbs(c, wsId),
-      listApiKeys(c, wsId).catch(() => []),
+      getWorkspaceWithMembers(snap, wsId),
+      listKbs(snap, wsId),
+      listApiKeys(snap, wsId).catch(() => []),
     ]);
     const enriched = kbs.map((kb) => ({
       ...kb,
@@ -474,184 +806,367 @@ export async function getWorkspaceOverview(
 }
 
 export const getWorkspaceWithMembers = (c: C, id: S) =>
-  get<T.WorkspaceDetailResponse>(c, wsP(id));
-export const updateWorkspaceMemberRole = (
+  api(c).workspaces.get({ params: { wsId: id } });
+export const updateWorkspaceMemberRole = async (
   c: C,
   w: S,
   id: S,
   role: T.RbacRole,
 ) =>
-  patchK<T.WorkspaceMember>(c, wsP(w, `/members/${e(id)}`), "member", { role });
-export const removeWorkspaceMember = wsDel("/members");
-export const listApiKeys = wsAll<T.ApiKey>("/api-keys", "apiKeys");
-export async function createApiKey(c: C, id: S, b: T.CreateApiKeyInput) {
-  const d = await post<{ apiKey: T.ApiKey; secretKey?: S; key?: S }>(
-    c,
-    wsP(id, "/api-keys"),
-    b,
+  unwrapKey<T.WorkspaceMember>(
+    await api(c).workspaces.updateMemberRole({
+      params: { wsId: w, memberId: id },
+      body: { role },
+    }),
+    "member",
   );
+export const removeWorkspaceMember = async (c: C, w: S, id: S) => {
+  await api(c).workspaces.removeMember({
+    params: { wsId: w, memberId: id },
+  });
+};
+export const listApiKeys = async (c: C, id: S) => {
+  const client = api(c);
+  return (
+    await collectPages(async (page, pageSize) =>
+      unwrapItems<T.ApiKey>(
+        await client.workspaces.listApiKeys({
+          params: { wsId: id },
+          query: { page, pageSize },
+        }),
+        "apiKeys",
+      ),
+    )
+  ).items;
+};
+export async function createApiKey(c: C, id: S, b: T.CreateApiKeyInput) {
+  const d = await api(c).workspaces.createApiKey({
+    params: { wsId: id },
+    body: b,
+  });
   return { apiKey: d.apiKey, secretKey: d.secretKey ?? d.key ?? "" };
 }
-export const deleteApiKey = wsDel("/api-keys");
-
-export const listKbs = wsAll<T.KnowledgeBase>("/kbs", "kbs");
-export const updateKb = (c: C, id: S, b: T.UpdateKnowledgeBaseInput) =>
-  patchK<T.KnowledgeBase>(c, kbP(id), "kb", b);
-export const deleteKb = (c: C, id: S) => del(c, kbP(id));
-export const reindexKnowledgeBase = (c: C, id: S) =>
-  post<T.KbReindexResult>(c, kbP(id, "/reindex"));
-
-export const getPageSample = (c: C, id: S) =>
-  getP<"pages", T.OkfPageSummary>(c, kbP(id, "/pages?pageSize=1"), "pages");
-export const getSourceSample = (c: C, id: S) =>
-  getP<"sources", T.DataSource>(c, kbP(id, "/sources?pageSize=1"), "sources");
-export const checkScenarioImpact = kbPost<
-  T.CheckDiffResponse,
-  T.CheckDiffRequest
->("/claims/check-diff");
-export const listScenarios = kbGet<T.ScenarioList>("/scenarios");
-export const readScenarioEvidence = kbPost<
-  T.ScenarioEvidenceResult,
-  T.ReadScenarioEvidence
->("/scenarios/evidence");
-export const evaluateScenarios = kbPost<T.EvaluationRun, T.RunEvaluation>(
-  "/scenarios/evaluate",
-  true,
-);
-export const getScenarioEvaluations = (c: C, id: S, page: number) =>
-  get<T.EvaluationHistory>(
-    c,
-    kbP(id, `/scenarios/evaluations${qs({ page, pageSize: 10 })}`),
-  );
-export const getScenarioEvaluation = (c: C, id: S, run: S) =>
-  get<T.EvaluationRun>(c, kbP(id, `/scenarios/evaluations/${e(run)}`));
-export const runScenarioAudit = (c: C, id: S, b: T.ScenarioAuditRequest = {}) =>
-  post<T.ScenarioAuditRun>(c, kbP(id, "/scenarios/audit"), b, { clear: true });
-export const listScenarioAudits = (c: C, id: S, q: T.PaginationQuery = {}) =>
-  get<T.ScenarioAuditHistory>(c, kbP(id, `/scenarios/audits${qs(q)}`));
-export const getScenarioAudit = (c: C, id: S, auditId: S) =>
-  get<T.ScenarioAuditRun>(c, kbP(id, `/scenarios/audits/${e(auditId)}`));
-export const listLedgers = (c: C, id: S, q: T.ListLedgersQuery = {}) =>
-  get<T.LedgerListResponse>(c, kbP(id, `/ledgers${qs(q)}`));
-export const getLedger = (c: C, id: S, ledgerId: S) =>
-  get<T.VerificationLedger>(c, kbP(id, `/ledgers/${e(ledgerId)}`));
-export const getBusinessGraph = (c: C, id: S, q: T.BusinessGraphQuery = {}) =>
-  get<T.BusinessGraphResponse>(c, kbP(id, `/business-graph${qs(q)}`));
-export const analyzeImpact = kbPost<
-  T.ImpactAnalysisResponse,
-  T.ImpactAnalysisQuery
->("/impact-analysis");
-export const rerunBenchmark = (c: C, id: S, b: T.RerunBenchmarkInput) =>
-  post<T.BenchmarkRun>(c, kbP(id, "/benchmarks/rerun"), b, {
-    clear: b.save !== false,
+export const deleteApiKey = async (c: C, w: S, id: S) => {
+  await api(c).workspaces.revokeApiKey({
+    params: { wsId: w, keyId: id },
   });
+};
+
+export const listKbs = async (c: C, id: S) => {
+  const client = api(c);
+  return (
+    await collectPages(async (page, pageSize) =>
+      unwrapItems<T.KnowledgeBase>(
+        await client.workspaces.listKbs({
+          params: { wsId: id },
+          query: { page, pageSize },
+        }),
+        "kbs",
+      ),
+    )
+  ).items;
+};
+export const updateKb = async (c: C, id: S, b: T.UpdateKnowledgeBaseInput) =>
+  unwrapKey<T.KnowledgeBase>(
+    await api(c).kbs.update({ params: { kbId: id }, body: b }),
+    "kb",
+  );
+export const deleteKb = async (c: C, id: S) => {
+  await api(c).kbs.delete({ params: { kbId: id } });
+};
+export const reindexKnowledgeBase = (c: C, id: S) =>
+  api(c).kbs.reindex({ params: { kbId: id } });
+
+export const getPageSample = async (c: C, id: S) =>
+  unwrapPaginated(
+    unwrap200(
+      await api(c).cachedKbRead.pages({
+        params: { kbId: id },
+        query: { pageSize: "1" },
+      }),
+    ),
+    "pages",
+  );
+export const getSourceSample = async (c: C, id: S) =>
+  unwrapPaginated(
+    await api(c).kbs.listSources({
+      params: { kbId: id },
+      query: { pageSize: "1" },
+    }),
+    "sources",
+  );
+export const checkScenarioImpact = (c: C, id: S, b: T.CheckDiffRequest) =>
+  api(c).kbs.checkDiff({ params: { kbId: id }, body: b });
+export const listScenarios = (c: C, id: S) =>
+  api(c).kbs.listScenarios({ params: { kbId: id } });
+export const readScenarioEvidence = (c: C, id: S, b: T.ReadScenarioEvidence) =>
+  api(c).kbs.readScenarioEvidence({ params: { kbId: id }, body: b });
+export const evaluateScenarios = (c: C, id: S, b: T.RunEvaluation) =>
+  api(c).kbs.evaluateScenarios(
+    { params: { kbId: id }, body: b },
+    { context: { clear: true } },
+  );
+export const getScenarioEvaluations = (c: C, id: S, page: number) =>
+  api(c).kbs.listScenarioEvaluations({
+    params: { kbId: id },
+    query: { page: String(page), pageSize: "10" },
+  });
+export const getScenarioEvaluation = (c: C, id: S, run: S) =>
+  api(c).kbs.getScenarioEvaluation({ params: { kbId: id, runId: run } });
+export const runScenarioAudit = (c: C, id: S, b: T.ScenarioAuditRequest = {}) =>
+  api(c).livex.runScenarioAudit(
+    { params: { kbId: id }, body: b },
+    { context: { clear: true } },
+  );
+export const listScenarioAudits = (c: C, id: S, q: T.PaginationQuery = {}) =>
+  api(c).livex.listScenarioAudits({
+    params: { kbId: id },
+    query: toPgQuery(q),
+  });
+export const getScenarioAudit = (c: C, id: S, auditId: S) =>
+  api(c).livex.getScenarioAudit({ params: { kbId: id, auditId } });
+export const listLedgers = (c: C, id: S, q: T.ListLedgersQuery = {}) => {
+  const query = {
+    ...toPgQuery(q),
+    ...(optStr(q.taskKey) ? { taskKey: optStr(q.taskKey) } : {}),
+    ...(q.status ? { status: q.status } : {}),
+    ...(optStr(q.scenarioPath) ? { scenarioPath: optStr(q.scenarioPath) } : {}),
+  };
+  return api(c).livex.listLedgers({
+    params: { kbId: id },
+    query: Object.keys(query).length ? query : undefined,
+  });
+};
+export const getLedger = (c: C, id: S, ledgerId: S) =>
+  api(c).livex.getLedger({ params: { kbId: id, ledgerId } });
+export const getBusinessGraph = (c: C, id: S, q: T.BusinessGraphQuery = {}) => {
+  const kbIds = trimList(q.kbIds);
+  const edgeTypes = trimList(q.edgeTypes);
+  const nodeKinds = trimList(q.nodeKinds);
+  const rootId = optStr(q.rootId);
+  const depth = optNum(q.depth);
+  const query = {
+    ...(q.includeWorkspace !== undefined
+      ? { includeWorkspace: String(q.includeWorkspace) }
+      : {}),
+    ...(kbIds ? { kbIds } : {}),
+    ...(rootId ? { rootId } : {}),
+    ...(depth ? { depth } : {}),
+    ...(q.direction ? { direction: q.direction } : {}),
+    ...(edgeTypes ? { edgeTypes } : {}),
+    ...(nodeKinds ? { nodeKinds } : {}),
+  };
+  return api(c).livex.getBusinessGraph({
+    params: { kbId: id },
+    query: Object.keys(query).length ? query : undefined,
+  });
+};
+export const analyzeImpact = (c: C, id: S, b: T.ImpactAnalysisQuery) =>
+  api(c).livex.analyzeImpact({ params: { kbId: id }, body: b });
+export const rerunBenchmark = (c: C, id: S, b: T.RerunBenchmarkInput) =>
+  api(c).livex.rerunBenchmark(
+    { params: { kbId: id }, body: b },
+    { context: { clear: b.save !== false } },
+  );
 export const listBenchmarks = (c: C, id: S, q: T.PaginationQuery = {}) =>
-  get<T.BenchmarkHistory>(c, kbP(id, `/benchmarks${qs(q)}`));
+  api(c).livex.listBenchmarks({ params: { kbId: id }, query: toPgQuery(q) });
 export const getBenchmark = (c: C, id: S, runId: S) =>
-  get<T.BenchmarkRun>(c, kbP(id, `/benchmarks/${e(runId)}`));
+  api(c).livex.getBenchmark({ params: { kbId: id, runId } });
 export const generateEvalSuite = (
   c: C,
   id: S,
   b: Partial<T.GenerateEvalSuiteInput> = {},
 ) =>
-  post<T.GenerateEvalSuiteResponse>(c, kbP(id, "/eval-suites/generate"), b, {
-    clear: b.save !== false || Boolean(b.runImmediately),
-  });
+  api(c).livex.generateEvalSuite(
+    { params: { kbId: id }, body: b },
+    { context: { clear: b.save !== false || Boolean(b.runImmediately) } },
+  );
 export const listEvalSuites = (c: C, id: S, q: T.PaginationQuery = {}) =>
-  get<T.EvalSuiteListResponse>(c, kbP(id, `/eval-suites${qs(q)}`));
+  api(c).livex.listEvalSuites({ params: { kbId: id }, query: toPgQuery(q) });
 export const runEvalSuite = (
   c: C,
   id: S,
   suiteId: S,
   b: Partial<T.RunEvalSuiteInput> = {},
 ) =>
-  post<T.EvalSuiteRunResponse>(
-    c,
-    kbP(id, `/eval-suites/${e(suiteId)}/run`),
-    b,
-    { clear: b.save !== false },
+  api(c).livex.runEvalSuite(
+    { params: { kbId: id, suiteId }, body: b },
+    { context: { clear: b.save !== false } },
   );
 
-export const listPages = kbAll<T.OkfPageSummary>("/pages", "pages");
-export const getPageContent = (c: C, id: S, path: S) =>
-  get<T.PageContentResponse>(c, kbP(id, `/pages/content${rawQs({ path })}`));
+export const listPages = async (c: C, id: S) => {
+  const client = api(c);
+  return (
+    await collectPages(async (page, pageSize) =>
+      unwrapItems<T.OkfPageSummary>(
+        unwrap200(
+          await client.cachedKbRead.pages({
+            params: { kbId: id },
+            query: { page, pageSize },
+          }),
+        ),
+        "pages",
+      ),
+    )
+  ).items;
+};
+export const getPageContent = async (
+  c: C,
+  id: S,
+  path: S,
+): Promise<T.PageContentResponse> =>
+  unwrap200(
+    await api(c).kbs.getPageContent({ params: { kbId: id }, query: { path } }),
+  );
 export const verifyPage = (c: C, id: S, b: T.VerifyPageInput & { page: S }) =>
-  post<T.VerifyPageResponse>(
-    c,
-    kbP(id, "/pages/verify"),
-    { ...b, path: b.page },
-    { clear: true },
+  api(c).kbs.verifyPage(
+    { params: { kbId: id }, body: { ...b, path: b.page } },
+    { context: { clear: true } },
   );
 export const migrateOkfV03 = (c: C, id: S, b: T.MigrateOkfV03Input = {}) =>
-  post<T.MigrateOkfV03Response>(c, kbP(id, "/migrate-v03"), b, {
-    clear: !b.dryRun,
-  });
+  api(c).kbs.migrateV03(
+    { params: { kbId: id }, body: b },
+    { context: { clear: !b.dryRun } },
+  );
 export const sharePattern = (c: C, id: S, b: T.SharePatternInput) =>
-  post<T.SharePatternResponse>(c, kbP(id, "/patterns/share"), b, {
-    clear: !b.dryRun,
-  });
+  api(c).kbs.sharePattern(
+    { params: { kbId: id }, body: b },
+    { context: { clear: !b.dryRun } },
+  );
 export const pullPatterns = (c: C, id: S, b: T.PullPatternsInput) =>
-  post<T.PullPatternsResponse>(c, kbP(id, "/patterns/pull"), b, {
-    clear: !b.dryRun,
-  });
-export const getPageHistory = (c: C, id: S, path: S) =>
-  reqL<T.PageRevision>(
-    c,
-    "GET",
-    kbP(id, `/pages/history${rawQs({ path })}`),
+  api(c).kbs.pullPatterns(
+    { params: { kbId: id }, body: b },
+    { context: { clear: !b.dryRun } },
+  );
+export const getPageHistory = async (c: C, id: S, path: S) =>
+  unwrapList<T.PageRevision>(
+    await api(c).kbs.getPageHistory({ params: { kbId: id }, query: { path } }),
     "revisions",
   );
-export const getPageDiff = (c: C, id: S, path: S, from: S, to: S) =>
-  rk<T.PageDiff>(
-    c,
-    "GET",
-    kbP(id, `/pages/diff${rawQs({ path, from, to })}`),
+export const getPageDiff = async (c: C, id: S, path: S, from: S, to: S) =>
+  unwrapKey<T.PageDiff>(
+    await api(c).kbs.getPageDiff({
+      params: { kbId: id },
+      query: { path, from, to },
+    }),
     "diff",
   );
-export const getKbActivity = kbGet<T.KbActivity>("/activity");
-export const getPageLinks = kbGet<{
+export const getKbActivity = (c: C, id: S) =>
+  api(c).kbs.getActivity({ params: { kbId: id } });
+export const getPageLinks = async (
+  c: C,
+  id: S,
+): Promise<{
   nodes: Pick<T.WikiNode, "id" | "title" | "links" | "backlinks">[];
-}>("/graph?view=links");
-export const getClaimIssues = kbGet<{ issues: T.GroundingIssue[] }>(
-  "/claims?view=issues",
-);
-export const getGraph = kbGet<T.WikiGraph>("/graph");
-export const getClaims = kbGet<T.KbClaimsResponse>("/claims");
-export const exportOkf = kbGet<T.ExportOkfBundleResponse>("/export/okf");
-export const lintKnowledgeBase = kbGet<T.OkfLintReportResponse>("/lint");
-export const runFactSweep = (c: C, id: S, b: T.FactSweepInput) =>
-  post<T.FactSweepResponse>(c, kbP(id, "/facts/sweep"), b, {
-    clear: Boolean(b.applyAsProposals),
-  });
-
-export const listSources = kbAll<T.DataSource>("/sources", "sources");
-export const listRawFiles = kbGet<{ files: { path: string; title: string }[] }>(
-  "/raw-files",
-);
-export const getSourceContent = (c: C, k: S, id: S) =>
-  get<{ source: T.DataSource; markdown: string; untrusted: true }>(
-    c,
-    kbP(k, `/sources/${e(id)}/content`),
+}> => {
+  const body = unwrap200(
+    await api(c).cachedKbRead.graph({
+      params: { kbId: id },
+      query: { view: "links" },
+    }),
   );
-export const listSourceChunks = (c: C, k: S, id: S, o: Pg & { q?: S } = {}) =>
-  get<T.SourceChunkListResponse>(c, kbP(k, `/sources/${e(id)}/chunks${qs(o)}`));
-export const listJobs = kbAll<T.CompileJob>("/jobs", "jobs");
+  return { nodes: body.nodes };
+};
+export const getClaimIssues = async (c: C, id: S) => {
+  const body = await api(c).kbs.getClaims({
+    params: { kbId: id },
+    query: { view: "issues" },
+  });
+  return { issues: body.issues };
+};
+export const getGraph = async (c: C, id: S): Promise<T.WikiGraph> => {
+  const body = unwrap200(
+    await api(c).cachedKbRead.graph({ params: { kbId: id } }),
+  );
+  if (!("edges" in body)) {
+    throw new ApiClientError(500, "Unexpected compact graph response");
+  }
+  return body;
+};
+export const getClaims = async (c: C, id: S): Promise<T.KbClaimsResponse> => {
+  const body = await api(c).kbs.getClaims({ params: { kbId: id } });
+  return "pages" in body ? body : { pages: [], issues: body.issues };
+};
+export const exportOkf = async (c: C, id: S) =>
+  unwrap200(await api(c).kbs.exportOkf({ params: { kbId: id } }));
+export const lintKnowledgeBase = async (c: C, id: S) =>
+  unwrap200(await api(c).cachedKbRead.lint({ params: { kbId: id } }));
+export const runFactSweep = async (c: C, id: S, b: T.FactSweepInput) =>
+  (
+    await api(c).kbs.runFactSweep(
+      { params: { kbId: id }, body: b },
+      { context: { clear: Boolean(b.applyAsProposals) } },
+    )
+  ).body;
+
+export const listSources = async (c: C, id: S) => {
+  const client = api(c);
+  return (
+    await collectPages(async (page, pageSize) =>
+      unwrapItems<T.DataSource>(
+        await client.kbs.listSources({
+          params: { kbId: id },
+          query: { page, pageSize },
+        }),
+        "sources",
+      ),
+    )
+  ).items;
+};
+export const listRawFiles = (c: C, id: S) =>
+  api(c).kbs.listRawFiles({ params: { kbId: id } });
+export const getSourceContent = (c: C, k: S, id: S) =>
+  api(c).kbs.getSourceContent({ params: { kbId: k, sourceId: id } });
+export const listSourceChunks = async (
+  c: C,
+  k: S,
+  id: S,
+  o: Pg & { q?: S } = {},
+) => {
+  const res = await api(c).kbs.listSourceChunks({
+    params: { kbId: k, sourceId: id },
+    query: toPgQuery(o),
+  });
+  return {
+    source: res.source,
+    chunks: res.chunks.map((ch) => ({
+      ...ch,
+      metadata: ch.metadata ? parseChunkMetadata(ch.metadata) : undefined,
+    })),
+    pagination: res.pagination,
+  };
+};
 export const listJobsWithTotal = async (c: C, id: S) => {
-  const { items: jobs, total } = await allPWithTotal<T.CompileJob>(
-    c,
-    kbP(id, "/jobs"),
-    "jobs",
+  const client = api(c);
+  const { items: jobs, total } = await collectPages(async (page, pageSize) =>
+    unwrapItems<T.CompileJob>(
+      await client.kbs.listJobs({
+        params: { kbId: id },
+        query: { page, pageSize },
+      }),
+      "jobs",
+    ),
   );
   return { jobs, total };
 };
-export const listJobsPage = (c: C, id: S, o: Pg = {}) =>
-  getP<"jobs", T.CompileJob>(
-    c,
-    kbP(id, `/jobs${qs({ page: o.page ?? 1, pageSize: o.pageSize ?? 1 })}`),
+export const listJobs = async (c: C, id: S) =>
+  (await listJobsWithTotal(c, id)).jobs;
+export const listJobsPage = async (c: C, id: S, o: Pg = {}) =>
+  unwrapPaginated(
+    await api(c).kbs.listJobs({
+      params: { kbId: id },
+      query: {
+        page: String(o.page ?? 1),
+        pageSize: String(o.pageSize ?? 1),
+      },
+    }),
     "jobs",
   );
-export const getJob = (c: C, id: S) =>
-  rk<T.CompileJob>(c, "GET", `/api/v1/jobs/${e(id)}`, "job");
+export const getJob = async (c: C, id: S) =>
+  unwrapKey<T.CompileJob>(
+    await api(c).retrieval.getCompileJob({ params: { jobId: id } }),
+    "job",
+  );
 
 export const searchKb = (
   c: C,
@@ -677,20 +1192,20 @@ export const searchKb = (
     signal?: AbortSignal;
   },
 ) =>
-  post<T.KbSearchResponse>(
-    c,
-    "/api/v1/search",
+  api(c).retrieval.search(
     {
-      query,
-      mode,
-      trust,
-      limit,
-      ...(expandHops !== undefined && { expandHops }),
-      ...(includeRaw !== undefined && { includeRaw }),
-      ...(workspaceId && { workspaceId }),
-      ...(kbId && { kbId, kbIds: [kbId] }),
+      body: {
+        query,
+        mode,
+        trust,
+        limit,
+        ...(expandHops !== undefined && { expandHops }),
+        ...(includeRaw !== undefined && { includeRaw }),
+        ...(workspaceId && { workspaceId }),
+        ...(kbId && { kbId, kbIds: [kbId] }),
+      },
     },
-    { signal },
+    signal ? { signal } : undefined,
   );
 export const readKbSections = (
   c: C,
@@ -705,74 +1220,118 @@ export const readKbSections = (
     signal?: AbortSignal;
   },
 ) =>
-  post<T.KbReadResponse>(
-    c,
-    "/api/v1/read",
-    { ...p, includeProvenance: p.includeProvenance ?? true },
-    { signal },
+  api(c).retrieval.read(
+    { body: { ...p, includeProvenance: p.includeProvenance ?? true } },
+    signal ? { signal } : undefined,
   );
 export const getChatEndpointConfig = (c: C) => ({
-  api: `${baseUrl(c)}/api/v1/chat`,
+  api: `${baseUrl(c)}${CHAT_PATH}`,
   headers: authHeaders(c),
 });
 
-export const listChatSessions = (
+export const listChatSessions = async (
   c: C,
   id: S,
   o: Pg & { q?: S; kbId?: S } = {},
-) =>
-  getP<"sessions", T.ChatSession>(
-    c,
-    wsP(id, `/chat/sessions${qs(o)}`),
+) => {
+  const kbId = optStr(o.kbId);
+  const query = {
+    ...toPgQuery(o),
+    ...(kbId ? { kbId } : {}),
+  };
+  return unwrapPaginated(
+    await api(c).chat.listSessions({
+      params: { wsId: id },
+      query: Object.keys(query).length ? query : undefined,
+    }),
     "sessions",
   );
+};
 export const getChatSession = (c: C, id: S) =>
-  get<T.ChatSessionDetailResponse>(c, chatP(`sessions/${e(id)}`));
-export const updateChatSession = (c: C, id: S, b: T.UpdateChatSessionInput) =>
-  patchK<T.ChatSession>(c, chatP(`sessions/${e(id)}`), "session", b);
-export const deleteChatSession = (c: C, id: S) =>
-  del(c, chatP(`sessions/${e(id)}`));
+  api(c).chat.getSession({ params: { sessionId: id } });
+export const updateChatSession = async (
+  c: C,
+  id: S,
+  b: T.UpdateChatSessionInput,
+) =>
+  unwrapKey<T.ChatSession>(
+    await api(c).chat.updateSession({ params: { sessionId: id }, body: b }),
+    "session",
+  );
+export const deleteChatSession = async (c: C, id: S) => {
+  await api(c).chat.deleteSession({ params: { sessionId: id } });
+};
 export const importChatSessions = (c: C, id: S, b: T.ImportChatSessionsInput) =>
-  post<T.ImportChatSessionsResponse>(c, wsP(id, "/chat/sessions/import"), b);
+  api(c).chat.importSessions({ params: { wsId: id }, body: b });
 export const createChatShare = (c: C, id: S, b: T.ShareChatSessionInput = {}) =>
-  post<T.ShareChatSessionResponse>(c, chatP(`sessions/${e(id)}/share`), b);
-export const revokeChatShare = (c: C, id: S) =>
-  del(c, chatP(`sessions/${e(id)}/share`));
+  api(c).chat.shareSession({ params: { sessionId: id }, body: b });
+export const revokeChatShare = async (c: C, id: S) => {
+  await api(c).chat.revokeSessionShare({ params: { sessionId: id } });
+};
 export const getSharedChatSession = (c: C, t: S) =>
-  get<T.SharedChatSessionResponse>(c, chatP(`shared/${e(t)}`));
-export const submitChatFeedback = (c: C, id: S, b: T.SubmitChatFeedbackInput) =>
-  postK<T.ChatFeedback>(c, chatP(`messages/${e(id)}/feedback`), "feedback", b);
-export const getKbQaProfile = kbGet<T.KbQaProfileResponse>("/qa-profile");
+  api(c).chat.getSharedSession({ params: { shareToken: t } });
+export const submitChatFeedback = async (
+  c: C,
+  id: S,
+  b: T.SubmitChatFeedbackInput,
+) =>
+  unwrapKey<T.ChatFeedback>(
+    await api(c).chat.submitMessageFeedback({
+      params: { messageId: id },
+      body: b,
+    }),
+    "feedback",
+  );
+export const getKbQaProfile = (c: C, id: S) =>
+  api(c).kbs.getQaProfile({ params: { kbId: id } });
 export const listKnowledgeRequests = (
   c: C,
   id: S,
   o: Pg & { scope?: "team" | "mine"; status?: T.RequestStatus; q?: S } = {},
-) => get<T.KnowledgeRequestList>(c, kbP(id, `/requests${qs(o)}`));
-export const getKnowledgeRequest = (
+) => {
+  const query = {
+    ...toPgQuery(o),
+    ...(o.scope ? { scope: o.scope } : {}),
+    ...(o.status ? { status: o.status } : {}),
+  };
+  return api(c).kbs.listRequests({
+    params: { kbId: id },
+    query: Object.keys(query).length ? query : undefined,
+  });
+};
+export const getKnowledgeRequest = async (
   c: C,
   kbId: S,
   requestId: S,
   scope?: "mine" | "team",
 ) =>
-  rk<T.KnowledgeRequest>(
-    c,
-    "GET",
-    kbP(kbId, `/requests/${e(requestId)}${qs({ scope })}`),
+  unwrapKey<T.KnowledgeRequest>(
+    await api(c).kbs.getRequest({
+      params: { kbId, requestId },
+      ...(scope ? { query: { scope } } : {}),
+    }),
     "request",
   );
-export const submitKnowledgeRequest = kbPostK<
-  T.KnowledgeRequest,
-  { question: S }
->("/requests", "request");
-export const replyToRequest = (c: C, id: S, rid: S, b: T.ReplyToRequestInput) =>
-  postK<T.KnowledgeRequest>(
-    c,
-    kbP(id, `/requests/${e(rid)}/reply`),
+export const submitKnowledgeRequest = async (c: C, id: S, b: { question: S }) =>
+  unwrapKey<T.KnowledgeRequest>(
+    await api(c).kbs.createRequest({ params: { kbId: id }, body: b }),
     "request",
-    b,
+  );
+export const replyToRequest = async (
+  c: C,
+  id: S,
+  rid: S,
+  b: T.ReplyToRequestInput,
+) =>
+  unwrapKey<T.KnowledgeRequest>(
+    await api(c).kbs.replyToRequest({
+      params: { kbId: id, requestId: rid },
+      body: b,
+    }),
+    "request",
   );
 
-export const listKbFeedback = (
+export const listKbFeedback = async (
   c: C,
   id: S,
   o: Pg & {
@@ -781,22 +1340,51 @@ export const listKbFeedback = (
     rating?: T.ChatFeedbackRating;
     q?: S;
   } = {},
+) => {
+  const feedbackId = optStr(o.feedbackId);
+  const query = {
+    ...toPgQuery(o),
+    ...(o.status ? { status: o.status } : {}),
+    ...(feedbackId ? { feedbackId } : {}),
+    ...(o.rating ? { rating: o.rating } : {}),
+  };
+  return unwrapPaginated(
+    await api(c).chat.listKbFeedback({
+      params: { kbId: id },
+      query: Object.keys(query).length ? query : undefined,
+    }),
+    "feedback",
+  );
+};
+export const updateKbFeedback = async (
+  c: C,
+  kb: S,
+  id: S,
+  b: T.UpdateChatFeedbackGovernanceInput,
 ) =>
-  getP<"feedback", T.ChatFeedback>(c, kbP(id, `/feedback${qs(o)}`), "feedback");
-export const updateKbFeedback = kbPatchK<
-  T.ChatFeedback,
-  T.UpdateChatFeedbackGovernanceInput
->("/feedback", "feedback");
+  unwrapKey<T.ChatFeedback>(
+    await api(c).chat.updateKbFeedbackGovernance({
+      params: { kbId: kb, feedbackId: id },
+      body: b,
+    }),
+    "feedback",
+  );
 
 export async function listKbProposals(
   c: C,
   id: S,
   p: Pg & { status?: T.KbProposalStatus | "all"; q?: S } = {},
 ): Promise<T.KbProposalListResponse> {
-  const d = await get<T.KbProposalListResponse | T.KbProposal[]>(
+  const query = {
+    ...toPgQuery(p),
+    ...(p.status ? { status: p.status } : {}),
+  };
+  const d: T.KbProposalListResponse | T.KbProposal[] = await api(
     c,
-    kbP(id, `/proposals${qs(p)}`),
-  );
+  ).kbs.listProposals({
+    params: { kbId: id },
+    query: Object.keys(query).length ? query : undefined,
+  });
   const items = Array.isArray(d) ? d : (d.items ?? []);
   return {
     items,
@@ -806,61 +1394,96 @@ export async function listKbProposals(
       items.filter((i) => i.status === "open").length,
   };
 }
-export const getKbProposal = (c: C, k: S, id: S) =>
-  rk<T.KbProposal>(c, "GET", kbP(k, `/proposals/${e(id)}`), "proposal");
-export const approveKbProposal = (
+export const getKbProposal = async (c: C, k: S, id: S) =>
+  unwrapKey<T.KbProposal>(
+    await api(c).kbs.getProposal({ params: { kbId: k, proposalId: id } }),
+    "proposal",
+  );
+export const approveKbProposal = async (
   c: C,
   k: S,
   id: S,
   b: T.ReviewProposalInput = {},
 ) =>
-  postK<T.KbProposal>(c, kbP(k, `/proposals/${e(id)}/approve`), "proposal", b);
-export const rejectKbProposal = (
+  unwrapKey<T.KbProposal>(
+    await api(c).kbs.approveProposal({
+      params: { kbId: k, proposalId: id },
+      body: b,
+    }),
+    "proposal",
+  );
+export const rejectKbProposal = async (
   c: C,
   k: S,
   id: S,
   b: T.ReviewProposalInput = {},
 ) =>
-  postK<T.KbProposal>(c, kbP(k, `/proposals/${e(id)}/reject`), "proposal", b);
+  unwrapKey<T.KbProposal>(
+    await api(c).kbs.rejectProposal({
+      params: { kbId: k, proposalId: id },
+      body: b,
+    }),
+    "proposal",
+  );
 export const rebaseProposal = (c: C, k: S, id: S) =>
-  post<T.RebaseProposalResult>(
-    c,
-    kbP(k, `/proposals/${e(id)}/rebase`),
-    {},
-    { clear: true },
+  api(c).livex.rebaseProposal(
+    { params: { kbId: k, proposalId: id } },
+    { context: { clear: true } },
   );
 
-export const listSyncConnections = (c: C, id: S, o: Pg & { q?: string } = {}) =>
-  getP<"connections", T.ExternalSyncConnection>(
-    c,
-    kbP(id, `/sync-connections${qs(o)}`),
+export const listSyncConnections = async (
+  c: C,
+  id: S,
+  o: Pg & { q?: string } = {},
+) =>
+  unwrapPaginated(
+    await api(c).sync.listConnections({
+      params: { kbId: id },
+      query: toPgQuery(o),
+    }),
     "connections",
   );
-export const listSyncLogs = (c: C, k: S, id: S, o: Pg = {}) =>
-  getP<"logs", T.SyncRunLog>(
-    c,
-    kbP(k, `/sync-connections/${e(id)}/logs${qs(o)}`),
+export const listSyncLogs = async (c: C, k: S, id: S, o: Pg = {}) =>
+  unwrapPaginated(
+    await api(c).sync.listRunLogs({
+      params: { kbId: k, connId: id },
+      query: toPgQuery(o),
+    }),
     "logs",
   );
 export const listProvisioningOperations = (
   c: C,
   wsId: S,
   opts: Pg & { kbId?: S; connectionId?: S } = {},
-) =>
-  get<T.ProvisioningOperationListResponse>(
-    c,
-    wsP(wsId, `/sync/operations${qs(opts)}`),
-  );
+) => {
+  const kbId = optStr(opts.kbId);
+  const connectionId = optStr(opts.connectionId);
+  const query = {
+    ...toPgQuery(opts),
+    ...(kbId ? { kbId } : {}),
+    ...(connectionId ? { connectionId } : {}),
+  };
+  return api(c).sync.listProvisioningOperations({
+    params: { wsId },
+    query: Object.keys(query).length ? query : undefined,
+  });
+};
 
 export async function listKbFaqs(
   c: C,
   id: S,
   p: Pg & { q?: S; enabledOnly?: boolean } = {},
 ): Promise<T.KbFaqListResponse> {
-  const d = await get<T.KbFaqListResponse | T.KbFaq[]>(
-    c,
-    kbP(id, `/faqs${qs(p)}`),
-  );
+  const query = {
+    ...toPgQuery(p),
+    ...(p.enabledOnly !== undefined
+      ? { enabledOnly: String(p.enabledOnly) }
+      : {}),
+  };
+  const d: T.KbFaqListResponse | T.KbFaq[] = await api(c).kbs.listFaqs({
+    params: { kbId: id },
+    query: Object.keys(query).length ? query : undefined,
+  });
   if (!Array.isArray(d))
     return { items: d.items ?? [], pagination: d.pagination };
   return {
@@ -876,27 +1499,35 @@ export async function listKbFaqs(
     },
   };
 }
-export const createKbFaq = kbPostK<T.KbFaq, T.CreateKbFaqInput>("/faqs", "faq");
-export const updateKbFaq = kbPatchK<T.KbFaq, T.UpdateKbFaqInput>(
-  "/faqs",
-  "faq",
-);
-export const deleteKbFaq = (c: C, k: S, id: S) =>
-  del(c, kbP(k, `/faqs/${e(id)}`));
+export const createKbFaq = async (c: C, id: S, b: T.CreateKbFaqInput) =>
+  unwrapKey<T.KbFaq>(
+    await api(c).kbs.createFaq({ params: { kbId: id }, body: b }),
+    "faq",
+  );
+export const updateKbFaq = async (c: C, kb: S, id: S, b: T.UpdateKbFaqInput) =>
+  unwrapKey<T.KbFaq>(
+    await api(c).kbs.updateFaq({ params: { kbId: kb, faqId: id }, body: b }),
+    "faq",
+  );
+export const deleteKbFaq = async (c: C, k: S, id: S) => {
+  await api(c).kbs.deleteFaq({ params: { kbId: k, faqId: id } });
+};
 export async function createKbFaqFromFeedback(
   c: C,
   id: S,
   b: T.CreateKbFaqFromFeedbackInput,
 ) {
-  const d = await post<
-    { faq?: T.KbFaq; feedback?: T.ChatFeedback } & Partial<T.KbFaq>
-  >(c, kbP(id, "/faqs/from-feedback"), b);
+  const d = (await api(c).kbs.createFaqFromFeedback({
+    params: { kbId: id },
+    body: b,
+  })) as { faq?: T.KbFaq; feedback?: T.ChatFeedback } & Partial<T.KbFaq>;
   return { faq: d.faq ?? (d as T.KbFaq), feedback: d.feedback };
 }
-export const getWorkspaceUsage = (c: C, id: S, days = 30) =>
-  rk<T.WorkspaceUsageSummary>(
-    c,
-    "GET",
-    wsP(id, `/usage${qs({ days })}`),
+export const getWorkspaceUsage = async (c: C, id: S, days = 30) =>
+  unwrapKey<T.WorkspaceUsageSummary>(
+    await api(c).workspaces.usage({
+      params: { wsId: id },
+      query: { days: String(days) },
+    }),
     "usage",
   );
