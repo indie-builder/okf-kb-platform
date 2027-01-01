@@ -13,7 +13,7 @@ import {
 import { copyText, type NotifyFn } from "./qa-helpers";
 
 const CROSS =
-  "h-7 gap-1 rounded-[7px] px-2 text-xs font-medium text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]";
+  "h-7 gap-1 rounded-[7px] px-2 text-xs font-medium text-muted-foreground hover:bg-surface-hover hover:text-foreground";
 
 export function KbAdaptiveHeaderBar(p: {
   workspaceId: string;
@@ -81,7 +81,7 @@ export function KbAdaptiveHeaderBar(p: {
 
   return (
     <>
-      <header className="flex min-h-[52px] shrink-0 items-center justify-between gap-3 border-b border-[#E4E6EB] bg-white px-4">
+      <header className="flex min-h-[52px] shrink-0 items-center justify-between gap-3 border-b border-border bg-surface px-4">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {iconBtn(
             I.PanelLeft,
@@ -91,7 +91,7 @@ export function KbAdaptiveHeaderBar(p: {
           )}
           <h1
             title={title}
-            className={`m-0 min-w-0 flex-1 truncate tracking-[-0.015em] text-[#0F0F10] ${p.activeSession ? "text-[14px] font-medium" : "text-[14.5px] font-semibold"}`}
+            className={`m-0 min-w-0 flex-1 truncate tracking-[-0.015em] text-foreground ${p.activeSession ? "text-[14px] font-medium" : "text-[14.5px] font-semibold"}`}
           >
             {title}
           </h1>
@@ -131,7 +131,7 @@ export function KbAdaptiveHeaderBar(p: {
               "end",
               <DropdownMenuTrigger
                 aria-label="更多会话操作"
-                className="size-7 rounded-[7px] text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]"
+                className="size-7 rounded-[7px] text-muted-foreground hover:bg-surface-hover hover:text-foreground"
               >
                 <I.MoreHorizontal size={15} aria-hidden />
               </DropdownMenuTrigger>,
@@ -155,21 +155,21 @@ export function KbAdaptiveHeaderBar(p: {
         "关闭分享弹窗",
         shareUrl ? (
           <div className="flex flex-col gap-3">
-            <div className="flex items-center gap-1.5 rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] px-2.5 py-1.5">
+            <div className="flex items-center gap-1.5 rounded-[8px] border border-border bg-surface-subtle px-2.5 py-1.5">
               <code
                 title={shareUrl}
-                className="min-w-0 flex-1 truncate font-mono text-xs text-[#474B54]"
+                className="min-w-0 flex-1 truncate font-mono text-xs text-text-secondary"
               >
                 {shareUrl}
               </code>
               <Button
                 variant="outline"
                 size="xs"
-                className="min-w-[76px] shrink-0 justify-center bg-white"
+                className="min-w-[76px] shrink-0 justify-center bg-surface"
                 onClick={() => void copyShare()}
               >
                 {copied ? (
-                  <I.Check size={12} className="text-[#007A33]" aria-hidden />
+                  <I.Check size={12} className="text-ok" aria-hidden />
                 ) : (
                   <I.Copy size={12} aria-hidden />
                 )}
@@ -180,7 +180,7 @@ export function KbAdaptiveHeaderBar(p: {
               <Button
                 variant="outline"
                 size="xs"
-                className="border-[#FECDCA] text-[#B42318] hover:bg-[#FEF3F2]"
+                className="border-err-border text-err hover:bg-err-bg"
                 onClick={() => setConfirmRevoke(true)}
               >
                 <I.Unlink2 size={12} aria-hidden />

@@ -71,10 +71,10 @@ export function KbAdaptiveEmptyHero(p: {
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-[740px] flex-col gap-6 py-12 max-[860px]:py-6">
         <div className="space-y-2 px-6 max-[860px]:px-4">
-          <h2 className="m-0 text-2xl leading-tight font-semibold tracking-tight text-[#0F0F10]">
+          <h2 className="m-0 text-2xl leading-tight font-semibold tracking-tight text-foreground">
             {!p.kbs.length ? "工作区中还没有知识库" : header}
           </h2>
-          <p className="m-0 text-[13.5px] leading-relaxed text-[#5C626E]">
+          <p className="m-0 text-[13.5px] leading-relaxed text-muted-foreground">
             {!p.kbs.length
               ? "通过 CLI 或 MCP（kb_sync_provision）接入外部仓库、飞书或网页文档，系统会自动建库并编译知识。"
               : empty
@@ -84,37 +84,41 @@ export function KbAdaptiveEmptyHero(p: {
                 : detail}
           </p>
           {!p.kbs.length && (
-            <div className="mt-2 flex flex-col gap-1.5 rounded-[9px] border border-[#E4E6EB] bg-[#FAFBFD] p-3">
+            <div className="mt-2 flex flex-col gap-1.5 rounded-[9px] border border-border bg-surface-subtle p-3">
               <div className="flex flex-wrap items-center gap-2">
                 <Terminal
                   size={14}
-                  className="shrink-0 text-[#5C626E]"
+                  className="shrink-0 text-muted-foreground"
                   aria-hidden
                 />
-                <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[12.5px] text-[#0F0F10] select-all">
+                <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[12.5px] text-foreground select-all">
                   {provisionCmd}
                 </code>
                 <Button
                   size="xs"
                   variant="outline"
-                  className="h-7 shrink-0 gap-1.5 bg-white px-2.5 text-[12px]"
+                  className="h-7 shrink-0 gap-1.5 bg-surface px-2.5 text-[12px]"
                   onClick={() => void onCopyCmd()}
                 >
                   {copied ? (
-                    <Check size={12} className="text-[#007A33]" aria-hidden />
+                    <Check size={12} className="text-ok" aria-hidden />
                   ) : (
-                    <Copy size={12} className="text-[#5C626E]" aria-hidden />
+                    <Copy
+                      size={12}
+                      className="text-muted-foreground"
+                      aria-hidden
+                    />
                   )}
                   {copied ? "已复制" : "复制命令"}
                 </Button>
               </div>
-              <p className="m-0 text-[12px] leading-relaxed text-[#5C626E]">
+              <p className="m-0 text-[12px] leading-relaxed text-muted-foreground">
                 也支持{" "}
-                <code className="rounded-[4px] border border-[#E4E6EB] bg-white px-1 py-0.5 font-mono text-[11.5px] text-[#0F0F10]">
+                <code className="rounded-[4px] border border-border bg-surface px-1 py-0.5 font-mono text-[11.5px] text-foreground">
                   {webCrawlCmd}
                 </code>{" "}
                 或 MCP 工具{" "}
-                <code className="rounded-[4px] border border-[#E4E6EB] bg-white px-1 py-0.5 font-mono text-[11.5px] text-[#0F0F10]">
+                <code className="rounded-[4px] border border-border bg-surface px-1 py-0.5 font-mono text-[11.5px] text-foreground">
                   kb_sync_provision
                 </code>
                 。
@@ -151,28 +155,28 @@ export function KbAdaptiveEmptyHero(p: {
           <div className="space-y-7 px-6 max-[860px]:px-4">
             {p.faqs.length > 0 && (
               <section>
-                <h3 className="mb-2 text-[13.5px] font-semibold text-[#0F0F10]">
+                <h3 className="mb-2 text-[13.5px] font-semibold text-foreground">
                   常见问题
                 </h3>
-                <div className="divide-y divide-[#ECEEF2] border-y border-[#E4E6EB]">
+                <div className="divide-y divide-border-subtle border-y border-border">
                   {p.faqs.map((item) => (
                     <details key={item.id} className="group">
-                      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 py-3 text-[14px] font-medium text-[#0F0F10] hover:text-[#1D63DF]">
+                      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 py-3 text-[14px] font-medium text-foreground hover:text-accent-foreground">
                         {item.question}
                         <ChevronDown
                           size={14}
-                          className="shrink-0 text-[#5C626E] group-open:rotate-180"
+                          className="shrink-0 text-muted-foreground group-open:rotate-180"
                           aria-hidden
                         />
                       </summary>
-                      <p className="m-0 pb-3 text-[13.5px] leading-relaxed break-words whitespace-pre-wrap text-[#474B54]">
+                      <p className="m-0 pb-3 text-[13.5px] leading-relaxed break-words whitespace-pre-wrap text-text-secondary">
                         {item.answer}
                       </p>
                       {item.sourcePage && (
                         <Button
                           size="xs"
                           variant="link"
-                          className="mb-3 px-0 text-[#1D63DF]"
+                          className="mb-3 px-0 text-accent-foreground"
                           onClick={() => p.onOpenPage(kb.id, item.sourcePage!)}
                         >
                           <BookOpen size={13} aria-hidden />
@@ -186,21 +190,21 @@ export function KbAdaptiveEmptyHero(p: {
             )}
             {prompts.length > 0 && (
               <section>
-                <h3 className="mb-2 text-[13.5px] font-semibold text-[#0F0F10]">
+                <h3 className="mb-2 text-[13.5px] font-semibold text-foreground">
                   推荐提问
                 </h3>
-                <div className="divide-y divide-[#ECEEF2] border-y border-[#E4E6EB]">
+                <div className="divide-y divide-border-subtle border-y border-border">
                   {prompts.map((prompt) => (
                     <Button
                       key={prompt}
                       variant="ghost"
-                      className="h-auto w-full justify-between gap-3 rounded-none px-1 py-3 text-left text-[13.5px] leading-relaxed font-normal whitespace-normal text-[#474B54] hover:bg-[#FAFBFD] hover:text-[#1D63DF]"
+                      className="h-auto w-full justify-between gap-3 rounded-none px-1 py-3 text-left text-[13.5px] leading-relaxed font-normal whitespace-normal text-text-secondary hover:bg-surface-subtle hover:text-accent-foreground"
                       onClick={() => p.onSelectPrompt(prompt)}
                     >
                       {prompt}
                       <CornerDownLeft
                         size={14}
-                        className="shrink-0 text-[#5C626E]"
+                        className="shrink-0 text-muted-foreground"
                         aria-hidden
                       />
                     </Button>
@@ -212,33 +216,35 @@ export function KbAdaptiveEmptyHero(p: {
         )}
         {!kb && p.kbs.length > 0 && (
           <section className="px-6 max-[860px]:px-4">
-            <h3 className="mb-2 text-[13.5px] font-semibold text-[#0F0F10]">
+            <h3 className="mb-2 text-[13.5px] font-semibold text-foreground">
               限定到一个知识库
             </h3>
-            <div className="divide-y divide-[#ECEEF2] border-y border-[#E4E6EB]">
+            <div className="divide-y divide-border-subtle border-y border-border">
               {p.kbs.map((item) => (
                 <Button
                   key={item.id}
                   variant="ghost"
-                  className="h-auto w-full justify-start gap-3 rounded-none px-1 py-3.5 text-left text-[#0F0F10] hover:bg-[#FAFBFD]"
+                  className="h-auto w-full justify-start gap-3 rounded-none px-1 py-3.5 text-left text-foreground hover:bg-surface-subtle"
                   onClick={() => p.onFocusKb(item.id)}
                 >
                   <KbModeIcon
                     mode={item.mode === "code" ? "code" : "docs"}
                     size={16}
                     className={
-                      item.mode === "code" ? "text-[#1D63DF]" : "text-[#5C626E]"
+                      item.mode === "code"
+                        ? "text-accent-foreground"
+                        : "text-muted-foreground"
                     }
                   />
                   <span className="min-w-0 flex-1 truncate text-[14px]">
                     {item.name}
                   </span>
-                  <span className="text-xs font-normal tabular-nums text-[#5C626E]">
+                  <span className="text-xs font-normal tabular-nums text-muted-foreground">
                     {item.pageCount ?? 0} 篇文档
                   </span>
                   <ArrowUpRight
                     size={14}
-                    className="text-[#5C626E]"
+                    className="text-muted-foreground"
                     aria-hidden
                   />
                 </Button>

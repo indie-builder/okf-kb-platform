@@ -243,19 +243,19 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
     mcpOnly = false,
   ) => (
     <div className={`flex flex-col gap-2 px-3.5 py-2.5 text-xs ${Q.CLS.box}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[#474B54]">
-        <span className="inline-flex items-center gap-1.5 font-medium text-[#0F0F10]">
-          <Terminal size={12} className="text-[#5C626E]" aria-hidden />
+      <div className="flex flex-wrap items-center justify-between gap-2 text-text-secondary">
+        <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+          <Terminal size={12} className="text-muted-foreground" aria-hidden />
           {mcpOnly ? (
             <>
               已配置自定义脱敏规则，请使用 MCP（
-              <code className="font-mono text-[#0F0F10]">{mcpTool}</code>
+              <code className="font-mono text-foreground">{mcpTool}</code>
               ）执行写入
             </>
           ) : (
             <>
               实际写入请使用 CLI 或 MCP（
-              <code className="font-mono text-[#0F0F10]">{mcpTool}</code>）
+              <code className="font-mono text-foreground">{mcpTool}</code>）
             </>
           )}
         </span>
@@ -263,7 +263,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
           type="button"
           variant="outline"
           size="xs"
-          className="h-6 bg-white"
+          className="h-6 bg-surface"
           onClick={() =>
             copyValue(
               key,
@@ -273,7 +273,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
           }
         >
           {copiedKey === key ? (
-            <Check size={11} className="text-[#007A33]" aria-hidden />
+            <Check size={11} className="text-ok" aria-hidden />
           ) : (
             <Copy size={11} aria-hidden />
           )}
@@ -285,15 +285,15 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
         </Button>
       </div>
       {mcpOnly ? (
-        <pre className="m-0 max-h-[220px] overflow-auto rounded-[6px] border border-[#E4E6EB] bg-white px-2.5 py-2 font-mono text-xs leading-relaxed text-[#0F0F10] select-all">
+        <pre className="m-0 max-h-[220px] overflow-auto rounded-[6px] border border-border bg-surface px-2.5 py-2 font-mono text-xs leading-relaxed text-foreground select-all">
           {cmd}
         </pre>
       ) : (
-        <code className="overflow-x-auto whitespace-nowrap rounded-[6px] border border-[#E4E6EB] bg-white px-2.5 py-1.5 font-mono text-xs text-[#0F0F10] select-all">
+        <code className="overflow-x-auto whitespace-nowrap rounded-[6px] border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-foreground select-all">
           {cmd}
         </code>
       )}
-      {extraNote && <span className="text-[#5C626E]">{extraNote}</span>}
+      {extraNote && <span className="text-muted-foreground">{extraNote}</span>}
     </div>
   );
 
@@ -305,16 +305,16 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
         expanded,
         () => setExpanded((v) => !v),
         shareRes?.blocked || (pullRes?.blocked.length ?? 0) > 0
-          ? "bg-[#D92D20]"
-          : "bg-[#00C352]",
+          ? "bg-err-dot"
+          : "bg-ok-dot",
         <ChevronRight
           size={14}
-          className={`shrink-0 text-[#5C626E] transition-transform duration-150 ${expanded ? "rotate-90" : ""}`}
+          className={`shrink-0 text-muted-foreground transition-transform duration-150 ${expanded ? "rotate-90" : ""}`}
         />,
       ]}
     >
       {expanded && (
-        <div className="border-t border-[#E4E6EB] bg-white px-4 py-4 md:px-6">
+        <div className="border-t border-border bg-surface px-4 py-4 md:px-6">
           <Tab.Tabs
             value={tab}
             onValueChange={(v) => (v === "share" || v === "pull") && setTab(v)}
@@ -378,16 +378,16 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                 </Field>
               </div>
 
-              <div className="flex flex-col gap-2 rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] p-3">
+              <div className="flex flex-col gap-2 rounded-[8px] border border-border bg-surface-subtle p-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[#0F0F10]">
+                  <span className="text-xs font-medium text-foreground">
                     实体匿名化映射（自动覆盖连字符/下划线/品牌变体）
                   </span>
                   <Button
                     type="button"
                     variant="outline"
                     size="xs"
-                    className="bg-white"
+                    className="bg-surface"
                     disabled={busy}
                     onClick={addPair}
                   >
@@ -396,7 +396,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                   </Button>
                 </div>
                 {pairs.length === 0 ? (
-                  <p className="m-0 text-xs text-[#5C626E]">
+                  <p className="m-0 text-xs text-muted-foreground">
                     可添加项目代号、客户名、内部域名等映射（例如 AcmeCorp →
                     [ORG_A]）。
                   </p>
@@ -516,11 +516,11 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                           ? `DLP 拦截（${shareRes.findings.length} 项命中）`
                           : "DLP 审查通过（预览）"}
                       </Badge>
-                      <span className="font-mono tabular-nums text-[#474B54]">
+                      <span className="font-mono tabular-nums text-text-secondary">
                         实体替换 {shareRes.replacementsApplied} 处
                       </span>
                       {shareRes.targetPath && (
-                        <code className="font-mono text-xs text-[#474B54]">
+                        <code className="font-mono text-xs text-text-secondary">
                           → {shareRes.targetPath}
                         </code>
                       )}
@@ -529,7 +529,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                       type="button"
                       variant="outline"
                       size="xs"
-                      className="bg-white"
+                      className="bg-surface"
                       onClick={() =>
                         copyValue(
                           "share-md",
@@ -539,11 +539,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                       }
                     >
                       {copiedKey === "share-md" ? (
-                        <Check
-                          size={11}
-                          className="text-[#007A33]"
-                          aria-hidden
-                        />
+                        <Check size={11} className="text-ok" aria-hidden />
                       ) : (
                         <Copy size={11} aria-hidden />
                       )}
@@ -554,7 +550,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                   </div>
 
                   {shareRes.findings.length > 0 && (
-                    <div className="flex flex-col gap-1 rounded-[8px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[#B42318]">
+                    <div className="flex flex-col gap-1 rounded-[8px] border border-err-border bg-err-bg px-3 py-2 text-err">
                       <div className="font-medium tabular-nums">
                         DLP 命中明细 ({shareRes.findings.length})
                       </div>
@@ -566,7 +562,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                     </div>
                   )}
 
-                  <pre className="m-0 max-h-[240px] overflow-auto rounded-[8px] border border-[#E4E6EB] bg-white p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-[#0F0F10]">
+                  <pre className="m-0 max-h-[240px] overflow-auto rounded-[8px] border border-border bg-surface p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground">
                     {shareRes.sanitizedMarkdown}
                   </pre>
                 </div>
@@ -576,7 +572,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
             <Tab.TabsPanel value="pull" className="flex flex-col gap-3.5">
               {peerKbs.length === 0 ? (
                 <div
-                  className={`px-3.5 py-3 text-xs text-[#5C626E] ${Q.CLS.box}`}
+                  className={`px-3.5 py-3 text-xs text-muted-foreground ${Q.CLS.box}`}
                 >
                   当前工作空间暂无其他知识库可供拉取 Pattern。
                 </div>
@@ -612,7 +608,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                     </Field>
                   </div>
 
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-[#474B54]">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
                     <Checkbox
                       checked={overwrite}
                       disabled={busy}
@@ -645,7 +641,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                         {busyId === "pull-dry" ? "预览中..." : "预览变更"}
                       </Button>
                     ) : (
-                      <span className="text-xs text-[#5C626E]">
+                      <span className="text-xs text-muted-foreground">
                         需具备 kb:update 权限方可在 Web 预览拉取结果
                       </span>
                     )}
@@ -659,15 +655,15 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                     >
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge variant="accent">预览变更</Badge>
-                        <span className="font-mono tabular-nums text-[#007A33]">
+                        <span className="font-mono tabular-nums text-ok">
                           可导入 {pullRes.pulled.length} 篇
                         </span>
-                        <span className="text-[#C8CDD8]">·</span>
-                        <span className="font-mono tabular-nums text-[#474B54]">
+                        <span className="text-border-strong">·</span>
+                        <span className="font-mono tabular-nums text-text-secondary">
                           跳过重复 {pullRes.skippedDuplicates.length} 篇
                         </span>
-                        <span className="text-[#C8CDD8]">·</span>
-                        <span className="font-mono tabular-nums text-[#B42318]">
+                        <span className="text-border-strong">·</span>
+                        <span className="font-mono tabular-nums text-err">
                           DLP 拦截 {pullRes.blocked.length} 篇
                         </span>
                       </div>
@@ -677,7 +673,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                           {pullRes.pulled.map((pg) => (
                             <span
                               key={pg}
-                              className="rounded-[5px] border border-[#E4E6EB] bg-white px-2 py-0.5 font-mono text-xs text-[#474B54]"
+                              className="rounded-[5px] border border-border bg-surface px-2 py-0.5 font-mono text-xs text-text-secondary"
                             >
                               {pg}
                             </span>
@@ -686,8 +682,8 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                       )}
 
                       {pullRes.skippedDuplicates.length > 0 && (
-                        <div className="flex flex-col gap-1 text-[#474B54]">
-                          <div className="font-medium text-[#0F0F10]">
+                        <div className="flex flex-col gap-1 text-text-secondary">
+                          <div className="font-medium text-foreground">
                             跳过重复
                           </div>
                           {pullRes.skippedDuplicates.map((s) => (
@@ -695,10 +691,10 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                               key={s.page}
                               className="flex items-center justify-between gap-2"
                             >
-                              <code className="font-mono text-xs text-[#0F0F10]">
+                              <code className="font-mono text-xs text-foreground">
                                 {s.page}
                               </code>
-                              <span className="text-xs text-[#5C626E]">
+                              <span className="text-xs text-muted-foreground">
                                 {s.reason}
                               </span>
                             </div>
@@ -707,7 +703,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                       )}
 
                       {pullRes.blocked.length > 0 && (
-                        <div className="flex flex-col gap-1 rounded-[8px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[#B42318]">
+                        <div className="flex flex-col gap-1 rounded-[8px] border border-err-border bg-err-bg px-3 py-2 text-err">
                           <div className="font-medium">DLP 拦截文档</div>
                           {pullRes.blocked.map((b) => (
                             <div key={b.page} className="text-xs">

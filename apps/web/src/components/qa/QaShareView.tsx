@@ -163,20 +163,20 @@ export function QaShareView(p: {
             </div>
           }
         />
-        <div className="flex min-h-0 flex-1 overflow-hidden bg-white">
-          <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-white">
+        <div className="flex min-h-0 flex-1 overflow-hidden bg-surface">
+          <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-surface">
             {st.loading ? (
-              <div className="flex flex-1 items-center justify-center gap-2 text-[13px] text-[#5C626E]">
+              <div className="flex flex-1 items-center justify-center gap-2 text-[13px] text-muted-foreground">
                 <I.Loader2
                   size={15}
-                  className="animate-spin text-[#256FE8]"
+                  className="animate-spin text-accent-foreground"
                   aria-hidden
                 />
                 正在加载只读分享会话...
               </div>
             ) : st.error ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-                <div className="rounded-[10px] border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
+                <div className="rounded-[10px] border border-err-border bg-err-bg px-4 py-3 text-[13px] text-err">
                   {st.error}
                 </div>
                 <Button variant="outline" size="sm" onClick={p.onBackToChat}>
@@ -220,12 +220,12 @@ export function QaShareView(p: {
                     );
                   })}
                 </C.ConversationContent>
-                <C.ConversationScrollButton className="bottom-3 size-8 border-[#E4E6EB] bg-white/95 text-[#474B54] shadow-[0_2px_8px_-2px_rgba(15,15,16,0.08)] backdrop-blur-xs hover:border-[#C8CDD8] hover:bg-[#FAFBFD] hover:text-[#0F0F10]" />
+                <C.ConversationScrollButton className="bottom-3 size-8 border-border bg-surface/95 text-text-secondary shadow-[0_2px_8px_-2px_rgba(15,15,16,0.08)] backdrop-blur-xs hover:border-border-strong hover:bg-surface-subtle hover:text-foreground" />
               </C.Conversation>
             )}
           </div>
           {desktop && inspOpen && (
-            <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-[#E4E6EB] bg-[#FAFBFD]">
+            <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-border bg-surface-subtle">
               {inspector}
             </aside>
           )}

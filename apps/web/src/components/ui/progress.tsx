@@ -29,7 +29,7 @@ export const ProgressTrack = ({
 }: P<typeof UiProgressTrack>) => (
   <UiProgressTrack
     className={cn(
-      "h-1.5 w-full overflow-hidden rounded-full bg-[#ECEEF2]",
+      "h-1.5 w-full overflow-hidden rounded-full bg-surface-hover",
       className,
     )}
     {...props}
@@ -43,7 +43,7 @@ export const ProgressIndicator = ({
 }: P<typeof UiProgressIndicator>) => (
   <UiProgressIndicator
     className={cn(
-      "h-full w-full origin-left bg-[#3782FF] transition-transform duration-200 ease-[var(--ease-out)] motion-reduce:transition-none",
+      "h-full w-full origin-left bg-primary transition-transform duration-200 ease-[var(--ease-out)] motion-reduce:transition-none",
       className,
     )}
     render={

@@ -30,7 +30,7 @@ export const ScrollBar = ({
     )}
     {...props}
   >
-    <UiScrollAreaThumb className="relative rounded-full bg-[#D0D4DC] data-[orientation=horizontal]:h-full data-[orientation=vertical]:w-full data-dragging:bg-[#8C93A1]" />
+    <UiScrollAreaThumb className="relative rounded-full bg-[var(--scrollbar-thumb)] data-[orientation=horizontal]:h-full data-[orientation=vertical]:w-full data-dragging:bg-[var(--scrollbar-thumb-active)]" />
   </UiScrollAreaScrollbar>
 );
 
@@ -58,7 +58,7 @@ export function ScrollArea({
       className={cn("relative overflow-hidden", className)}
       {...props}
     >
-      <UiScrollAreaViewport className="size-full rounded-[inherit] outline-none transition-[box-shadow] duration-150 focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]">
+      <UiScrollAreaViewport className="size-full rounded-[inherit] outline-none transition-[box-shadow] duration-150 focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]">
         <UiScrollAreaContent className="block w-full min-w-0">
           {content}
         </UiScrollAreaContent>

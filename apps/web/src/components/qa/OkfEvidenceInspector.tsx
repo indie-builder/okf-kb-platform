@@ -17,22 +17,22 @@ import * as H from "./qa-helpers";
 export type InspectorTab = "source" | "claims" | "trace";
 const EV: ReadonlyArray<[string, string]> = [
   [
-    "cursor-pointer rounded-[6px] border border-[#C9DDFE] bg-[#EEF4FF] px-2 py-0.5 font-mono text-xs text-[#1D63DF] transition-colors hover:bg-[#E0ECFF] hover:text-[#174EB5]",
-    "break-all rounded-[6px] border border-[#E4E6EB] bg-white px-2 py-0.5 font-mono text-xs text-[#474B54]",
+    "cursor-pointer rounded-[6px] border border-accent-border bg-accent px-2 py-0.5 font-mono text-xs text-accent-foreground transition-colors hover:bg-accent hover:text-accent-foreground",
+    "break-all rounded-[6px] border border-border bg-surface px-2 py-0.5 font-mono text-xs text-text-secondary",
   ],
   [
-    "cursor-pointer rounded-[5px] border border-[#C9DDFE] bg-[#EEF4FF] px-1.5 py-0.5 font-mono text-xs text-[#1D63DF] transition-colors hover:bg-[#E0ECFF] hover:text-[#174EB5]",
-    "break-all rounded-[5px] border border-[#E4E6EB] bg-white px-1.5 py-0.5 font-mono text-xs text-[#474B54]",
+    "cursor-pointer rounded-[5px] border border-accent-border bg-accent px-1.5 py-0.5 font-mono text-xs text-accent-foreground transition-colors hover:bg-accent hover:text-accent-foreground",
+    "break-all rounded-[5px] border border-border bg-surface px-1.5 py-0.5 font-mono text-xs text-text-secondary",
   ],
   [
-    "cursor-pointer font-mono text-xs text-[#1D63DF] hover:text-[#174EB5] hover:underline",
-    "break-all font-mono text-xs text-[#474B54]",
+    "cursor-pointer font-mono text-xs text-accent-foreground hover:text-accent-foreground hover:underline",
+    "break-all font-mono text-xs text-text-secondary",
   ],
 ];
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("zh-CN");
 const SKELS = ["h-4 w-2/3", "h-3 w-full", "h-3 w-5/6", "h-24 w-full"];
-const SUB = "mb-2 text-xs font-medium text-[#5C626E]";
-const EMPTY = "py-6 text-center text-xs text-[#5C626E]";
+const SUB = "mb-2 text-xs font-medium text-muted-foreground";
+const EMPTY = "py-6 text-center text-xs text-muted-foreground";
 
 export function OkfEvidenceInspector(p: {
   config: T.ApiConfig;
@@ -123,22 +123,22 @@ export function OkfEvidenceInspector(p: {
         [
           "回答方式",
           m.mode === "claude-agent-sdk" ? "Claude Agent" : "原文摘录",
-          "text-xs font-medium text-[#0F0F10]",
+          "text-xs font-medium text-foreground",
         ],
         [
           "端到端耗时",
           `${H.formatDurationMs(m.latencyMs) || "-"}${m.ttftMs != null ? ` · TTFT ${H.formatDurationMs(m.ttftMs)}` : ""}`,
-          "font-mono text-xs tabular-nums text-[#0F0F10]",
+          "font-mono text-xs tabular-nums text-foreground",
         ],
         (m.inputTokens != null || m.outputTokens != null) && [
           "Token 消耗",
           `In ${m.inputTokens ?? 0} / Out ${m.outputTokens ?? 0}`,
-          "font-mono text-xs tabular-nums text-[#0F0F10]",
+          "font-mono text-xs tabular-nums text-foreground",
         ],
         m.traceId && [
           "Trace ID",
           m.traceId,
-          "truncate font-mono text-xs tabular-nums text-[#474B54]",
+          "truncate font-mono text-xs tabular-nums text-text-secondary",
         ],
       ].filter((r): r is [string, string, string] => Boolean(r))
     : [];
@@ -160,10 +160,10 @@ export function OkfEvidenceInspector(p: {
   const traceBody = (
     <div className="flex flex-col px-5 py-4">
       {metaRows.length > 0 && (
-        <div className="grid grid-cols-2 gap-x-4 gap-y-3 border-b border-[#ECEEF2] pb-4">
+        <div className="grid grid-cols-2 gap-x-4 gap-y-3 border-b border-border-subtle pb-4">
           {metaRows.map(([l, v, c]) => (
             <div key={l}>
-              <div className="text-xs text-[#5C626E]">{l}</div>
+              <div className="text-xs text-muted-foreground">{l}</div>
               <div className={`mt-0.5 ${c}`}>{v}</div>
             </div>
           ))}
@@ -174,7 +174,7 @@ export function OkfEvidenceInspector(p: {
         {!p.toolHits.length ? (
           <div className={EMPTY}>当前回答暂无结构化检索命中记录。</div>
         ) : (
-          <div className="divide-y divide-[#ECEEF2]">
+          <div className="divide-y divide-border-subtle">
             {p.toolHits.map((h, i) => {
               const open = H.hitAction(
                 h,
@@ -191,26 +191,26 @@ export function OkfEvidenceInspector(p: {
                   type="button"
                   disabled={!open}
                   onClick={open}
-                  className="flex w-full flex-col gap-1 py-2.5 text-left transition-colors enabled:cursor-pointer enabled:hover:bg-white"
+                  className="flex w-full flex-col gap-1 py-2.5 text-left transition-colors enabled:cursor-pointer enabled:hover:bg-surface"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[13px] font-medium text-[#0F0F10]">
-                      <span className="mr-1.5 font-mono text-xs text-[#5C626E]">
+                    <span className="truncate text-[13px] font-medium text-foreground">
+                      <span className="mr-1.5 font-mono text-xs text-muted-foreground">
                         #{i + 1}
                       </span>
                       {h.title || h.page}
                     </span>
-                    <span className="shrink-0 font-mono text-xs font-medium tabular-nums text-[#1D63DF]">
+                    <span className="shrink-0 font-mono text-xs font-medium tabular-nums text-accent-foreground">
                       {h.score.toFixed(2)}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-xs text-[#5C626E]">
+                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                     {h.kbName && (
-                      <span className="truncate text-[#474B54]">
+                      <span className="truncate text-text-secondary">
                         {h.kbName}
                       </span>
                     )}
-                    <span className="truncate font-mono text-xs text-[#5C626E]">
+                    <span className="truncate font-mono text-xs text-muted-foreground">
                       {h.page.startsWith("faq/")
                         ? "标准问答"
                         : h.page + (h.section ? `#${h.section}` : "")}
@@ -228,8 +228,8 @@ export function OkfEvidenceInspector(p: {
   const sourceBody = cit && (
     <div className="flex flex-col gap-4">
       {!isFaq && !!cit.sources?.length && (
-        <div className="flex flex-col gap-1.5 border-b border-[#ECEEF2] pb-3.5">
-          <div className="text-xs font-medium text-[#5C626E]">
+        <div className="flex flex-col gap-1.5 border-b border-border-subtle pb-3.5">
+          <div className="text-xs font-medium text-muted-foreground">
             {p.profile === "code" ? "代码与仓库定位" : "来源地址"}
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -238,22 +238,22 @@ export function OkfEvidenceInspector(p: {
         </div>
       )}
       {st.data?.sections.length ? (
-        <div className="divide-y divide-[#ECEEF2]">
+        <div className="divide-y divide-border-subtle">
           {st.data.sections.map((sec) => (
             <div key={sec.section} className="py-3.5 first:pt-0 last:pb-0">
               {!isFaq && (
                 <div className="mb-2 flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-[#0F0F10]">
+                  <span className="text-sm font-semibold text-foreground">
                     {sec.heading ?? sec.section}
                   </span>
                   <code
-                    className={`rounded-[5px] border px-1.5 py-0.5 font-mono text-xs ${cit.section && sec.section === cit.section ? "border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF]" : "border-[#E4E6EB] bg-white text-[#5C626E]"}`}
+                    className={`rounded-[5px] border px-1.5 py-0.5 font-mono text-xs ${cit.section && sec.section === cit.section ? "border-accent-border bg-accent text-accent-foreground" : "border-border bg-surface text-muted-foreground"}`}
                   >
                     #{sec.section}
                   </code>
                 </div>
               )}
-              <div className="text-sm leading-[1.7] text-[#0F0F10]">
+              <div className="text-sm leading-[1.7] text-foreground">
                 <MessageResponse mode="static" linkSafety={{ enabled: false }}>
                   {sec.content}
                 </MessageResponse>
@@ -262,7 +262,7 @@ export function OkfEvidenceInspector(p: {
           ))}
         </div>
       ) : cit.excerpt ? (
-        <div className="text-sm leading-[1.7] text-[#474B54]">
+        <div className="text-sm leading-[1.7] text-text-secondary">
           {cit.excerpt}
         </div>
       ) : null}
@@ -280,21 +280,21 @@ export function OkfEvidenceInspector(p: {
             : "这篇文档还没有关联核验依据。"}
         </div>
       ) : (
-        <div className="divide-y divide-[#ECEEF2]">
+        <div className="divide-y divide-border-subtle">
           {prov.claims.map((cl) => (
             <div key={cl.id} className="py-3 first:pt-0 last:pb-0">
               <div className="mb-1.5 flex items-center justify-between gap-2">
-                <code className="font-mono text-xs text-[#5C626E]">
+                <code className="font-mono text-xs text-muted-foreground">
                   {cl.id}
                 </code>
                 <TrustDot
                   status={cit.trustStatus}
                   withLabel
-                  className="text-xs text-[#5C626E]"
+                  className="text-xs text-muted-foreground"
                 />
               </div>
               {cl.statement && (
-                <p className="m-0 mb-2 text-[13px] leading-relaxed text-[#0F0F10]">
+                <p className="m-0 mb-2 text-[13px] leading-relaxed text-foreground">
                   {cl.statement}
                 </p>
               )}
@@ -308,9 +308,9 @@ export function OkfEvidenceInspector(p: {
         </div>
       )}
       {!!prov?.sources.length && (
-        <div className="border-t border-[#ECEEF2] pt-4">
+        <div className="border-t border-border-subtle pt-4">
           <div className={SUB}>OKF 证据源 ({prov.sources.length})</div>
-          <div className="divide-y divide-[#ECEEF2]">
+          <div className="divide-y divide-border-subtle">
             {prov.sources.map((src) => (
               <div
                 key={`${src.id ?? ""}-${src.resource}`}
@@ -318,7 +318,9 @@ export function OkfEvidenceInspector(p: {
               >
                 {evNode(src.resource, src.resource, 2)}
                 {src.label && (
-                  <span className="text-xs text-[#5C626E]">{src.label}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {src.label}
+                  </span>
                 )}
               </div>
             ))}
@@ -329,8 +331,8 @@ export function OkfEvidenceInspector(p: {
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#FAFBFD]">
-      <div className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[#E4E6EB] bg-[#FAFBFD] px-4">
+    <div className="flex h-full min-h-0 flex-col bg-surface-subtle">
+      <div className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-subtle px-4">
         <SC.SegmentedControl
           value={tab}
           onValueChange={(v) =>
@@ -341,7 +343,7 @@ export function OkfEvidenceInspector(p: {
             <SC.SegmentedControlItem key={v} value={v} className="px-2 py-0.5">
               {l}
               {n > 0 && (
-                <span className="font-mono text-xs tabular-nums text-[#5C626E]">
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
                   {n}
                 </span>
               )}
@@ -350,7 +352,7 @@ export function OkfEvidenceInspector(p: {
         </SC.SegmentedControl>
         <div className="flex shrink-0 items-center gap-1">
           {len > 0 && (
-            <div className="inline-flex items-center gap-0.5 text-[#5C626E]">
+            <div className="inline-flex items-center gap-0.5 text-muted-foreground">
               {iconBtn(
                 I.ChevronLeft,
                 "上一条引用",
@@ -359,7 +361,7 @@ export function OkfEvidenceInspector(p: {
                 "size-6",
                 len <= 1,
               )}
-              <span className="min-w-[28px] text-center font-mono text-xs tabular-nums text-[#474B54]">
+              <span className="min-w-[28px] text-center font-mono text-xs tabular-nums text-text-secondary">
                 {idx + 1}/{len}
               </span>
               {iconBtn(
@@ -380,17 +382,17 @@ export function OkfEvidenceInspector(p: {
         {tab === "trace" ? (
           traceBody
         ) : !cit ? (
-          <div className="px-6 py-12 text-center text-xs leading-relaxed text-[#5C626E]">
+          <div className="px-6 py-12 text-center text-xs leading-relaxed text-muted-foreground">
             选择回答中的引用编号或下方的来源，查看对应章节、核验依据和原始资料。
           </div>
         ) : (
           <div className="flex flex-col">
-            <div className="flex flex-col gap-2 border-b border-[#ECEEF2] px-5 pt-4 pb-3.5">
+            <div className="flex flex-col gap-2 border-b border-border-subtle px-5 pt-4 pb-3.5">
               {dotSep(
                 [
                   <span
                     key="i"
-                    className="font-mono text-xs font-semibold tabular-nums text-[#1D63DF]"
+                    className="font-mono text-xs font-semibold tabular-nums text-accent-foreground"
                   >
                     [{cit.index ?? idx + 1}]
                   </span>,
@@ -398,23 +400,23 @@ export function OkfEvidenceInspector(p: {
                     <KbModeIcon
                       mode={cit.kbMode}
                       size={11.5}
-                      className="shrink-0 text-[#5C626E]"
+                      className="shrink-0 text-muted-foreground"
                     />
-                    <span className="max-w-[160px] truncate font-medium text-[#474B54]">
+                    <span className="max-w-[160px] truncate font-medium text-text-secondary">
                       {cit.kbName ?? kbId ?? "知识库"}
                     </span>
                   </span>,
                   isFaq && "标准问答",
                   <TrustDot key="t" status={cit.trustStatus} withLabel />,
                 ],
-                "flex flex-wrap items-center gap-1.5 text-xs text-[#5C626E]",
+                "flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground",
               )}
               <div>
-                <h3 className="m-0 text-[15px] font-semibold leading-snug tracking-[-0.01em] text-[#0F0F10]">
+                <h3 className="m-0 text-[15px] font-semibold leading-snug tracking-[-0.01em] text-foreground">
                   {cit.title ?? cit.page}
                 </h3>
                 {!isFaq && (
-                  <div className="mt-1 break-all font-mono text-xs text-[#5C626E]">
+                  <div className="mt-1 break-all font-mono text-xs text-muted-foreground">
                     {cit.page}
                     {cit.section ? `#${cit.section}` : ""}
                   </div>
@@ -422,7 +424,7 @@ export function OkfEvidenceInspector(p: {
               </div>
               {(cit.verifiedAt || cit.generatedAt || canOpen) && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-xs tabular-nums text-[#5C626E]">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-xs tabular-nums text-muted-foreground">
                     {isFaq && doc && (
                       <span
                         title={doc}
@@ -439,7 +441,7 @@ export function OkfEvidenceInspector(p: {
                       </span>
                     )}
                     {cit.verifiedAt && (
-                      <span className="inline-flex items-center gap-1 text-[#007A33]">
+                      <span className="inline-flex items-center gap-1 text-ok">
                         <I.ShieldCheck size={11} aria-hidden />
                         核验于 {fmtDate(cit.verifiedAt)}
                       </span>
@@ -458,7 +460,7 @@ export function OkfEvidenceInspector(p: {
                           isFaq ? undefined : cit.section,
                         )
                       }
-                      className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-[#1D63DF] transition-colors hover:text-[#174EB5]"
+                      className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-accent-foreground transition-colors hover:text-accent-foreground"
                     >
                       在文档中打开
                       <I.ArrowUpRight size={12} aria-hidden />
@@ -476,7 +478,7 @@ export function OkfEvidenceInspector(p: {
                 </div>
               )}
               {st.error && (
-                <div className="rounded-[8px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-xs text-[#B42318]">
+                <div className="rounded-[8px] border border-err-border bg-err-bg px-3 py-2 text-xs text-err">
                   {st.error}
                 </div>
               )}

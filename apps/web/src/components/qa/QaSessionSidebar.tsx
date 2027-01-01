@@ -87,27 +87,31 @@ export function QaSessionSidebar(p: {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col border-r border-[#E4E6EB] bg-[#FAFBFD]">
+    <div className="flex h-full min-h-0 flex-col border-r border-border bg-surface-subtle">
       <div className="flex shrink-0 flex-col gap-2 px-3 pt-3 pb-2">
         <Button
           variant="outline"
           size="sm"
-          className="h-8 w-full justify-start gap-2 rounded-[8px] border-[#E4E6EB] bg-white px-2.5 text-[13px] font-medium text-[#0F0F10] shadow-none hover:border-[#C8CDD8] hover:bg-[#F7F8FA]"
+          className="h-8 w-full justify-start gap-2 rounded-[8px] border-border bg-surface px-2.5 text-[13px] font-medium text-foreground shadow-none hover:border-border-strong hover:bg-surface-subtle"
           disabled={p.busy}
           aria-label="新建问答会话"
           onClick={p.onNewSession}
         >
-          <I.Plus size={14} className="text-[#5C626E]" aria-hidden />
+          <I.Plus size={14} className="text-muted-foreground" aria-hidden />
           新建会话
-          <span className="ml-auto font-mono text-xs font-normal text-[#5C626E]">
+          <span className="ml-auto font-mono text-xs font-normal text-muted-foreground">
             {/Mac/.test(navigator.platform) ? "⌘⇧O" : "Ctrl ⇧ O"}
           </span>
         </Button>
-        <div className="mt-2 text-xs font-medium text-[#5C626E]">
+        <div className="mt-2 text-xs font-medium text-muted-foreground">
           工作区会话
         </div>
-        <InputGroup className="h-8 rounded-[7px] border-[var(--border-control)] bg-[#F7F8FA] px-2.5 shadow-none hover:border-[var(--border-hover)] hover:bg-white focus-within:border-[#3782FF] focus-within:bg-white">
-          <I.Search size={13} className="shrink-0 text-[#5C626E]" aria-hidden />
+        <InputGroup className="h-8 rounded-[7px] border-[var(--border-control)] bg-surface-subtle px-2.5 shadow-none hover:border-[var(--border-hover)] hover:bg-surface focus-within:border-primary focus-within:bg-surface">
+          <I.Search
+            size={13}
+            className="shrink-0 text-muted-foreground"
+            aria-hidden
+          />
           <Input
             aria-label="搜索历史会话"
             value={p.searchQuery}
@@ -123,8 +127,8 @@ export function QaSessionSidebar(p: {
           )}
         </InputGroup>
         {p.legacySessionCount > 0 && (
-          <div className="flex items-center justify-between gap-2 rounded-[8px] border border-[#C9DDFE] bg-[#EEF4FF] px-2.5 py-2">
-            <div className="flex min-w-0 items-center gap-1.5 text-xs text-[#1D63DF]">
+          <div className="flex items-center justify-between gap-2 rounded-[8px] border border-accent-border bg-accent px-2.5 py-2">
+            <div className="flex min-w-0 items-center gap-1.5 text-xs text-accent-foreground">
               <I.History size={13} className="shrink-0" aria-hidden />
               <span className="truncate tabular-nums">
                 {p.legacySessionCount} 条本地历史会话
@@ -148,7 +152,7 @@ export function QaSessionSidebar(p: {
           {p.failed ? (
             <div
               role="alert"
-              className="flex flex-col items-center gap-2 py-7 text-center text-[13px] text-[#5C626E]"
+              className="flex flex-col items-center gap-2 py-7 text-center text-[13px] text-muted-foreground"
             >
               未能加载会话列表
               <Button variant="outline" size="xs" onClick={p.onLoadNext}>
@@ -163,13 +167,13 @@ export function QaSessionSidebar(p: {
               ))}
             </div>
           ) : !groups.length && !p.failed ? (
-            <div className="px-3 py-10 text-center text-xs text-[#5C626E]">
+            <div className="px-3 py-10 text-center text-xs text-muted-foreground">
               {p.searchQuery.trim() ? "未找到匹配的会话" : "暂无历史会话"}
             </div>
           ) : (
             groups.map((g) => (
               <div key={g.key} className="flex flex-col gap-0.5">
-                <div className="px-2.5 pt-2.5 pb-1 text-xs font-medium text-[#5C626E]">
+                <div className="px-2.5 pt-2.5 pb-1 text-xs font-medium text-muted-foreground">
                   {g.label}
                 </div>
                 {g.items.map((s) => {
@@ -182,7 +186,7 @@ export function QaSessionSidebar(p: {
                   return (
                     <div
                       key={s.id}
-                      className={`group relative flex items-center rounded-[8px] px-2.5 py-2 transition-colors ${active ? "bg-[#EEF4FF] text-[#0F0F10] shadow-[inset_0_0_0_1px_#C9DDFE]" : "text-[#474B54] hover:bg-[#ECEEF2]/80 hover:text-[#0F0F10]"}`}
+                      className={`group relative flex items-center rounded-[8px] px-2.5 py-2 transition-colors ${active ? "bg-accent text-foreground shadow-[inset_0_0_0_1px_var(--accent-border)]" : "text-text-secondary hover:bg-surface-hover/80 hover:text-foreground"}`}
                     >
                       <button
                         type="button"
@@ -194,33 +198,33 @@ export function QaSessionSidebar(p: {
                           {s.pinned && (
                             <I.Pin
                               size={11}
-                              className={`shrink-0 ${active ? "text-[#1D63DF]" : "text-[#5C626E]"}`}
+                              className={`shrink-0 ${active ? "text-accent-foreground" : "text-muted-foreground"}`}
                               aria-hidden
                             />
                           )}
                           <span
                             title={s.title}
-                            className={`truncate text-[13px] leading-snug font-medium ${active ? "text-[#0F0F10]" : "text-[#474B54] group-hover:text-[#0F0F10]"}`}
+                            className={`truncate text-[13px] leading-snug font-medium ${active ? "text-foreground" : "text-text-secondary group-hover:text-foreground"}`}
                           >
                             {s.title}
                           </span>
                           {s.shareToken && (
                             <I.Link2
                               size={11}
-                              className={`shrink-0 ${active ? "text-[#1D63DF]" : "text-[#5C626E]"}`}
+                              className={`shrink-0 ${active ? "text-accent-foreground" : "text-muted-foreground"}`}
                               aria-label="已开启只读分享"
                             />
                           )}
                         </div>
                         <span
                           title={scope}
-                          className="truncate text-xs leading-tight tabular-nums text-[#5C626E]"
+                          className="truncate text-xs leading-tight tabular-nums text-muted-foreground"
                         >
                           {scope}
                         </span>
                       </button>
                       <div
-                        className={`${MENU_WRAP} ${active ? "from-[#EEF4FF] via-[#EEF4FF]/95" : "from-[#FAFBFD] via-[#FAFBFD]/95 group-hover:from-[#ECEEF2] group-hover:via-[#ECEEF2]/95"}`}
+                        className={`${MENU_WRAP} ${active ? "from-accent via-accent/95" : "from-surface-subtle via-surface-subtle/95 group-hover:from-surface-hover group-hover:via-surface-hover/95"}`}
                       >
                         {menuBtn(
                           [
@@ -243,7 +247,7 @@ export function QaSessionSidebar(p: {
                           "end",
                           <DropdownMenuTrigger
                             aria-label={`会话操作 ${s.title}`}
-                            className="pointer-events-auto size-6 rounded-[6px] text-[#5C626E] hover:bg-white hover:text-[#0F0F10] data-open:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto"
+                            className="pointer-events-auto size-6 rounded-[6px] text-muted-foreground hover:bg-surface hover:text-foreground data-open:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto"
                           >
                             <I.MoreHorizontal size={13} aria-hidden />
                           </DropdownMenuTrigger>,
@@ -284,7 +288,7 @@ export function QaSessionSidebar(p: {
             required
           />
           <div className="flex justify-end gap-2">
-            <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[8px] px-3 text-[13px] font-medium text-[#474B54] hover:bg-[#ECEEF2] hover:text-[#0F0F10]">
+            <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[8px] px-3 text-[13px] font-medium text-text-secondary hover:bg-surface-hover hover:text-foreground">
               取消
             </DialogClose>
             <Button type="submit" size="sm" disabled={saving || !title.trim()}>

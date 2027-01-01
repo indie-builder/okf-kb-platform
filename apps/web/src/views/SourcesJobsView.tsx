@@ -10,6 +10,7 @@ import {
   useRef,
 } from "react";
 import * as Api from "@/api";
+import { KnowledgeModeBar } from "@/components/KnowledgeModeBar";
 import {
   PageHeader,
   PageLoading,
@@ -166,11 +167,11 @@ const reducer = (
 ): State => ({ ...s, ...(typeof p === "function" ? p(s) : p) });
 
 const C = {
-  row: "cursor-pointer border-[#ECEEF2] outline-none focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]",
+  row: "cursor-pointer border-border-subtle outline-none focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
   jGrid:
-    "grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-6 py-2.5 text-[12.5px] transition-colors duration-100 hover:bg-[#FAFBFD] max-[860px]:px-4 max-[640px]:grid-cols-[1fr_84px_88px]",
+    "grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-6 py-2.5 text-[12.5px] transition-colors duration-100 hover:bg-surface-subtle max-[860px]:px-4 max-[640px]:grid-cols-[1fr_84px_88px]",
   jHead:
-    "grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 border-b border-[#E4E6EB] bg-[#FAFBFD] px-6 py-2 text-[12px] font-medium text-[#5C626E] max-[860px]:px-4 max-[640px]:grid-cols-[1fr_84px_88px]",
+    "grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 border-b border-border bg-surface-subtle px-6 py-2 text-[12px] font-medium text-muted-foreground max-[860px]:px-4 max-[640px]:grid-cols-[1fr_84px_88px]",
   mono: "whitespace-nowrap font-mono text-[12px] tabular-nums",
   monoLg: "whitespace-nowrap font-mono text-[12.5px] tabular-nums",
   dotRow: "inline-flex items-center gap-1.5 whitespace-nowrap text-[12px]",
@@ -331,7 +332,7 @@ const rowNav = (fn: () => void) => ({
 const dot = (c: string) => (
   <span className={cn("size-1.5 shrink-0 rounded-full", c)} aria-hidden />
 );
-const dotText = (c: string, text: ReactNode, cls = "text-[#474B54]") => (
+const dotText = (c: string, text: ReactNode, cls = "text-text-secondary") => (
   <span className={cn(C.dotRow, cls)}>
     {dot(c)}
     {text}
@@ -346,11 +347,11 @@ const emptyBox = (
 ) => (
   <div
     className={cn(
-      "flex flex-col items-center gap-2.5 px-6 py-12 text-center text-[13px] text-[#5C626E]",
+      "flex flex-col items-center gap-2.5 px-6 py-12 text-center text-[13px] text-muted-foreground",
       cls,
     )}
   >
-    <div className={desc ? "text-[13.5px] font-medium text-[#0F0F10]" : ""}>
+    <div className={desc ? "text-[13.5px] font-medium text-foreground" : ""}>
       {title}
     </div>
     {desc && <p className="m-0 text-[12.5px]">{desc}</p>}
@@ -405,8 +406,8 @@ function sel<K extends string>(
   );
 }
 const tHeads = (cols: Array<[string, string?]>) => (
-  <Tbl.TableHeader className="bg-[#FAFBFD]">
-    <Tbl.TableRow className="border-[#E4E6EB] hover:bg-[#FAFBFD]">
+  <Tbl.TableHeader className="bg-surface-subtle">
+    <Tbl.TableRow className="border-border hover:bg-surface-subtle">
       {cols.map(([l, cls]) => (
         <Tbl.TableHead key={l} className={cls}>
           {l}
@@ -745,27 +746,27 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       .catch(() => onNotify("复制失败，请检查剪贴板权限", "error"));
 
   const cliHint = (cmd: string, mcpTools: string) => (
-    <div className="mt-2 flex w-full max-w-xl flex-col gap-1.5 rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD] p-3 text-left">
-      <div className="flex items-center justify-between gap-2 text-xs text-[#5C626E]">
-        <span className="inline-flex items-center gap-1.5 font-medium text-[#0F0F10]">
-          {H.ic(L.Terminal, 12, "text-[#5C626E]")}
+    <div className="mt-2 flex w-full max-w-xl flex-col gap-1.5 rounded-[10px] border border-border bg-surface-subtle p-3 text-left">
+      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+          {H.ic(L.Terminal, 12, "text-muted-foreground")}
           通过 CLI 或 MCP（{mcpTools}）执行
         </span>
         <Button
           variant="outline"
           size="xs"
-          className="h-6 bg-white"
+          className="h-6 bg-surface"
           onClick={() => copyCommand(cmd)}
         >
           {H.ic(
             s.copiedHint ? L.Check : L.Copy,
             11,
-            s.copiedHint ? "text-[#007A33]" : undefined,
+            s.copiedHint ? "text-ok" : undefined,
           )}
           {s.copiedHint ? "已复制" : "复制命令"}
         </Button>
       </div>
-      <code className="overflow-x-auto whitespace-nowrap rounded-[6px] border border-[#E4E6EB] bg-white px-2.5 py-1.5 font-mono text-xs text-[#0F0F10] select-all">
+      <code className="overflow-x-auto whitespace-nowrap rounded-[6px] border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-foreground select-all">
         {cmd}
       </code>
     </div>
@@ -786,6 +787,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
   if (s.failed)
     return (
       <PageShell>
+        {section === "faq" && <KnowledgeModeBar active="faq" variant="strip" />}
         <PageHeader title={KB_VIEW_LABELS[section]} meta={kb.name} />
         <PageState
           title="暂时无法加载内容"
@@ -840,10 +842,10 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       (selectedJob ||
         activeJobs.length > 0 ||
         featured.status === "failed") && (
-        <section className="flex flex-col gap-3.5 border-b border-[#E4E6EB] bg-white px-6 py-4 max-[860px]:px-4">
+        <section className="flex flex-col gap-3.5 border-b border-border bg-surface px-6 py-4 max-[860px]:px-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
-              <span className="text-[13.5px] font-semibold text-[#0F0F10]">
+              <span className="text-[13.5px] font-semibold text-foreground">
                 {jobType(featured.type)}
               </span>
               <Badge
@@ -859,30 +861,30 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               </Badge>
               {stepText &&
                 stepText !== Md.localizeJobStatus(featured.status) && (
-                  <span className="text-[12.5px] text-[#5C626E]">
+                  <span className="text-[12.5px] text-muted-foreground">
                     {stepText}
                   </span>
                 )}
             </div>
-            <div className="flex items-center gap-4 font-mono text-[12px] tabular-nums text-[#5C626E]">
+            <div className="flex items-center gap-4 font-mono text-[12px] tabular-nums text-muted-foreground">
               {(featured.totalPages ?? 0) > 0 && (
-                <span className="font-medium text-[#0F0F10]">
+                <span className="font-medium text-foreground">
                   {featured.completedPages ?? 0} / {featured.totalPages} 篇文档
                 </span>
               )}
-              <span className="font-semibold text-[#0F0F10]">{progress}%</span>
+              <span className="font-semibold text-foreground">{progress}%</span>
               <span>{Md.formatRelativeTime(featured.updatedAt)}</span>
             </div>
           </div>
           <Prog.Progress value={progress} aria-label="编译进度">
-            <Prog.ProgressTrack className="h-1.5 bg-[#ECEEF2]">
+            <Prog.ProgressTrack className="h-1.5 bg-surface-hover">
               <Prog.ProgressIndicator
                 className={
                   featured.status === "failed"
-                    ? "bg-[#D92D20]"
+                    ? "bg-err-dot"
                     : featured.status === "complete"
-                      ? "bg-[#00C352]"
-                      : "bg-[#3782FF]"
+                      ? "bg-ok-dot"
+                      : "bg-primary"
                 }
               />
             </Prog.ProgressTrack>
@@ -893,25 +895,25 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               const prevDone =
                 idx > 0 && stageState(featured, STAGES[idx - 1][0]) === "done";
               const cls = {
-                done: "font-medium text-[#0F0F10]",
-                active: "font-semibold text-[#1D63DF]",
-                failed: "font-semibold text-[#B42318]",
-                pending: "text-[#5C626E]",
+                done: "font-medium text-foreground",
+                active: "font-semibold text-accent-foreground",
+                failed: "font-semibold text-err",
+                pending: "text-muted-foreground",
               }[st];
               return (
                 <div key={key} className="flex min-w-0 items-center gap-2">
                   <div className="flex min-w-0 items-center gap-2">
                     {st === "done" ? (
-                      H.ic(L.CheckCircle2, 14, "shrink-0 text-[#00C352]")
+                      H.ic(L.CheckCircle2, 14, "shrink-0 text-ok")
                     ) : st === "active" ? (
                       spin(14)
                     ) : st === "failed" ? (
-                      H.ic(L.AlertTriangle, 14, "shrink-0 text-[#D92D20]")
+                      H.ic(L.AlertTriangle, 14, "shrink-0 text-err")
                     ) : (
                       <span
                         className={cn(
                           "size-2 shrink-0 rounded-full",
-                          prevDone ? "bg-[#3782FF]/45" : "bg-[#D3D7DF]",
+                          prevDone ? "bg-primary/45" : "bg-surface-active",
                         )}
                         aria-hidden
                       />
@@ -924,7 +926,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                     <div
                       className={cn(
                         "h-px flex-1 max-[640px]:hidden",
-                        st === "done" ? "bg-[#A7F3C4]" : "bg-[#ECEEF2]",
+                        st === "done" ? "bg-ok-border" : "bg-surface-hover",
                       )}
                       aria-hidden
                     />
@@ -933,7 +935,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               );
             })}
           </div>
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs tabular-nums text-[#5C626E]">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs tabular-nums text-muted-foreground">
             <time dateTime={featured.createdAt}>
               提交于 {new Date(featured.createdAt).toLocaleString()}
             </time>
@@ -952,7 +954,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               )}
           </div>
           {featured.status === "failed" && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[13px] text-[#B42318]">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-err-border bg-err-bg px-3 py-2 text-[13px] text-err">
               <span
                 role="alert"
                 className="min-w-0 flex-1 [overflow-wrap:anywhere]"
@@ -967,37 +969,37 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       );
 
     const historyPanel = section === "jobs" && s.jobs.length > 0 && (
-      <section className="border-b border-[#E4E6EB] bg-white">
+      <section className="border-b border-border bg-surface">
         <div className={C.jHead}>
           <span>任务类型</span>
           <span>状态</span>
           <span className="max-[640px]:hidden">变更结果</span>
           <span className="text-right">最后更新</span>
         </div>
-        <div className="divide-y divide-[#ECEEF2]">
+        <div className="divide-y divide-border-subtle">
           {(s.allHistory ? s.jobs : s.jobs.slice(0, 8)).map((job) => {
             const [jobStDot, jobStTxt] =
               job.status === "complete"
-                ? ["bg-[#00C352]", "text-[#474B54]"]
+                ? ["bg-ok-dot", "text-text-secondary"]
                 : job.status === "failed"
-                  ? ["bg-[#D92D20]", "font-medium text-[#B42318]"]
-                  : ["bg-[#3782FF]", "font-medium text-[#1D63DF]"];
+                  ? ["bg-err-dot", "font-medium text-err"]
+                  : ["bg-primary", "font-medium text-accent-foreground"];
             return (
               <button
                 type="button"
                 key={job.id}
                 className={cn(
                   C.jGrid,
-                  "group w-full cursor-pointer bg-white text-left outline-none focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]",
+                  "group w-full cursor-pointer bg-surface text-left outline-none focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
                 )}
                 onClick={() => onNavigateSection("jobs", job.id)}
                 aria-label={`查看任务 ${job.id}，${Md.localizeJobStatus(job.status)}`}
               >
                 <span className="flex min-w-0 flex-col items-start gap-0.5">
-                  <span className="font-medium text-[#0F0F10]">
+                  <span className="font-medium text-foreground">
                     {jobType(job.type)}
                   </span>
-                  <span className="max-w-full truncate font-mono text-xs tabular-nums text-[#5C626E]">
+                  <span className="max-w-full truncate font-mono text-xs tabular-nums text-muted-foreground">
                     {job.id}
                   </span>
                 </span>
@@ -1007,16 +1009,19 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                     Md.localizeJobStatus(job.status),
                     jobStTxt,
                   )}
-                  <span className="text-xs tabular-nums text-[#5C626E] min-[641px]:hidden">
+                  <span className="text-xs tabular-nums text-muted-foreground min-[641px]:hidden">
                     {jobResult(job)}
                   </span>
                 </span>
                 <span
-                  className={cn(C.mono, "text-[#474B54] max-[640px]:hidden")}
+                  className={cn(
+                    C.mono,
+                    "text-text-secondary max-[640px]:hidden",
+                  )}
                 >
                   {jobResult(job)}
                 </span>
-                <span className="flex items-center justify-end gap-2 text-xs tabular-nums text-[#5C626E]">
+                <span className="flex items-center justify-end gap-2 text-xs tabular-nums text-muted-foreground">
                   <time
                     dateTime={job.updatedAt}
                     title={new Date(job.updatedAt).toLocaleString()}
@@ -1026,7 +1031,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                   {H.ic(
                     L.ChevronRight,
                     14,
-                    "text-[#666B76] transition-colors group-hover:text-[#0F0F10]",
+                    "text-muted-foreground transition-colors group-hover:text-foreground",
                   )}
                 </span>
               </button>
@@ -1034,7 +1039,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
           })}
         </div>
         {s.jobs.length > 8 && (
-          <div className="border-t border-[#E4E6EB] bg-[#FAFBFD] px-6 py-2 text-center max-[860px]:px-4">
+          <div className="border-t border-border bg-surface-subtle px-6 py-2 text-center max-[860px]:px-4">
             {b(
               s.allHistory
                 ? "收起历史记录"
@@ -1048,13 +1053,13 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
     );
 
     const issuesPanel = section === "quality" && issues.length > 0 && (
-      <section className="border-b border-[#E4E6EB] bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#FCD99B] bg-[#FFF7E6] px-6 py-2 text-[12px] font-medium text-[#9A4A00] max-[860px]:px-4">
+      <section className="border-b border-border bg-surface">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-6 py-2 text-[12px] font-medium text-warn max-[860px]:px-4">
           <span className="inline-flex items-center gap-1.5 tabular-nums">
             {H.ic(L.AlertTriangle, 13)}来源变更提醒 ({issues.length})
           </span>
         </div>
-        <div className="divide-y divide-[#ECEEF2]">
+        <div className="divide-y divide-border-subtle">
           {issues.map((issue) => (
             <div
               key={`${issue.page}:${issue.claimId}:${issue.kind}`}
@@ -1074,7 +1079,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                   )}
                   {issue.kind === "unresolved" ? "引用失效" : "来源已变更"}
                 </Badge>
-                <span className="text-[13px] font-medium text-[#0F0F10]">
+                <span className="text-[13px] font-medium text-foreground">
                   {titleMap.get(Md.normalizeWikiPath(issue.page)) ?? issue.page}
                 </span>
                 {issue.resources.map((res) => {
@@ -1082,7 +1087,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                   return (
                     <span
                       key={res}
-                      className="rounded-[5px] border border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0.5 font-mono text-xs text-[#474B54]"
+                      className="rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-text-secondary"
                     >
                       {r.name}
                       {r.detail ? ` · ${r.detail}` : ""}
@@ -1095,7 +1100,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                 () => goWiki(issue.page, true),
                 "outline",
                 "xs",
-                "bg-white",
+                "bg-surface",
               )}
             </div>
           ))}
@@ -1107,7 +1112,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       section !== "quality" ? null : s.loading &&
         s.claimsData === null &&
         !s.pages.length ? (
-        <div className="divide-y divide-[#ECEEF2] px-6 max-[860px]:px-4">
+        <div className="divide-y divide-border-subtle px-6 max-[860px]:px-4">
           {[0, 1, 2].map((i) => (
             <div
               key={i}
@@ -1176,19 +1181,19 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                 <Tbl.TableRow
                   key={row.path}
                   {...rowNav(() => goWiki(row.path, row.state === "drift"))}
-                  className={cn(C.row, "hover:bg-[#FAFBFD]")}
+                  className={cn(C.row, "hover:bg-surface-subtle")}
                 >
                   <Td className="pl-6 max-[640px]:pl-4">
                     <div className="flex min-w-0 items-center gap-2.5">
-                      {H.ic(L.FileText, 14, "shrink-0 text-[#666B76]")}
+                      {H.ic(L.FileText, 14, "shrink-0 text-muted-foreground")}
                       <div className="min-w-0">
-                        <div className="line-clamp-2 text-[13.5px] font-medium text-[#0F0F10] [overflow-wrap:anywhere]">
+                        <div className="line-clamp-2 text-[13.5px] font-medium text-foreground [overflow-wrap:anywhere]">
                           {row.title}
                         </div>
-                        <div className="truncate font-mono text-xs text-[#5C626E] max-[640px]:hidden">
+                        <div className="truncate font-mono text-xs text-muted-foreground max-[640px]:hidden">
                           {row.path}
                         </div>
-                        <span className="mt-0.5 block text-xs tabular-nums text-[#5C626E] min-[641px]:hidden">
+                        <span className="mt-0.5 block text-xs tabular-nums text-muted-foreground min-[641px]:hidden">
                           {row.sourceCount} 份资料 · {row.claimCount} 条依据
                         </span>
                       </div>
@@ -1197,7 +1202,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                   <Td
                     className={cn(
                       C.monoLg,
-                      "text-[#0F0F10] max-[720px]:hidden",
+                      "text-foreground max-[720px]:hidden",
                     )}
                   >
                     {row.claimCount > 0 ? `${row.claimCount} 条` : "—"}
@@ -1205,14 +1210,14 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                   <Td
                     className={cn(
                       C.monoLg,
-                      "text-[#474B54] max-[720px]:hidden",
+                      "text-text-secondary max-[720px]:hidden",
                     )}
                   >
                     {row.sourceCount > 0 ? `${row.sourceCount} 份` : "—"}
                   </Td>
                   <Td className="whitespace-nowrap">
                     {row.state === "verified" ? (
-                      dotText("bg-[#00C352]", "已核验")
+                      dotText("bg-ok-dot", "已核验")
                     ) : (
                       <Badge
                         variant={
@@ -1229,7 +1234,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                       </Badge>
                     )}
                     {row.staleAfterMs !== undefined && (
-                      <div className="mt-1 font-mono text-xs tabular-nums text-[#5C626E]">
+                      <div className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
                         {new Date(row.staleAfterMs).toISOString().slice(0, 10)}
                       </div>
                     )}
@@ -1246,7 +1251,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                       () => goWiki(row.path, row.state === "drift"),
                       "ghost",
                       "xs",
-                      "h-7 px-2 text-[#1D63DF] hover:bg-[#EEF4FF] hover:text-[#1D63DF]",
+                      "h-7 px-2 text-accent-foreground hover:bg-accent hover:text-accent-foreground",
                     )}
                   </Td>
                 </Tbl.TableRow>
@@ -1258,6 +1263,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
 
     return (
       <PageShell>
+        {section === "faq" && <KnowledgeModeBar active="faq" variant="strip" />}
         <PageHeader
           icon={H.ic(sectionIcon, 16)}
           title={title}
@@ -1293,10 +1299,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
         {s.pollFailed && (
           <div
             role="status"
-            className={cn(
-              C.ban,
-              "border-[#FCD99B] bg-[#FFF7E6] text-[#9A4A00]",
-            )}
+            className={cn(C.ban, "border-warn-border bg-warn-bg text-warn")}
           >
             暂时无法更新任务进度，正在自动重试。
             {b("立即刷新", () => void loadAll())}
@@ -1305,10 +1308,10 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
         {section === "jobs" && !s.loading && s.jobs.length > 0 && (
           <PageToolbar
             left={
-              <span className="tabular-nums text-[#474B54]">
+              <span className="tabular-nums text-text-secondary">
                 {sourceStats.ready} 份就绪资料 · {s.pages.length} 篇文档
                 {pendingCompile.needed && (
-                  <span className="ml-3 font-medium text-[#9A4A00]">
+                  <span className="ml-3 font-medium text-warn">
                     {pendingCompile.n} 份待编译
                   </span>
                 )}
@@ -1323,13 +1326,13 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
             }
           />
         )}
-        <ScrollArea className="min-h-0 flex-1 bg-white">
+        <ScrollArea className="min-h-0 flex-1 bg-surface">
           <div className="flex w-full flex-col">
             {p.jobId && !s.loading && (
               <div
                 className={cn(
                   C.ban,
-                  "border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF]",
+                  "border-accent-border bg-accent text-accent-foreground",
                 )}
               >
                 <span className="min-w-0 truncate">
@@ -1385,7 +1388,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               ))}
             {section === "review" && (
               <>
-                <p className="m-0 border-b border-[#E4E6EB] bg-[#FAFBFD] px-6 py-3 text-[13px] leading-5 text-[#474B54] max-[860px]:px-4">
+                <p className="m-0 border-b border-border bg-surface-subtle px-6 py-3 text-[13px] leading-5 text-text-secondary max-[860px]:px-4">
                   核对文档差异后可应用或驳回提案。用「事实纠偏」查找过时表述，批量生成提案。
                 </p>
                 <KbProposalQueue
@@ -1459,12 +1462,12 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               <>
                 {issuesPanel}
                 <section className="flex flex-col">
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E6EB] bg-white px-6 py-3 max-[860px]:px-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface px-6 py-3 max-[860px]:px-4">
                     <div className="flex items-center gap-2.5">
-                      <h2 className="m-0 text-[13.5px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+                      <h2 className="m-0 text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">
                         文档核验
                       </h2>
-                      <span className="font-mono text-[12px] tabular-nums text-[#5C626E]">
+                      <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                         {healthRows.length} 篇文档 ·{" "}
                         {healthRows.reduce((sum, r) => sum + r.claimCount, 0)}{" "}
                         条依据
@@ -1476,7 +1479,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                         s.health,
                         (health) => set({ health }),
                         "按状态筛选文档",
-                        "h-7 w-[136px] bg-white text-[12.5px]",
+                        "h-7 w-[136px] bg-surface text-[12.5px]",
                       )}
                     </div>
                   </div>
@@ -1531,8 +1534,8 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
 
   const sourcesBanner =
     activeJobs.length > 0 ? (
-      <div className={cn(C.ban, "border-[#C9DDFE] bg-[#EEF4FF]")}>
-        <div className="flex items-center gap-2 tabular-nums text-[#1D63DF]">
+      <div className={cn(C.ban, "border-accent-border bg-accent")}>
+        <div className="flex items-center gap-2 tabular-nums text-accent-foreground">
           {spin(13)}
           <span className="font-medium">
             编译进行中（{Md.localizeJobStatus(activeJobs[0].status)} ·{" "}
@@ -1544,13 +1547,13 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
           goJobs,
           "ghost",
           "xs",
-          "h-6 px-2 text-[#1D63DF] hover:bg-[#C9DDFE]/45 hover:text-[#1D63DF]",
+          "h-6 px-2 text-accent-foreground hover:bg-accent hover:text-accent-foreground",
         )}
       </div>
     ) : pendingCompile.needed ? (
-      <div className={cn(C.ban, "border-[#FCD99B] bg-[#FFF7E6]")}>
-        <div className="flex items-center gap-2 tabular-nums text-[#9A4A00]">
-          {dot("bg-[#F59E0B]")}
+      <div className={cn(C.ban, "border-warn-border bg-warn-bg")}>
+        <div className="flex items-center gap-2 tabular-nums text-warn">
+          {dot("bg-warn-dot")}
           <span>
             {pendingCompile.uncompiled
               ? `已有 ${sourceStats.ready} 份就绪资料尚未编译生成知识文档`
@@ -1562,20 +1565,20 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
           goJobs,
           "ghost",
           "xs",
-          "h-6 px-2 text-[#9A4A00] hover:bg-[#FCD99B]/35",
+          "h-6 px-2 text-warn hover:bg-warn-bg",
         )}
       </div>
     ) : null;
 
   const sourcesToolbarRight = (
-    <div className="flex items-center gap-2.5 whitespace-nowrap font-mono text-xs tabular-nums text-[#5C626E]">
+    <div className="flex items-center gap-2.5 whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground">
       {s.sources.length > 0 && (
         <>
           <span className="inline-flex items-center gap-1.5">
             {dot(
               sourceStats.ready === s.sources.length
-                ? "bg-[#00C352]"
-                : "bg-[#F59E0B]",
+                ? "bg-ok-dot"
+                : "bg-warn-dot",
             )}
             {sourceStats.ready}/{s.sources.length} 已就绪
           </span>
@@ -1592,7 +1595,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
   const relatedCell = (id: string) => {
     const pages = pagesBySource.get(id) ?? [];
     return (
-      <Td className="text-xs tabular-nums text-[#5C626E] max-[900px]:hidden">
+      <Td className="text-xs tabular-nums text-muted-foreground max-[900px]:hidden">
         {pages.length === 1 ? (
           <Button
             size="xs"
@@ -1647,8 +1650,8 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
         <PageToolbar
           left={
             <>
-              <InputGroup className="h-7 w-[240px] bg-white max-[640px]:w-full">
-                {H.ic(L.Search, 13, "shrink-0 text-[#5C626E]")}
+              <InputGroup className="h-7 w-[240px] bg-surface max-[640px]:w-full">
+                {H.ic(L.Search, 13, "shrink-0 text-muted-foreground")}
                 <Input
                   aria-label="筛选原始资料"
                   className="h-7 text-[12.5px]"
@@ -1667,7 +1670,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                 s.channel,
                 (channel) => set({ channel }),
                 "按来源渠道筛选资料",
-                "h-7 w-[118px] bg-white text-[12.5px]",
+                "h-7 w-[118px] bg-surface text-[12.5px]",
               )}
             </>
           }
@@ -1702,10 +1705,10 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                 const chars = Ch.getNumericMeta(src, "char_count");
                 const [stTxt, stDot] =
                   src.status === "ready"
-                    ? ["text-[#474B54]", "bg-[#00C352]"]
+                    ? ["text-text-secondary", "bg-ok-dot"]
                     : src.status === "error"
-                      ? ["font-medium text-[#B42318]", "bg-[#D92D20]"]
-                      : ["font-medium text-[#9A4A00]", "bg-[#F59E0B]"];
+                      ? ["font-medium text-err", "bg-err-dot"]
+                      : ["font-medium text-warn", "bg-warn-dot"];
                 return (
                   <Tbl.TableRow
                     key={src.id}
@@ -1713,7 +1716,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                     className={cn(
                       "group h-[52px]",
                       C.row,
-                      "hover:bg-[#FAFBFD]",
+                      "hover:bg-surface-subtle",
                     )}
                   >
                     <Td className="min-w-0 pl-6 max-[640px]:pl-4">
@@ -1729,37 +1732,37 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                           {fmt.label}
                         </span>
                         <div className="min-w-0">
-                          <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+                          <div className="truncate text-[13.5px] font-medium text-foreground">
                             {src.name}
                           </div>
                           {sub && sub !== src.name && (
                             <div
-                              className="truncate font-mono text-xs text-[#5C626E]"
+                              className="truncate font-mono text-xs text-muted-foreground"
                               title={sub}
                             >
                               {sub}
                             </div>
                           )}
                           {src.error && (
-                            <div className="truncate text-xs text-[#B42318]">
+                            <div className="truncate text-xs text-err">
                               {src.error}
                             </div>
                           )}
                         </div>
                       </div>
                     </Td>
-                    <Td className="whitespace-nowrap text-[12px] text-[#5C626E] max-[760px]:hidden">
+                    <Td className="whitespace-nowrap text-[12px] text-muted-foreground max-[760px]:hidden">
                       {displaySourceChannel(src)}
                     </Td>
                     <Td
                       className={cn(
                         C.mono,
-                        "text-[#474B54] max-[1130px]:hidden",
+                        "text-text-secondary max-[1130px]:hidden",
                       )}
                     >
                       {chars > 0 ? (
                         <span>
-                          <strong className="font-medium text-[#0F0F10]">
+                          <strong className="font-medium text-foreground">
                             {Md.formatCompactCharCount(chars)}
                           </strong>
                           {chunks > 0 ? ` · ${chunks} 段` : ""}
@@ -1767,7 +1770,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                       ) : chunks > 0 ? (
                         <span>{chunks} 段</span>
                       ) : (
-                        <span className="text-[#666B76]">—</span>
+                        <span className="text-muted-foreground">—</span>
                       )}
                     </Td>
                     {relatedCell(src.id)}
@@ -1781,13 +1784,13 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                     <Td
                       className={cn(
                         C.mono,
-                        "text-[#5C626E] max-[760px]:hidden",
+                        "text-muted-foreground max-[760px]:hidden",
                       )}
                     >
                       {Md.formatRelativeTime(src.lastSyncedAt ?? src.updatedAt)}
                     </Td>
                     <Td
-                      className="pr-6 text-right text-[#5C626E] max-[640px]:pr-4"
+                      className="pr-6 text-right text-muted-foreground max-[640px]:pr-4"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <Button
@@ -1806,43 +1809,43 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                 <Tbl.TableRow
                   key={file.path}
                   {...rowNav(() => set({ drawerRaw: file.path }))}
-                  className={cn(C.row, "h-[52px] hover:bg-[#FAFBFD]")}
+                  className={cn(C.row, "h-[52px] hover:bg-surface-subtle")}
                 >
                   <Td className="min-w-0 pl-6 max-[640px]:pl-4">
                     <div className="flex min-w-0 items-center gap-3">
                       <span
                         className={cn(
                           C.fmt,
-                          "border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF] max-[560px]:hidden",
+                          "border-accent-border bg-accent text-accent-foreground max-[560px]:hidden",
                         )}
                       >
                         MD
                       </span>
                       <div className="min-w-0">
-                        <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+                        <div className="truncate text-[13.5px] font-medium text-foreground">
                           {file.title}
                         </div>
-                        <div className="truncate font-mono text-xs text-[#5C626E]">
+                        <div className="truncate font-mono text-xs text-muted-foreground">
                           {file.path}
                         </div>
                       </div>
                     </div>
                   </Td>
-                  <Td className="whitespace-nowrap text-[12px] text-[#5C626E] max-[760px]:hidden">
+                  <Td className="whitespace-nowrap text-[12px] text-muted-foreground max-[760px]:hidden">
                     知识包
                   </Td>
-                  <Td className="whitespace-nowrap text-[12px] text-[#5C626E] max-[1130px]:hidden">
+                  <Td className="whitespace-nowrap text-[12px] text-muted-foreground max-[1130px]:hidden">
                     Markdown
                   </Td>
                   {relatedCell(file.path)}
-                  <Td className="whitespace-nowrap text-[12px] text-[#474B54]">
+                  <Td className="whitespace-nowrap text-[12px] text-text-secondary">
                     只读原文
                   </Td>
-                  <Td className="whitespace-nowrap font-mono text-[12px] text-[#666B76] max-[760px]:hidden">
+                  <Td className="whitespace-nowrap font-mono text-[12px] text-muted-foreground max-[760px]:hidden">
                     —
                   </Td>
                   <Td
-                    className="pr-6 text-right text-[#5C626E] max-[640px]:pr-4"
+                    className="pr-6 text-right text-muted-foreground max-[640px]:pr-4"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <Button
@@ -1873,7 +1876,10 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       />
       {p.connectionId && (
         <div
-          className={cn(C.ban, "border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF]")}
+          className={cn(
+            C.ban,
+            "border-accent-border bg-accent text-accent-foreground",
+          )}
         >
           <span className="tabular-nums">
             仅查看所选连接的原始资料 · {filteredSources.length} 份
@@ -1882,7 +1888,9 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
         </div>
       )}
       {sourcesBanner}
-      <ScrollArea className="min-h-0 flex-1 bg-white">{sourcesMain}</ScrollArea>
+      <ScrollArea className="min-h-0 flex-1 bg-surface">
+        {sourcesMain}
+      </ScrollArea>
 
       <Ch.SourceChunkDrawer
         config={config}

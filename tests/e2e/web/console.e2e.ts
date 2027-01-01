@@ -120,7 +120,6 @@ describe("web console", { platforms: ["web"] }, () => {
     await expect(screen.getByRole("button", { name: "启动编译" })).toBeHidden();
     await expect(screen.getByRole("button", { name: "重新编译" })).toBeHidden();
 
-    await screen.getByRole("button", { name: `返回 ${kbName}` }).click();
     await screen.getByRole("button", { name: "返回工作区知识库列表" }).click();
     await expect(browser).toHaveURL(new RegExp(`/projects/${wsId}/kbs$`));
     await expect(screen.getByRole("button", { name: kbName })).toBeVisible();
@@ -590,7 +589,7 @@ describe("web console", { platforms: ["web"] }, () => {
         ? (snapshot as Array<{ label?: string; confirm?: string }>)
         : [];
       const subNavLabels = Array.from(
-        document.querySelectorAll('nav[aria-label="治理"] a'),
+        document.querySelectorAll('nav[aria-label="评测与验证"] a'),
       ).map((el) => el.textContent?.trim() ?? "");
       return {
         toolNames,
@@ -599,20 +598,20 @@ describe("web console", { platforms: ["web"] }, () => {
       };
     });
     expect(ledgerWebMcp.toolNames).toEqual(["act", "query", "snapshot"]);
-    expect(ledgerWebMcp.subNavLabels.some((t) => t.includes("修订提案"))).toBe(
-      true,
-    );
+    expect(
+      ledgerWebMcp.subNavLabels.some((t) => t.includes("评测与基准")),
+    ).toBe(true);
+    expect(
+      ledgerWebMcp.subNavLabels.some((t) => t.includes("自查与漂移")),
+    ).toBe(true);
     expect(ledgerWebMcp.subNavLabels.some((t) => t.includes("核验台账"))).toBe(
-      true,
-    );
-    expect(ledgerWebMcp.subNavLabels.some((t) => t.includes("知识需求"))).toBe(
       true,
     );
     expect(
       ledgerWebMcp.snapshotLabels.some((label) => label.includes("核验台账")),
     ).toBe(true);
     expect(
-      ledgerWebMcp.snapshotLabels.some((label) => label.includes("知识需求")),
+      ledgerWebMcp.snapshotLabels.some((label) => label.includes("治理")),
     ).toBe(true);
 
     const gapReqButton = screen.getByRole("button", { name: gapRequestId });

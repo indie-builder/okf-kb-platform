@@ -160,14 +160,14 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
     return (
       <div
         key={conn.id}
-        className="@container px-5 py-4 transition-colors duration-150 hover:bg-[#FAFBFD] max-[640px]:px-4"
+        className="@container px-5 py-4 transition-colors duration-150 hover:bg-surface-subtle max-[640px]:px-4"
       >
         <div className="flex flex-wrap items-start gap-x-3 gap-y-3">
           <H.PlatformBrandEmblem pluginId={conn.type} />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span
-                className="truncate text-[15px] font-semibold tracking-[-0.01em] text-[#0F0F10]"
+                className="truncate text-[15px] font-semibold tracking-[-0.01em] text-foreground"
                 title={conn.name}
               >
                 {conn.name}
@@ -182,24 +182,22 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
                 {st.label}
               </span>
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5 text-[#5C626E]">
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5 text-muted-foreground">
               <span>{H.getConnectorLabel(conn.type)}</span>
-              <span className="text-[#C8CDD8]" aria-hidden="true">
+              <span className="text-border-strong" aria-hidden="true">
                 ·
               </span>
               <span title={conn.syncSchedule ?? undefined}>
                 {H.formatScheduleLabel(conn.syncSchedule)}
               </span>
-              <span className="text-[#C8CDD8]" aria-hidden="true">
+              <span className="text-border-strong" aria-hidden="true">
                 ·
               </span>
               <span>
                 {conn.syncMode === "incremental" ? "增量同步" : "全量同步"}
               </span>
               {conn.syncDeletions && (
-                <span className="font-medium text-[#9A4A00]">
-                  同步删除已开启
-                </span>
+                <span className="font-medium text-warn">同步删除已开启</span>
               )}
             </div>
             {hasAutoBadges && (
@@ -225,16 +223,16 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
           <div className="flex w-full flex-col gap-1.5 text-[13px] @min-[631px]:pl-12">
             {scope && (
               <div className="flex min-w-0 items-baseline gap-3">
-                <span className="shrink-0 text-[#5C626E]">同步范围</span>
-                <span className="min-w-0 break-words text-[#474B54] [overflow-wrap:anywhere]">
+                <span className="shrink-0 text-muted-foreground">同步范围</span>
+                <span className="min-w-0 break-words text-text-secondary [overflow-wrap:anywhere]">
                   {scope}
                 </span>
               </div>
             )}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span className="text-[#5C626E]">上次同步</span>
+              <span className="text-muted-foreground">上次同步</span>
               <span
-                className="tabular-nums text-[#474B54]"
+                className="tabular-nums text-text-secondary"
                 title={
                   conn.lastSyncAt
                     ? new Date(conn.lastSyncAt).toLocaleString()
@@ -246,14 +244,14 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
               {syncTime &&
                 (conn.lastSyncStatus === "partial" ||
                   conn.lastSyncStatus === "success") && (
-                  <span className="tabular-nums text-[#474B54]">
+                  <span className="tabular-nums text-text-secondary">
                     {changes || "内容无变化"}
                   </span>
                 )}
               {traceId && (
                 <button
                   type="button"
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 font-mono text-xs text-[#474B54] transition-colors duration-150 hover:bg-[#F2F4F7] hover:text-[#0F0F10]"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 font-mono text-xs text-text-secondary transition-colors duration-150 hover:bg-surface-subtle hover:text-foreground"
                   aria-label="复制跟踪 ID"
                   title={traceId}
                   onClick={() => copyTrace(traceId)}
@@ -274,7 +272,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
               )}
             </div>
             {truncationMsg && (
-              <p className="m-0 text-xs font-medium text-[#9A4A00]">
+              <p className="m-0 text-xs font-medium text-warn">
                 {truncationMsg}
               </p>
             )}
@@ -289,26 +287,26 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
   const cliBanner = (
     <section
       aria-label="CLI 与 MCP 同步接入"
-      className="rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD] px-4 py-3.5"
+      className="rounded-[10px] border border-border bg-surface-subtle px-4 py-3.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[13px] font-medium text-[#0F0F10]">
-          {H.ic(L.Terminal, 14, "shrink-0 text-[#5C626E]")}
+        <div className="flex items-center gap-2 text-[13px] font-medium text-foreground">
+          {H.ic(L.Terminal, 14, "shrink-0 text-muted-foreground")}
           <span>通过 CLI 或 MCP 配置并触发外围同步</span>
         </div>
-        <span className="text-xs text-[#5C626E]">
+        <span className="text-xs text-muted-foreground">
           MCP：
-          <code className="rounded-[4px] border border-[#E4E6EB] bg-white px-1 py-0.5 font-mono text-[11.5px] text-[#0F0F10]">
+          <code className="rounded-[4px] border border-border bg-surface px-1 py-0.5 font-mono text-[11.5px] text-foreground">
             kb_sync_upsert
           </code>{" "}
           /{" "}
-          <code className="rounded-[4px] border border-[#E4E6EB] bg-white px-1 py-0.5 font-mono text-[11.5px] text-[#0F0F10]">
+          <code className="rounded-[4px] border border-border bg-surface px-1 py-0.5 font-mono text-[11.5px] text-foreground">
             kb_sync_provision
           </code>
         </span>
       </div>
-      <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-[8px] border border-[#E4E6EB] bg-white px-3 py-2">
-        <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[12px] leading-5 text-[#0F0F10] select-all">
+      <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-[8px] border border-border bg-surface px-3 py-2">
+        <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[12px] leading-5 text-foreground select-all">
           {provisionCmd}
         </code>
         <Button
@@ -320,14 +318,14 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
           {H.ic(
             copiedCmd ? L.Check : L.Copy,
             12,
-            copiedCmd ? "text-[#007A33]" : "text-[#5C626E]",
+            copiedCmd ? "text-ok" : "text-muted-foreground",
           )}
           {copiedCmd ? "已复制" : "复制命令"}
         </Button>
       </div>
-      <p className="m-0 mt-2 text-xs text-[#5C626E]">
+      <p className="m-0 mt-2 text-xs text-muted-foreground">
         支持 GitHub、GitLab、飞书/Lark 与网页抓取（
-        <code className="font-mono text-[#0F0F10]">
+        <code className="font-mono text-foreground">
           okfkb sync provision web-crawl --kb {p.kb.id} --seed-url &lt;url&gt;
           --wait
         </code>
@@ -345,7 +343,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
   ) : data.loading && !data.conns.length ? (
     <Skeleton className="h-36 w-full rounded-[10px]" />
   ) : !data.conns.length && p.connectionId ? (
-    <p className="text-sm text-[#474B54]">
+    <p className="text-sm text-text-secondary">
       原同步连接已移除，已同步的资料仍可查阅。
     </p>
   ) : !data.conns.length ? (
@@ -367,7 +365,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
   ) : (
     <section className="space-y-4">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="m-0 text-sm font-semibold tracking-[-0.01em] tabular-nums text-[#0F0F10]">
+        <h2 className="m-0 text-sm font-semibold tracking-[-0.01em] tabular-nums text-foreground">
           已配置连接 ({data.pg?.total ?? data.conns.length})
         </h2>
       </div>
@@ -396,10 +394,10 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
           </Button>
         }
       />
-      <ScrollArea className="min-h-0 flex-1 bg-white">
+      <ScrollArea className="min-h-0 flex-1 bg-surface">
         <div className="mx-auto w-full max-w-[1120px] space-y-5 px-8 py-7 max-[860px]:px-4 max-[860px]:py-5">
           {p.connectionId && (
-            <div className="flex items-center justify-between border-b border-[#E4E6EB] pb-3 text-sm text-[#474B54]">
+            <div className="flex items-center justify-between border-b border-border pb-3 text-sm text-text-secondary">
               原始资料所属连接
               <Button variant="outline" size="xs" onClick={p.onShowAll}>
                 查看全部连接

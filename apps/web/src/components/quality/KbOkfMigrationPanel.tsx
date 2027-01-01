@@ -74,17 +74,17 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
       toggle={[
         expanded,
         () => setExpanded((v) => !v),
-        result?.warnings.length ? "bg-[#F59E0B]" : "bg-[#3782FF]",
+        result?.warnings.length ? "bg-warn-dot" : "bg-primary",
         <ChevronRight
           size={14}
-          className={`shrink-0 text-[#5C626E] transition-transform duration-150 ${expanded ? "rotate-90" : ""}`}
+          className={`shrink-0 text-muted-foreground transition-transform duration-150 ${expanded ? "rotate-90" : ""}`}
         />,
       ]}
     >
       {expanded && (
-        <div className="flex flex-col gap-4 border-t border-[#E4E6EB] bg-white px-4 py-4 md:px-6">
+        <div className="flex flex-col gap-4 border-t border-border bg-surface px-4 py-4 md:px-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-[#474B54]">
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
               <Checkbox
                 checked={portableLinks}
                 disabled={busy}
@@ -114,7 +114,7 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                 {busyId === "preview" ? "预览中..." : "预览变更"}
               </Button>
             ) : (
-              <span className="text-xs text-[#5C626E]">
+              <span className="text-xs text-muted-foreground">
                 需具备 kb:update 权限方可在 Web 预览迁移结果
               </span>
             )}
@@ -123,29 +123,35 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
           <div
             className={`flex flex-col gap-2 px-3.5 py-2.5 text-xs ${Q.CLS.box}`}
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[#474B54]">
-              <span className="inline-flex items-center gap-1.5 font-medium text-[#0F0F10]">
-                <Terminal size={12} className="text-[#5C626E]" aria-hidden />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-text-secondary">
+              <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                <Terminal
+                  size={12}
+                  className="text-muted-foreground"
+                  aria-hidden
+                />
                 实际执行请使用 CLI 或 MCP（
-                <code className="font-mono text-[#0F0F10]">kb_migrate_v03</code>
+                <code className="font-mono text-foreground">
+                  kb_migrate_v03
+                </code>
                 ）
               </span>
               <Button
                 type="button"
                 variant="outline"
                 size="xs"
-                className="h-6 bg-white"
+                className="h-6 bg-surface"
                 onClick={copyCli}
               >
                 {copiedCmd ? (
-                  <Check size={11} className="text-[#007A33]" aria-hidden />
+                  <Check size={11} className="text-ok" aria-hidden />
                 ) : (
                   <Copy size={11} aria-hidden />
                 )}
                 {copiedCmd ? "已复制" : "复制命令"}
               </Button>
             </div>
-            <code className="overflow-x-auto whitespace-nowrap rounded-[6px] border border-[#E4E6EB] bg-white px-2.5 py-1.5 font-mono text-xs text-[#0F0F10] select-all">
+            <code className="overflow-x-auto whitespace-nowrap rounded-[6px] border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-foreground select-all">
               {cliCmd}
             </code>
           </div>
@@ -157,11 +163,11 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                   <CheckCircle2 size={11} aria-hidden />
                   预览变更结果
                 </Badge>
-                <span className="font-mono tabular-nums text-[#474B54]">
+                <span className="font-mono tabular-nums text-text-secondary">
                   迁移文档 {result.migratedPages.length} 篇
                 </span>
-                <span className="text-[#C8CDD8]">·</span>
-                <span className="font-mono tabular-nums text-[#474B54]">
+                <span className="text-border-strong">·</span>
+                <span className="font-mono tabular-nums text-text-secondary">
                   转换便携链接 {result.portableLinksConverted} 处
                 </span>
               </div>
@@ -173,24 +179,24 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                       key={pg}
                       type="button"
                       onClick={() => p.onNavigateWiki(pg)}
-                      className="cursor-pointer rounded-[5px] border border-[#E4E6EB] bg-white px-2 py-0.5 font-mono text-xs text-[#1D63DF] transition-colors duration-150 hover:border-[#C9DDFE] hover:bg-[#EEF4FF]"
+                      className="cursor-pointer rounded-[5px] border border-border bg-surface px-2 py-0.5 font-mono text-xs text-accent-foreground transition-colors duration-150 hover:border-accent-border hover:bg-accent"
                     >
                       {pg}
                     </button>
                   ))}
                 </div>
               ) : (
-                <div className="text-[#5C626E]">
+                <div className="text-muted-foreground">
                   当前知识库文档均已符合 OKF v0.3 规范，无需迁移。
                 </div>
               )}
 
               {result.warnings.length > 0 && (
-                <div className="flex flex-col gap-1 rounded-[8px] border border-[#FCD99B] bg-[#FFF7E6] px-3 py-2 text-[#9A4A00]">
+                <div className="flex flex-col gap-1 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-warn">
                   <div className="flex items-center gap-1.5 font-medium tabular-nums">
                     <AlertTriangle
                       size={12}
-                      className="shrink-0 text-[#F59E0B]"
+                      className="shrink-0 text-warn"
                       aria-hidden
                     />
                     <span>迁移提醒 ({result.warnings.length})</span>

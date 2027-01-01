@@ -1,48 +1,176 @@
 import {
   ArrowRight,
   BookOpen,
+  Cable,
   CornerDownLeft,
   FileText,
+  FlaskConical,
+  GitPullRequest,
+  HelpCircle,
   MessageCircleQuestion,
+  Network,
   RefreshCw,
+  Route,
+  Sparkles,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import * as C from "@/components/ui/command";
 import * as D from "@/components/ui/dialog";
 import type { AppRoute } from "@/lib/router";
+import { useShell } from "@/lib/shell-context";
 import { matchesKb, useWorkspaceSearch } from "@/lib/workspace-search";
 import type { ApiConfig, KnowledgeBase, Workspace } from "@/types";
 import { highlight } from "@/utils/search-text";
+
+type QuickAction = {
+  id: string;
+  label: string;
+  hint: string;
+  keywords: string[];
+  icon: typeof BookOpen;
+  run: () => void;
+};
 
 export function WorkspaceFinder({
   config,
   workspace,
   kbs,
+  activeKb,
+  lastRead,
   navigate,
   onClose,
 }: {
   config: ApiConfig;
   workspace: Workspace;
   kbs: KnowledgeBase[];
+  activeKb?: KnowledgeBase | null;
+  lastRead?: { kbId: string; title: string; page: string };
   navigate: (route: AppRoute) => void;
   onClose: () => void;
 }) {
+  const { openAskDrawer } = useShell();
   const [text, setText] = useState("");
   const [committedText, setCommittedText] = useState("");
-  const query = committedText.trim();
+  const rawQuery = committedText.trim();
+  const commandMode = rawQuery.startsWith(">");
+  const query = commandMode ? rawQuery.slice(1).trim() : rawQuery;
   const wsId = workspace.id;
-  const { search, retry } = useWorkspaceSearch(config, wsId, query);
-  const matches = kbs.filter((kb) => matchesKb(kb, query));
-  const loading = Boolean(query && !search);
-  const failed = Boolean(query && search?.error);
-  const hits = query ? (search?.hits ?? []) : [];
-  const hasResults = matches.length > 0 || hits.length > 0;
+  const { search, retry } = useWorkspaceSearch(
+    config,
+    wsId,
+    commandMode ? "" : query,
+  );
+  const matches = commandMode ? [] : kbs.filter((kb) => matchesKb(kb, query));
+  const loading = Boolean(!commandMode && query && !search);
+  const failed = Boolean(!commandMode && query && search?.error);
+  const hits = !commandMode && query ? (search?.hits ?? []) : [];
+
+  const open = useCallback(
+    (route: AppRoute) => {
+      onClose();
+      navigate(route);
+    },
+    [onClose, navigate],
+  );
+
+  const quickActions = useMemo<QuickAction[]>(() => {
+    const list: QuickAction[] = [];
+    if (activeKb) {
+      const kbId = activeKb.id;
+      list.push(
+        {
+          id: "go:wiki",
+          label: `打开 ${activeKb.name} · OKF 文档`,
+          hint: "知识",
+          keywords: ["wiki", "文档", "okf", "知识"],
+          icon: BookOpen,
+          run: () => open({ section: "kb", wsId, kbId, kbView: "wiki" }),
+        },
+        {
+          id: "go:scenarios",
+          label: `打开 ${activeKb.name} · 业务场景`,
+          hint: "知识",
+          keywords: ["scenarios", "场景", "链路"],
+          icon: Route,
+          run: () => open({ section: "kb", wsId, kbId, kbView: "scenarios" }),
+        },
+        {
+          id: "go:faq",
+          label: `打开 ${activeKb.name} · 标准问答`,
+          hint: "知识",
+          keywords: ["faq", "问答", "常见问题"],
+          icon: HelpCircle,
+          run: () => open({ section: "kb", wsId, kbId, kbView: "faq" }),
+        },
+        {
+          id: "go:graph",
+          label: `打开 ${activeKb.name} · 知识图谱`,
+          hint: "图谱",
+          keywords: ["graph", "图谱", "影响"],
+          icon: Network,
+          run: () => open({ section: "kb", wsId, kbId, kbView: "graph" }),
+        },
+        {
+          id: "go:review",
+          label: `打开 ${activeKb.name} · 修订提案与治理`,
+          hint: "治理",
+          keywords: ["review", "治理", "提案", "quality"],
+          icon: GitPullRequest,
+          run: () => open({ section: "kb", wsId, kbId, kbView: "review" }),
+        },
+        {
+          id: "go:evals",
+          label: `打开 ${activeKb.name} · 评测与自查`,
+          hint: "评测",
+          keywords: ["eval", "audit", "ledger", "评测", "自查", "台账"],
+          icon: FlaskConical,
+          run: () => open({ section: "kb", wsId, kbId, kbView: "evals" }),
+        },
+        {
+          id: "go:sync",
+          label: `打开 ${activeKb.name} · 同步遥测`,
+          hint: "同步",
+          keywords: ["sync", "sources", "jobs", "同步", "资料", "编译"],
+          icon: Cable,
+          run: () => open({ section: "kb", wsId, kbId, kbView: "sync" }),
+        },
+      );
+    }
+    list.push({
+      id: "cmd:ask",
+      label: "打开右侧 AI 问答抽屉",
+      hint: "⌘I",
+      keywords: ["ask", "ai", "问答", "chat", "助手"],
+      icon: Sparkles,
+      run: () => {
+        onClose();
+        openAskDrawer();
+      },
+    });
+    return list;
+  }, [activeKb, wsId, openAskDrawer, onClose, open]);
+
+  const filteredActions = useMemo(() => {
+    if (!commandMode && query) return [];
+    const q = query.toLowerCase();
+    if (!q) return commandMode ? quickActions : quickActions.slice(0, 4);
+    return quickActions.filter(
+      (a) =>
+        a.label.toLowerCase().includes(q) ||
+        a.hint.toLowerCase().includes(q) ||
+        a.keywords.some((k) => k.toLowerCase().includes(q)),
+    );
+  }, [commandMode, query, quickActions]);
+
+  const hasResults =
+    matches.length > 0 ||
+    hits.length > 0 ||
+    filteredActions.length > 0 ||
+    Boolean(!rawQuery && lastRead) ||
+    Boolean(!commandMode && query);
   const status = loading ? "loading" : failed ? "error" : "idle";
-  const open = (route: AppRoute) => {
-    onClose();
-    navigate(route);
-  };
+
   return (
     <D.Dialog open onOpenChange={(o) => !o && onClose()}>
       <D.DialogBackdrop instant />
@@ -55,11 +183,11 @@ export function WorkspaceFinder({
             onClose();
           }
         }}
-        className="top-[min(14dvh,132px)] max-h-[78dvh] max-w-[620px] translate-y-0 gap-0 overflow-hidden rounded-[12px] border border-[#E4E6EB] bg-white p-0 shadow-[0_16px_40px_-12px_rgba(15,15,16,0.14)] max-[520px]:top-3 max-[520px]:max-h-[calc(100dvh-1.5rem)] max-[520px]:p-0"
+        className="top-[min(14dvh,132px)] max-h-[78dvh] max-w-[620px] translate-y-0 gap-0 overflow-hidden rounded-[12px] border border-border bg-surface p-0 shadow-[var(--shadow-popover)] max-[520px]:top-3 max-[520px]:max-h-[calc(100dvh-1.5rem)] max-[520px]:p-0"
       >
-        <D.DialogTitle className="sr-only">快速查找</D.DialogTitle>
+        <D.DialogTitle className="sr-only">快速查找与命令面板</D.DialogTitle>
         <D.DialogDescription className="sr-only">
-          搜索当前工作区的知识库、常见问题和文档章节
+          搜索当前工作区的知识库、常见问题、文档章节，或输入 &gt; 执行快捷命令
         </D.DialogDescription>
         <C.Command
           query={text}
@@ -69,21 +197,47 @@ export function WorkspaceFinder({
           }}
           filter={false}
           status={status}
-          className="h-auto min-h-0 rounded-none bg-white [&_[data-slot=command-input-wrapper]]:h-13 [&_[data-slot=command-input-wrapper]]:shrink-0 [&_[data-slot=command-input-wrapper]]:gap-3 [&_[data-slot=command-input-wrapper]]:border-[#ECEEF2] [&_[data-slot=command-input-wrapper]]:px-4 [&_[data-slot=command-input-wrapper]]:pr-14"
+          className="h-auto min-h-0 rounded-none bg-surface [&_[data-slot=command-input-wrapper]]:h-13 [&_[data-slot=command-input-wrapper]]:shrink-0 [&_[data-slot=command-input-wrapper]]:gap-3 [&_[data-slot=command-input-wrapper]]:border-border-subtle [&_[data-slot=command-input-wrapper]]:px-4 [&_[data-slot=command-input-wrapper]]:pr-14"
         >
           <C.CommandInput
             autoFocus
             aria-label="输入知识库名称或文档关键词"
-            placeholder="输入知识库名称或文档关键词"
+            placeholder="搜索知识库、文档或输入 > 执行快捷操作…"
             className="min-w-0 text-[15px]"
           />
           <D.DialogClose
-            className="absolute top-2.5 right-3 flex size-8 cursor-pointer items-center justify-center rounded-[6px] text-[#5C626E] transition-colors hover:bg-[#EFEFF3] hover:text-[#0F0F10]"
+            className="absolute top-2.5 right-3 flex size-8 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
             aria-label="关闭快速查找"
           >
             <X size={16} aria-hidden />
           </D.DialogClose>
-          <C.CommandList className="min-h-0 max-h-[min(58dvh,480px)] px-1.5 py-1.5 empty:p-0 [&_mark]:rounded-[4px] [&_mark]:bg-[#EEF4FF] [&_mark]:px-0.5 [&_mark]:font-medium [&_mark]:text-[#1D63DF]">
+          <C.CommandList className="min-h-0 max-h-[min(58dvh,480px)] px-1.5 py-1.5 empty:p-0 [&_mark]:rounded-[4px] [&_mark]:bg-accent [&_mark]:px-0.5 [&_mark]:font-medium [&_mark]:text-accent-foreground">
+            {!rawQuery && lastRead && (
+              <C.CommandGroup heading="最近阅读">
+                <C.CommandItem
+                  value={`recent:${lastRead.kbId}:${lastRead.page}`}
+                  label={lastRead.title}
+                  className="cursor-pointer gap-3 rounded-[7px] px-3 py-2"
+                  onSelect={() =>
+                    open({
+                      section: "kb",
+                      wsId,
+                      kbId: lastRead.kbId,
+                      kbView: "wiki",
+                      page: lastRead.page,
+                    })
+                  }
+                >
+                  <FileText aria-hidden />
+                  <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                    {lastRead.title}
+                  </span>
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {lastRead.page}
+                  </span>
+                </C.CommandItem>
+              </C.CommandGroup>
+            )}
             {matches.length > 0 && (
               <C.CommandGroup heading="知识库">
                 {matches.map((kb) => (
@@ -97,10 +251,10 @@ export function WorkspaceFinder({
                     }
                   >
                     <BookOpen aria-hidden />
-                    <span className="min-w-0 flex-1 truncate font-medium text-[#0F0F10]">
+                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">
                       {highlight(kb.name, query)}
                     </span>
-                    <span className="text-xs tabular-nums text-[#5C626E]">
+                    <span className="text-xs tabular-nums text-muted-foreground">
                       {kb.pageCount ? `${kb.pageCount} 篇文档` : "暂无文档"}
                     </span>
                   </C.CommandItem>
@@ -111,7 +265,7 @@ export function WorkspaceFinder({
               <C.CommandItem
                 value="retry"
                 label="文档检索失败，点击重试"
-                className="cursor-pointer rounded-[7px] p-3 text-[13px] text-[#B42318]"
+                className="cursor-pointer rounded-[7px] p-3 text-[13px] text-err"
                 onSelect={() => retry()}
               >
                 <RefreshCw aria-hidden />
@@ -153,10 +307,10 @@ export function WorkspaceFinder({
                     >
                       <Icon aria-hidden />
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="truncate font-medium text-[#0F0F10]">
+                        <span className="truncate font-medium text-foreground">
                           {highlight(hit.title, query)}
                         </span>
-                        <span className="truncate text-xs text-[#5C626E]">
+                        <span className="truncate text-xs text-muted-foreground">
                           {hit.kbName}{" "}
                           {faq
                             ? " · 常见问题"
@@ -166,7 +320,7 @@ export function WorkspaceFinder({
                         </span>
                       </span>
                       {hit.status === "deprecated" && (
-                        <span className="rounded-[4px] border border-[#FCD99B] bg-[#FFF7E6] px-1.5 py-0.5 text-[11px] font-medium text-[#9A4A00]">
+                        <span className="rounded-[4px] border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[11px] font-medium text-warn">
                           已弃用
                         </span>
                       )}
@@ -175,44 +329,94 @@ export function WorkspaceFinder({
                 })}
               </C.CommandGroup>
             )}
-            {query && hasResults && (
-              <C.CommandItem
-                className="mt-0.5 cursor-pointer rounded-[7px] bg-[#EEF4FF]/65 px-3 py-2.5 text-[13px] font-medium text-[#1D63DF] data-highlighted:bg-[#EEF4FF] data-highlighted:text-[#1D63DF] [&_svg]:text-[#1D63DF]"
-                value="all"
-                label="在工作区查看全部结果"
-                onSelect={() =>
-                  open({ section: "kbs", wsId, searchQuery: query })
-                }
-              >
-                <ArrowRight aria-hidden />
-                在工作区查看全部结果
-              </C.CommandItem>
+            {filteredActions.length > 0 && (
+              <C.CommandGroup heading={commandMode ? "快捷命令" : "快捷操作"}>
+                {filteredActions.map((action) => {
+                  const Icon = action.icon;
+                  return (
+                    <C.CommandItem
+                      key={action.id}
+                      value={action.id}
+                      label={action.label}
+                      className="cursor-pointer gap-3 rounded-[7px] px-3 py-2"
+                      onSelect={action.run}
+                    >
+                      <Icon aria-hidden />
+                      <span className="min-w-0 flex-1 truncate text-foreground">
+                        {action.label}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        {action.hint}
+                      </span>
+                    </C.CommandItem>
+                  );
+                })}
+              </C.CommandGroup>
+            )}
+            {!commandMode && query && (
+              <C.CommandGroup heading="进一步操作">
+                <C.CommandItem
+                  value={`ask:${query}`}
+                  label={`向 AI 提问「${query}」`}
+                  className="cursor-pointer gap-3 rounded-[7px] px-3 py-2 text-accent-foreground [&_svg]:text-accent-foreground"
+                  onSelect={() => {
+                    onClose();
+                    openAskDrawer({ prompt: query });
+                  }}
+                >
+                  <Sparkles aria-hidden />
+                  <span className="min-w-0 flex-1 truncate font-medium">
+                    直接向 AI 提问「{query}」
+                  </span>
+                  <span className="text-xs text-muted-foreground">⌘I</span>
+                </C.CommandItem>
+                {hasResults && (
+                  <C.CommandItem
+                    className="cursor-pointer gap-3 rounded-[7px] bg-accent/65 px-3 py-2 text-[13px] font-medium text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground [&_svg]:text-accent-foreground"
+                    value="all"
+                    label="在工作区查看全部结果"
+                    onSelect={() =>
+                      open({ section: "kbs", wsId, searchQuery: query })
+                    }
+                  >
+                    <ArrowRight aria-hidden />
+                    在工作区查看全部结果
+                  </C.CommandItem>
+                )}
+              </C.CommandGroup>
             )}
           </C.CommandList>
           <C.CommandStatus className="hidden data-loading:block">
             {(state) => (state.loading ? "正在检索文档…" : null)}
           </C.CommandStatus>
-          <C.CommandEmpty className="px-4 py-8 text-center text-sm text-[#5C626E] data-loading:hidden">
-            {(state) =>
-              state.loading
-                ? null
-                : query
-                  ? "没有匹配结果，试试更短的关键词。"
-                  : "此工作区还没有知识库"
-            }
-          </C.CommandEmpty>
+          {!hasResults && !loading && (
+            <C.CommandEmpty className="px-4 py-8 text-center text-sm text-muted-foreground data-loading:hidden">
+              {query
+                ? "没有匹配结果，试试更短的关键词或直接向 AI 提问。"
+                : "此工作区还没有知识库"}
+            </C.CommandEmpty>
+          )}
         </C.Command>
-        <div className="flex shrink-0 items-center justify-between gap-4 border-t border-[#ECEEF2] bg-[#FAFBFD] px-4 py-2 text-xs text-[#5C626E]">
-          <span className="truncate">范围 · {workspace.name}</span>
+        <div className="flex shrink-0 items-center justify-between gap-4 border-t border-border-subtle bg-surface-subtle px-4 py-2 text-xs text-muted-foreground">
+          <span className="truncate">
+            范围 ·{" "}
+            {activeKb ? `${workspace.name} / ${activeKb.name}` : workspace.name}
+          </span>
           <span className="flex shrink-0 items-center gap-3 max-[520px]:hidden">
             <span className="inline-flex items-center gap-1.5">
-              <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded-[4px] border border-[#E2E5EB] bg-white px-1 font-mono text-[11px] text-[#474B54] shadow-[0_1px_0_#E2E5EB]">
-                <CornerDownLeft size={11} aria-hidden />
+              <kbd className="inline-flex h-5 items-center justify-center rounded-[4px] border border-border bg-surface px-1.5 font-mono text-[10.5px] text-text-secondary">
+                &gt;
               </kbd>
-              回车打开
+              命令
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <kbd className="inline-flex h-5 items-center justify-center rounded-[4px] border border-[#E2E5EB] bg-white px-1.5 font-mono text-[10.5px] text-[#474B54] shadow-[0_1px_0_#E2E5EB]">
+              <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded-[4px] border border-border bg-surface px-1 font-mono text-[11px] text-text-secondary">
+                <CornerDownLeft size={11} aria-hidden />
+              </kbd>
+              打开
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <kbd className="inline-flex h-5 items-center justify-center rounded-[4px] border border-border bg-surface px-1.5 font-mono text-[10.5px] text-text-secondary">
                 Esc
               </kbd>
               关闭

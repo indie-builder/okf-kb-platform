@@ -46,7 +46,7 @@ export function ButtonGroupText({
       ...props,
       "data-slot": "button-group-text",
       className: cn(
-        "flex items-center gap-2 rounded-[6px] border border-[#E4E6EB] bg-[#F2F4F7] px-3 text-[13px] font-medium text-[#474B54] [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4",
+        "flex items-center gap-2 rounded-[6px] border border-border bg-secondary px-3 text-[13px] font-medium text-text-secondary [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4",
         className,
       ),
       ...(useAsChild ? {} : { children }),

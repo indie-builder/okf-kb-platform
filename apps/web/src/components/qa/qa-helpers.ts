@@ -273,13 +273,14 @@ type TrustT = [
   string,
 ];
 const TRUST: Partial<Record<T.CitationTrustStatus, TrustT>> = {
-  verified: ["已核验", "success", "bg-[#00C352]"],
-  stale: ["待复核", "warning", "bg-[#F59E0B]"],
-  unresolved: ["来源未解析", "destructive", "bg-[#D92D20]"],
+  verified: ["已核验", "success", "bg-ok-dot"],
+  stale: ["待复核", "warning", "bg-warn-dot"],
+  unresolved: ["来源未解析", "destructive", "bg-err-dot"],
 };
 export const trustStatusMeta = (s?: T.CitationTrustStatus) => {
   const [label, variant, dotClass] =
-    (s && TRUST[s]) || (["未核验", "secondary", "bg-[#8C93A1]"] as TrustT);
+    (s && TRUST[s]) ||
+    (["未核验", "secondary", "bg-muted-foreground"] as TrustT);
   return { label, variant, dotClass };
 };
 

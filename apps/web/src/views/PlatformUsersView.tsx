@@ -133,8 +133,8 @@ export default function PlatformUsersView({
       />
       <PageToolbar
         left={
-          <InputGroup className="h-9 w-[292px] bg-white max-[640px]:w-full">
-            <Search size={14} className="text-[#5C626E]" aria-hidden />
+          <InputGroup className="h-9 w-[292px] bg-surface max-[640px]:w-full">
+            <Search size={14} className="text-muted-foreground" aria-hidden />
             <Input
               aria-label="搜索平台账号"
               placeholder="搜索姓名或邮箱"
@@ -150,10 +150,10 @@ export default function PlatformUsersView({
           </InputGroup>
         }
       />
-      <div className="flex shrink-0 items-start gap-2 border-b border-[#ECEEF2] bg-[#FAFBFD] px-7 py-2.5 text-[13px] leading-relaxed text-[#474B54] max-[860px]:px-4">
+      <div className="flex shrink-0 items-start gap-2 border-b border-border-subtle bg-surface-subtle px-7 py-2.5 text-[13px] leading-relaxed text-text-secondary max-[860px]:px-4">
         <Shield
           size={15}
-          className="mt-0.5 shrink-0 text-[#5C626E]"
+          className="mt-0.5 shrink-0 text-muted-foreground"
           aria-hidden
         />
         这里的变更影响整个平台。要调整一个团队的权限，请前往该工作区的成员与权限。
@@ -183,14 +183,14 @@ export default function PlatformUsersView({
         </PageState>
       ) : (
         <ScrollArea className="@container min-h-0 flex-1">
-          <div className="grid grid-cols-[minmax(0,1.3fr)_minmax(110px,0.7fr)_100px_140px_64px] gap-5 border-b border-[#E4E6EB] bg-[#FAFBFD] px-7 py-2.5 text-xs font-medium text-[#5C626E] @max-[790px]:hidden">
+          <div className="grid grid-cols-[minmax(0,1.3fr)_minmax(110px,0.7fr)_100px_140px_64px] gap-5 border-b border-border bg-surface-subtle px-7 py-2.5 text-xs font-medium text-muted-foreground @max-[790px]:hidden">
             <span>账号</span>
             <span>平台角色</span>
             <span>状态</span>
             <span>最近登录</span>
             <span className="text-right">操作</span>
           </div>
-          <ul className="divide-y divide-[#ECEEF2]">
+          <ul className="divide-y divide-border-subtle">
             {data.users.map((account) => {
               const admin = account.systemRole === "platform_admin";
               const disabled = account.status === "disabled";
@@ -198,18 +198,18 @@ export default function PlatformUsersView({
               return (
                 <li
                   key={account.id}
-                  className="grid grid-cols-[minmax(0,1.3fr)_minmax(110px,0.7fr)_100px_140px_64px] items-center gap-5 px-7 py-3.5 text-[13px] text-[#474B54] transition-colors hover:bg-[#FAFBFD] @max-[790px]:grid-cols-[minmax(0,1fr)_auto_auto] @max-[790px]:gap-2 @max-[790px]:px-4"
+                  className="grid grid-cols-[minmax(0,1.3fr)_minmax(110px,0.7fr)_100px_140px_64px] items-center gap-5 px-7 py-3.5 text-[13px] text-text-secondary transition-colors hover:bg-surface-subtle @max-[790px]:grid-cols-[minmax(0,1fr)_auto_auto] @max-[790px]:gap-2 @max-[790px]:px-4"
                 >
                   <div className="min-w-0 @max-[790px]:col-span-2">
                     <p
-                      className="truncate text-sm font-semibold text-[#0F0F10]"
+                      className="truncate text-sm font-semibold text-foreground"
                       title={account.name}
                     >
                       {account.name}
                       {me && "（本人）"}
                     </p>
                     <p
-                      className="mt-0.5 truncate text-[12.5px] text-[#5C626E]"
+                      className="mt-0.5 truncate text-[12.5px] text-muted-foreground"
                       title={account.email}
                     >
                       {account.email}
@@ -218,8 +218,8 @@ export default function PlatformUsersView({
                   <span
                     className={
                       admin
-                        ? "whitespace-nowrap font-medium text-[#1D63DF]"
-                        : "whitespace-nowrap text-[#474B54]"
+                        ? "whitespace-nowrap font-medium text-accent-foreground"
+                        : "whitespace-nowrap text-text-secondary"
                     }
                   >
                     {admin ? "平台管理员" : "普通账号"}
@@ -227,15 +227,15 @@ export default function PlatformUsersView({
                   <span
                     className={
                       disabled
-                        ? "inline-flex items-center gap-1.5 whitespace-nowrap text-[#B42318]"
-                        : "inline-flex items-center gap-1.5 whitespace-nowrap text-[#007A33]"
+                        ? "inline-flex items-center gap-1.5 whitespace-nowrap text-err"
+                        : "inline-flex items-center gap-1.5 whitespace-nowrap text-ok"
                     }
                   >
                     <span
                       className={
                         disabled
-                          ? "size-1.5 shrink-0 rounded-full bg-[#D92D20]"
-                          : "size-1.5 shrink-0 rounded-full bg-[#00C352]"
+                          ? "size-1.5 shrink-0 rounded-full bg-err-dot"
+                          : "size-1.5 shrink-0 rounded-full bg-ok-dot"
                       }
                       aria-hidden
                     />
@@ -243,7 +243,7 @@ export default function PlatformUsersView({
                   </span>
                   <span
                     title={account.lastLoginAt ?? undefined}
-                    className="text-xs tabular-nums text-[#5C626E] @max-[790px]:col-start-1 @max-[790px]:row-start-3"
+                    className="text-xs tabular-nums text-muted-foreground @max-[790px]:col-start-1 @max-[790px]:row-start-3"
                   >
                     <span className="hidden @max-[790px]:inline">
                       最近登录{" "}
@@ -257,7 +257,7 @@ export default function PlatformUsersView({
                       <Menu.DropdownMenu>
                         <Menu.DropdownMenuTrigger
                           aria-label={`管理账号 ${account.email}`}
-                          className="size-7 rounded-[6px] text-[#5C626E] hover:bg-[#EFEFF3] hover:text-[#0F0F10]"
+                          className="size-7 rounded-[6px] text-muted-foreground hover:bg-surface-hover hover:text-foreground"
                         >
                           <Ellipsis size={16} />
                         </Menu.DropdownMenuTrigger>
@@ -314,7 +314,7 @@ export default function PlatformUsersView({
         </ScrollArea>
       )}
       {pager && pager.totalPages > 1 && (
-        <div className="flex items-center justify-end gap-3 border-t border-[#E4E6EB] bg-[#FAFBFD] px-6 py-2 text-[13px] text-[#474B54]">
+        <div className="flex items-center justify-end gap-3 border-t border-border bg-surface-subtle px-6 py-2 text-[13px] text-text-secondary">
           <Button
             variant="outline"
             size="icon"
@@ -351,10 +351,7 @@ export default function PlatformUsersView({
             {action?.account.email} · {action?.impact}
           </AD.AlertDialogDescription>
           {error && (
-            <p
-              role="alert"
-              className="text-[13px] wrap-anywhere text-[#B42318]"
-            >
+            <p role="alert" className="text-[13px] wrap-anywhere text-err">
               {error}
             </p>
           )}

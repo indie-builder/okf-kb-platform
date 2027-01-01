@@ -17,17 +17,18 @@ const ALIGN = {
   end: "items-end",
 };
 const S = {
-  shell: "flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white",
-  hdr: "flex min-h-[48px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 bg-white py-2 pr-4 pl-[max(1rem,env(safe-area-inset-left))] min-[860px]:min-h-[52px] min-[860px]:flex-nowrap min-[860px]:px-6",
-  nav: "-ml-1 inline-flex shrink-0 text-[#474B54] min-[860px]:hidden",
-  h1: "m-0 min-w-0 text-[15px] font-semibold leading-snug tracking-[-0.015em] text-[#0F0F10] break-words min-[860px]:truncate",
-  cnt: "shrink-0 rounded-[5px] border border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0.5 text-[11.5px] font-medium tabular-nums text-[#5C626E]",
-  meta: "flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-[13px] text-[#5C626E] max-[640px]:hidden has-[button]:flex-none has-[button]:shrink-0",
-  bar: "flex min-h-[46px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#ECEEF2] bg-[#FAFBFD] px-4 py-2 text-[13px] min-[860px]:px-6",
+  shell:
+    "flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface",
+  hdr: "flex min-h-[48px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 bg-surface py-2 pr-4 pl-[max(1rem,env(safe-area-inset-left))] min-[860px]:min-h-[50px] min-[860px]:flex-nowrap min-[860px]:px-6",
+  nav: "-ml-1 inline-flex shrink-0 text-text-secondary min-[860px]:hidden",
+  h1: "m-0 min-w-0 text-[15px] font-semibold leading-snug tracking-[-0.015em] text-foreground break-words min-[860px]:truncate",
+  cnt: "shrink-0 rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 text-[11.5px] font-medium tabular-nums text-muted-foreground",
+  meta: "flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-[13px] text-muted-foreground max-[640px]:hidden has-[button]:flex-none has-[button]:shrink-0",
+  bar: "flex min-h-[44px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-4 py-2 text-[13px] min-[860px]:px-6",
   body: "mx-auto flex w-full max-w-[898px] flex-col gap-10 px-4 py-5 min-[860px]:px-6 min-[860px]:py-7",
-  secH: "m-0 text-[15px] font-semibold tracking-[-0.015em] text-[#0F0F10]",
-  row: "grid grid-cols-[minmax(200px,280px)_1fr] gap-6 border-b border-[#ECEEF2] py-4 last:border-b-0 max-[720px]:grid-cols-1 max-[720px]:gap-2",
-  desc: "m-0 mt-0.5 text-[13px] leading-relaxed text-[#5C626E]",
+  secH: "m-0 text-[15px] font-semibold tracking-[-0.015em] text-foreground",
+  row: "grid grid-cols-[minmax(200px,280px)_1fr] gap-6 border-b border-border-subtle py-4 last:border-b-0 max-[720px]:grid-cols-1 max-[720px]:gap-2",
+  desc: "m-0 mt-0.5 text-[13px] leading-relaxed text-muted-foreground",
   act: "ml-auto flex max-w-full flex-wrap items-center justify-end gap-2",
 };
 
@@ -57,7 +58,7 @@ export const PageLoading = ({
           {[0, 1, 2, 3, 4, 5].map((key) => (
             <div
               key={key}
-              className="flex flex-col gap-3 rounded-[10px] border border-[#E4E6EB] p-5"
+              className="flex flex-col gap-3 rounded-[10px] border border-border p-5"
             >
               <div className="flex items-center gap-3">
                 <Skeleton className="size-9 shrink-0 rounded-[7px]" />
@@ -68,7 +69,7 @@ export const PageLoading = ({
               </div>
               <Skeleton className="h-3 w-full" />
               <Skeleton className="h-3 w-4/5" />
-              <div className="mt-1 flex items-center justify-between border-t border-[#ECEEF2] pt-3">
+              <div className="mt-1 flex items-center justify-between border-t border-border-subtle pt-3">
                 <Skeleton className="h-3 w-20" />
                 <Skeleton className="h-3 w-16" />
               </div>
@@ -82,7 +83,7 @@ export const PageLoading = ({
     return (
       <div role="status" className="flex min-h-0 flex-1 overflow-hidden">
         <span className="sr-only">{label}</span>
-        <div className="hidden w-[280px] shrink-0 flex-col gap-3 border-r border-[#E4E6EB] p-4 md:flex">
+        <div className="hidden w-[280px] shrink-0 flex-col gap-3 border-r border-border p-4 md:flex">
           <Skeleton className="h-9 w-full" />
           {[0, 1, 2, 3, 4].map((key) => (
             <div key={key} className="flex flex-col gap-1.5 py-2">
@@ -111,7 +112,7 @@ export const PageLoading = ({
     return (
       <div role="status" className="flex min-h-0 flex-1 overflow-hidden">
         <span className="sr-only">{label}</span>
-        <div className="hidden w-[248px] shrink-0 flex-col gap-2.5 border-r border-[#E4E6EB] p-4 md:flex">
+        <div className="hidden w-[244px] shrink-0 flex-col gap-2.5 border-r border-border p-4 md:flex">
           <Skeleton className="h-8 w-full" />
           <Skeleton className="mt-2 h-4 w-4/5" />
           <Skeleton className="ml-3 h-3.5 w-3/4" />
@@ -120,7 +121,7 @@ export const PageLoading = ({
           <Skeleton className="ml-3 h-3.5 w-4/5" />
           <Skeleton className="ml-3 h-3.5 w-1/2" />
         </div>
-        <div className="mx-auto flex w-full max-w-[780px] flex-1 flex-col gap-4 px-8 py-7 max-[640px]:px-4">
+        <div className="mx-auto flex w-full max-w-[740px] flex-1 flex-col gap-4 px-8 py-7 max-[640px]:px-4">
           <Skeleton className="h-8 w-1/2" />
           <div className="flex gap-2">
             <Skeleton className="h-5 w-16 rounded-full" />
@@ -147,8 +148,8 @@ export const PageLoading = ({
           <Skeleton className="h-9 w-64 max-w-full" />
           <Skeleton className="h-9 w-24" />
         </div>
-        <div className="overflow-hidden rounded-[10px] border border-[#E4E6EB]">
-          <div className="grid grid-cols-[2fr_1fr_1fr_100px] gap-4 border-b border-[#E4E6EB] bg-[#FAFBFD] px-4 py-3">
+        <div className="overflow-hidden rounded-[10px] border border-border">
+          <div className="grid grid-cols-[2fr_1fr_1fr_100px] gap-4 border-b border-border bg-surface-subtle px-4 py-3">
             <Skeleton className="h-3.5 w-24" />
             <Skeleton className="h-3.5 w-16" />
             <Skeleton className="h-3.5 w-20" />
@@ -157,7 +158,7 @@ export const PageLoading = ({
           {[0, 1, 2, 3, 4].map((key) => (
             <div
               key={key}
-              className="grid grid-cols-[2fr_1fr_1fr_100px] items-center gap-4 border-b border-[#ECEEF2] px-4 py-3.5 last:border-b-0"
+              className="grid grid-cols-[2fr_1fr_1fr_100px] items-center gap-4 border-b border-border-subtle px-4 py-3.5 last:border-b-0"
             >
               <Skeleton className="h-4 w-3/4" />
               <Skeleton className="h-4 w-2/3" />
@@ -180,7 +181,7 @@ export const PageLoading = ({
       {[0, 1, 2].map((key) => (
         <div
           key={key}
-          className="flex items-center gap-3 border-b border-[#ECEEF2] pb-5"
+          className="flex items-center gap-3 border-b border-border-subtle pb-5"
         >
           <Skeleton className="size-9 shrink-0" />
           <div className="flex flex-1 flex-col gap-2">
@@ -210,15 +211,15 @@ export const PageState = (p: {
   >
     {(p.icon || p.retry) && (
       <div
-        className="mb-2 flex size-11 shrink-0 items-center justify-center rounded-[10px] border border-[#E4E6EB] bg-[#F7F8FA] text-[#5C626E]"
+        className="mb-2 flex size-11 shrink-0 items-center justify-center rounded-[10px] border border-border bg-surface-subtle text-muted-foreground"
         aria-hidden
       >
         {p.icon ?? <Unplug size={20} />}
       </div>
     )}
-    <h2 className="text-[15px] font-semibold text-[#0F0F10]">{p.title}</h2>
+    <h2 className="text-[15px] font-semibold text-foreground">{p.title}</h2>
     {p.description && (
-      <p className="m-0 max-w-sm text-[13px] leading-relaxed text-[#5C626E]">
+      <p className="m-0 max-w-sm text-[13px] leading-relaxed text-muted-foreground">
         {p.description}
       </p>
     )}
@@ -246,7 +247,7 @@ export function PageHeader(p: {
 }) {
   const { onOpen: nav } = useContext(NavCtx);
   return (
-    <header className="@container/navigation shrink-0 border-b border-[#E4E6EB] bg-white">
+    <header className="@container/navigation shrink-0 border-b border-border bg-surface">
       <div
         className={cn(
           S.hdr,
@@ -268,7 +269,7 @@ export function PageHeader(p: {
           )}
           {p.icon && (
             <span
-              className="flex shrink-0 items-center text-[#5C626E] [&>svg]:size-[17px] max-[640px]:hidden"
+              className="flex shrink-0 items-center text-muted-foreground [&>svg]:size-[17px] max-[640px]:hidden"
               aria-hidden
             >
               {p.icon}
@@ -322,7 +323,7 @@ export const PageToolbar = (p: {
   </div>
 );
 export const PageSettingBody = (p: Box) => (
-  <div className="min-h-0 flex-1 overflow-y-auto bg-white">
+  <div className="min-h-0 flex-1 overflow-y-auto bg-surface">
     <div className={cn(S.body, p.className)}>{p.children}</div>
   </div>
 );
@@ -341,7 +342,7 @@ export const PageSettingSection = (p: {
       </div>
       {p.actions && <div className={S.act}>{p.actions}</div>}
     </div>
-    <div className="flex flex-col border-t border-[#E4E6EB]">{p.children}</div>
+    <div className="flex flex-col border-t border-border">{p.children}</div>
   </section>
 );
 export const PageSettingRow = (p: {
@@ -353,7 +354,7 @@ export const PageSettingRow = (p: {
 }) => (
   <div className={cn(S.row, ALIGN[p.align ?? "center"], p.className)}>
     <div className="min-w-0">
-      <div className="text-sm font-medium text-[#0F0F10]">{p.label}</div>
+      <div className="text-sm font-medium text-foreground">{p.label}</div>
       {p.description && <p className={S.desc}>{p.description}</p>}
     </div>
     <div className="min-w-0">{p.children}</div>

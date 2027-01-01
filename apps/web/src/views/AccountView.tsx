@@ -119,7 +119,7 @@ function SecretFieldInput({
     <InputGroup
       className={cn(
         invalid &&
-          "border-[#D92D20] focus-within:border-[#D92D20] focus-within:shadow-[inset_0_0_0_1px_#D92D20]",
+          "border-err-border focus-within:border-err-border focus-within:shadow-[inset_0_0_0_1px_#D92D20]",
       )}
     >
       <Input
@@ -137,7 +137,7 @@ function SecretFieldInput({
         type="button"
         variant="ghost"
         size="icon-sm"
-        className="-mr-1 size-6 text-[#5C626E] hover:text-[#0F0F10]"
+        className="-mr-1 size-6 text-muted-foreground hover:text-foreground"
         aria-label={visible ? "隐藏密码" : "显示密码"}
         onClick={() => setVisible((prev) => !prev)}
       >
@@ -320,7 +320,7 @@ export function AccountView({
 
       <PageSettingBody>
         {!isSessionAuth && (
-          <div className="rounded-[10px] border border-[#C9DDFE] bg-[#EEF4FF] px-4 py-3 text-[13px] text-[#1D63DF]">
+          <div className="rounded-[10px] border border-accent-border bg-accent px-4 py-3 text-[13px] text-accent-foreground">
             {principal?.kind === "dev_fallback"
               ? "当前处于本地开发免登模式，密码修改与多设备会话管理仅在启用会话登录后可用。"
               : "当前通过 API 密钥覆盖模式访问，如需管理个人资料与登录会话，请在「系统与监控」清除覆盖并使用邮箱登录。"}
@@ -352,19 +352,19 @@ export function AccountView({
             >
               <div className="flex items-center gap-3">
                 <Avatar size="lg" className="shrink-0">
-                  <AvatarFallback className="bg-[#EEF4FF] font-mono text-[13px] font-semibold text-[#1D63DF]">
+                  <AvatarFallback className="bg-accent font-mono text-[13px] font-semibold text-accent-foreground">
                     {formatInitials(user?.name, user?.email)}
                   </AvatarFallback>
                 </Avatar>
                 <div className="min-w-0">
                   <div
-                    className="truncate text-[13.5px] font-medium text-[#0F0F10]"
+                    className="truncate text-[13.5px] font-medium text-foreground"
                     title={user?.name ?? "本地开发用户"}
                   >
                     {user?.name ?? "本地开发用户"}
                   </div>
                   <code
-                    className="block truncate font-mono text-[12px] text-[#5C626E]"
+                    className="block truncate font-mono text-[12px] text-muted-foreground"
                     title={user?.email ?? "local@dev"}
                   >
                     {user?.email ?? "local@dev"}
@@ -460,7 +460,7 @@ export function AccountView({
                     {newPasswordTooShort && (
                       <span
                         role="alert"
-                        className="block text-[12px] leading-5 text-[#B42318]"
+                        className="block text-[12px] leading-5 text-err"
                       >
                         新密码长度至少需要 10 位字符
                       </span>
@@ -487,7 +487,7 @@ export function AccountView({
                     {confirmMismatch && (
                       <span
                         role="alert"
-                        className="block text-[12px] leading-5 text-[#B42318]"
+                        className="block text-[12px] leading-5 text-err"
                       >
                         两次输入的新密码不一致
                       </span>
@@ -539,7 +539,7 @@ export function AccountView({
             }
           >
             {loadingSessions ? (
-              <div className="divide-y divide-[#ECEEF2]">
+              <div className="divide-y divide-border-subtle">
                 {["s1", "s2", "s3"].map((id) => (
                   <div key={id} className="flex items-center gap-3 py-3.5">
                     <Skeleton className="size-8 rounded-[7px]" />
@@ -557,11 +557,11 @@ export function AccountView({
                 retry={() => void loadSessions()}
               />
             ) : sessions.length === 0 ? (
-              <div className="py-8 text-center text-[13px] text-[#5C626E]">
+              <div className="py-8 text-center text-[13px] text-muted-foreground">
                 暂无活跃会话记录。
               </div>
             ) : (
-              <div className="divide-y divide-[#ECEEF2]">
+              <div className="divide-y divide-border-subtle">
                 {sessions.map((session) => {
                   const uaSummary = session.userAgent
                     ? summarizeUserAgent(session.userAgent)
@@ -569,10 +569,10 @@ export function AccountView({
                   return (
                     <div
                       key={session.id}
-                      className="group flex flex-wrap items-center justify-between gap-3 px-1 py-3.5 transition-colors hover:bg-[#FAFBFD]"
+                      className="group flex flex-wrap items-center justify-between gap-3 px-1 py-3.5 transition-colors hover:bg-surface-subtle"
                     >
                       <div className="flex min-w-0 items-start gap-3">
-                        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-[7px] border border-[#E4E6EB] bg-[#F7F8FA] text-[#474B54]">
+                        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-[7px] border border-border bg-surface-subtle text-text-secondary">
                           {session.clientType === "cli" ? (
                             <Terminal size={15} aria-hidden="true" />
                           ) : (
@@ -581,7 +581,7 @@ export function AccountView({
                         </span>
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[13.5px] font-medium text-[#0F0F10]">
+                            <span className="text-[13.5px] font-medium text-foreground">
                               {session.clientType === "cli"
                                 ? "CLI 终端会话"
                                 : "Web 控制台会话"}
@@ -589,7 +589,7 @@ export function AccountView({
                             {session.current && (
                               <Badge variant="accent">当前会话</Badge>
                             )}
-                            <span className="font-mono text-xs tabular-nums text-[#5C626E]">
+                            <span className="font-mono text-xs tabular-nums text-muted-foreground">
                               {session.ipAddress || "未知 IP"}
                             </span>
                           </div>
@@ -600,7 +600,7 @@ export function AccountView({
                                   render={
                                     <span
                                       tabIndex={0}
-                                      className="inline-block max-w-[min(460px,100%)] cursor-default truncate text-[12px] text-[#5C626E] outline-none"
+                                      className="inline-block max-w-[min(460px,100%)] cursor-default truncate text-[12px] text-muted-foreground outline-none"
                                     >
                                       {uaSummary}
                                     </span>
@@ -612,7 +612,7 @@ export function AccountView({
                               </Tooltip>
                             </div>
                           )}
-                          <div className="mt-1 flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums text-[#5C626E]">
+                          <div className="mt-1 flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums text-muted-foreground">
                             <span>
                               最近活跃：{formatRelativeTime(session.lastSeenAt)}
                             </span>

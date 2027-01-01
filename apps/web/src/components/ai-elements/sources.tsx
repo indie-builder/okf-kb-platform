@@ -16,7 +16,7 @@ export const Sources = ({
   className?: string;
 }) => (
   <Collapsible
-    className={cn("not-prose mb-4 text-xs text-[#1D63DF]", className)}
+    className={cn("not-prose mb-4 text-xs text-accent-foreground", className)}
     {...props}
   />
 );
@@ -32,7 +32,7 @@ export const SourcesTrigger = ({
 }) => (
   <CollapsibleTrigger
     className={cn(
-      "flex items-center gap-2 text-[#474B54] transition-colors hover:text-[#0F0F10]",
+      "flex items-center gap-2 text-text-secondary transition-colors hover:text-foreground",
       className,
     )}
     {...props}
@@ -70,7 +70,7 @@ export const Source = ({
 }: ComponentProps<"a">) => (
   <a
     className={cn(
-      "flex items-center gap-2 text-[#1D63DF] hover:text-[#174EB5]",
+      "flex items-center gap-2 text-accent-foreground hover:text-accent-foreground",
       className,
     )}
     href={href}
