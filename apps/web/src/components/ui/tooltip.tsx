@@ -25,7 +25,7 @@ function TooltipContent({
     <UiTooltipContent
       sideOffset={sideOffset}
       className={cn(
-        "z-50 origin-(--transform-origin) rounded-[6px] bg-[#0F0F10] px-2.5 py-1 text-xs font-medium text-white shadow-[0_4px_12px_-2px_rgba(15,15,16,0.22)] transition-[transform,scale,opacity] duration-[140ms] ease-[var(--ease-out)] data-starting-style:scale-[0.96] data-starting-style:opacity-0 data-ending-style:scale-[0.96] data-ending-style:opacity-0 data-instant:transition-none data-instant:duration-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100",
+        "z-50 origin-(--transform-origin) rounded-[6px] bg-[var(--tooltip-bg)] px-2.5 py-1 text-xs font-medium text-[var(--tooltip-fg)] shadow-[0_4px_12px_-2px_rgba(20,21,23,0.28)] transition-[transform,scale,opacity] duration-[140ms] ease-[var(--ease-out)] data-starting-style:scale-[0.96] data-starting-style:opacity-0 data-ending-style:scale-[0.96] data-ending-style:opacity-0 data-instant:transition-none data-instant:duration-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100",
         className,
       )}
       {...props}

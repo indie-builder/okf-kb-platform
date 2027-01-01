@@ -32,7 +32,7 @@ interface TokenizedCode {
 const CodeBlockContext = createContext({ code: "" });
 
 const LINE_NUM_CLS =
-  "block before:content-[counter(line)] before:inline-block before:[counter-increment:line] before:w-8 before:mr-4 before:text-right before:text-[#666B76] before:font-mono before:select-none";
+  "block before:content-[counter(line)] before:inline-block before:[counter-increment:line] before:w-8 before:mr-4 before:text-right before:text-muted-foreground before:font-mono before:select-none";
 
 const rawTokens = (code: string): TokenizedCode => ({
   bg: "transparent",
@@ -103,7 +103,7 @@ export const CodeBlockHeader = ({
 }: HTMLAttributes<HTMLDivElement>) => (
   <div
     className={cn(
-      "flex items-center justify-between border-b border-[#E4E6EB] bg-[#F7F8FA] px-3 py-2 text-xs text-[#5C626E]",
+      "flex items-center justify-between border-b border-border bg-surface-subtle px-3 py-2 text-xs text-muted-foreground",
       className,
     )}
     {...p}
@@ -119,7 +119,7 @@ export const CodeBlockFilename = ({
   className,
   ...p
 }: HTMLAttributes<HTMLSpanElement>) => (
-  <span className={cn("font-mono text-[#474B54]", className)} {...p} />
+  <span className={cn("font-mono text-text-secondary", className)} {...p} />
 );
 export const CodeBlockActions = ({
   className,
@@ -192,7 +192,7 @@ export const CodeBlock = ({
     <CodeBlockContext.Provider value={useMemo(() => ({ code }), [code])}>
       <div
         className={cn(
-          "group relative w-full overflow-hidden rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] text-[#0F0F10]",
+          "group relative w-full overflow-hidden rounded-[8px] border border-border bg-surface-subtle text-foreground",
           className,
         )}
         data-language={language}
@@ -251,7 +251,7 @@ export const CodeBlockCopyButton = ({
   return (
     <Button
       className={cn(
-        "shrink-0 text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]",
+        "shrink-0 text-muted-foreground hover:bg-surface-hover hover:text-foreground",
         className,
       )}
       onClick={copy}
@@ -260,7 +260,7 @@ export const CodeBlockCopyButton = ({
       {...p}
     >
       {children ?? (
-        <Icon size={14} className={copied ? "text-[#007A33]" : undefined} />
+        <Icon size={14} className={copied ? "text-ok" : undefined} />
       )}
     </Button>
   );

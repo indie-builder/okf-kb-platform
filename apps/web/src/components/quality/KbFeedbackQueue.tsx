@@ -50,7 +50,7 @@ const CONV_F: Q.FieldSpec[] = [
   ["src", "关联 OKF 文档路径（可选）", "例如：architecture/auth.md", "mono"],
 ];
 const DOC_CLS =
-  "rounded-[5px] border border-[#E4E6EB] bg-white px-2 py-0.5 text-xs text-[#1D63DF] transition-colors duration-150 hover:border-[#C9DDFE] hover:bg-[#EEF4FF]";
+  "rounded-[5px] border border-border bg-surface px-2 py-0.5 text-xs text-accent-foreground transition-colors duration-150 hover:border-accent-border hover:bg-accent";
 
 interface KbFeedbackQueueProps {
   config: ApiConfig;
@@ -173,7 +173,7 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
       : null;
     const hi =
       p.highlightFeedbackId === item.id
-        ? "bg-[#EEF4FF] text-[#0F0F10] shadow-[inset_0_0_0_1px_#C9DDFE] hover:bg-[#EEF4FF]"
+        ? "bg-accent text-foreground shadow-[inset_0_0_0_1px_var(--accent-border)] hover:bg-accent"
         : "";
     const st = (s: ChatGovernanceStatus) => () => setStatus(item, s);
     const navDoc = () => doc && p.onNavigateWiki(doc, true);
@@ -200,39 +200,39 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-1.5">
             {res ? (
-              Q.dot("bg-[#00C352]", statusLabel, "font-medium text-[#007A33]")
+              Q.dot("bg-ok-dot", statusLabel, "font-medium text-ok")
             ) : (
               <Badge variant={statusVariant}>{statusLabel}</Badge>
             )}
             {(item.tags.length > 0 ? item.tags : [null]).map((t) => (
               <span
                 key={t ?? "d"}
-                className={`inline-flex rounded-[5px] border border-[#E4E6EB] bg-[#F7F8FA] px-2 py-0.5 text-xs ${t ? "font-medium text-[#474B54]" : "text-[#5C626E]"}`}
+                className={`inline-flex rounded-[5px] border border-border bg-surface-subtle px-2 py-0.5 text-xs ${t ? "font-medium text-text-secondary" : "text-muted-foreground"}`}
               >
                 {t ? (TAGS[t] ?? t) : "回答有误"}
               </span>
             ))}
-            <span className={`${Q.CLS.mono} text-[#666B76]`}>
+            <span className={`${Q.CLS.mono} text-muted-foreground`}>
               · {formatRelativeTime(item.createdAt)}
             </span>
           </div>
           <p
             className={
               item.comment
-                ? "text-[13px] text-[#0F0F10]"
-                : "text-xs text-[#5C626E]"
+                ? "text-[13px] text-foreground"
+                : "text-xs text-muted-foreground"
             }
           >
             {item.comment || "用户未填写额外备注"}
           </p>
           {original?.id === item.id && (
-            <div className="mt-1 max-h-64 overflow-auto rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] p-3 text-[13px] leading-relaxed wrap-anywhere">
-              <h3 className="mb-2 font-semibold whitespace-pre-wrap text-[#0F0F10]">
+            <div className="mt-1 max-h-64 overflow-auto rounded-[8px] border border-border bg-surface-subtle p-3 text-[13px] leading-relaxed wrap-anywhere">
+              <h3 className="mb-2 font-semibold whitespace-pre-wrap text-foreground">
                 {original.question || "原提问不可用"}
               </h3>
               <MessageResponse
                 mode="static"
-                className="h-auto space-y-2 text-[#474B54] [&_h3]:text-sm"
+                className="h-auto space-y-2 text-text-secondary [&_h3]:text-sm"
               >
                 {original.answer || "未保存回答正文"}
               </MessageResponse>
@@ -240,7 +240,7 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
           )}
           {doc && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="text-[#5C626E]">关联文档：</span>
+              <span className="text-muted-foreground">关联文档：</span>
               {Q.pageLink(title ?? doc, navDoc, DOC_CLS)}
             </div>
           )}
@@ -284,7 +284,7 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
         },
       )}
       {queue.state || (
-        <div className="divide-y divide-[#ECEEF2]">
+        <div className="divide-y divide-border-subtle">
           {queue.data?.feedback.map(renderItem)}
         </div>
       )}
@@ -301,13 +301,13 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
         onSubmit={onConvert}
       >
         {conv && (conv.comment || conv.tags.length > 0) && (
-          <div className={`px-3 py-2 text-xs text-[#474B54] ${Q.CLS.box}`}>
-            <div className="font-medium text-[#0F0F10]">原反馈上下文</div>
+          <div className={`px-3 py-2 text-xs text-text-secondary ${Q.CLS.box}`}>
+            <div className="font-medium text-foreground">原反馈上下文</div>
             {conv.comment && (
               <p className="mt-1 leading-relaxed">{conv.comment}</p>
             )}
             {conv.tags.length > 0 && (
-              <div className="mt-1 text-[#5C626E]">
+              <div className="mt-1 text-muted-foreground">
                 标签 · {conv.tags.map((t) => TAGS[t] ?? t).join(" · ")}
               </div>
             )}

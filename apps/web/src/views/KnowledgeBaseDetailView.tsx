@@ -122,8 +122,8 @@ function toQaConfig(d: KbDraft): T.KbQaConfig {
 }
 
 const SubViewFallback = () => (
-  <div className="flex h-full min-h-0 flex-1 flex-col bg-white">
-    <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[#E4E6EB] px-6">
+  <div className="flex h-full min-h-0 flex-1 flex-col bg-surface">
+    <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-border px-6">
       <div className="flex items-center gap-2.5">
         <Skeleton className="size-4 rounded-[5px]" />
         <Skeleton className="h-4 w-28" />
@@ -701,7 +701,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         onOpenProposalCountChange={props.onOpenProposalCountChange}
       >
         {activeView === "exchange" && (
-          <div className="border-b border-[#E4E6EB] px-6 max-[860px]:px-4">
+          <div className="border-b border-border px-6 max-[860px]:px-4">
             <Row
               label="导出知识包"
               description="导出当前知识库的 OKF JSON 备份（不含同步凭据）。如需导入或恢复知识包，请使用 CLI（okfkb kb import）或 MCP。"
@@ -809,7 +809,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         icon={<L.Settings size={16} />}
         title="知识库设置"
         meta={
-          <span className="truncate text-[12.5px] text-[#5C626E]">
+          <span className="truncate text-[12.5px] text-muted-foreground">
             {kb.name}
           </span>
         }
@@ -885,7 +885,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                     {ui.reindexing ? "重建中…" : "重建 OKF 索引"}
                   </Button>
                   {ui.reindexMsg && (
-                    <span className="text-[12px] tabular-nums text-[#5C626E]">
+                    <span className="text-[12px] tabular-nums text-muted-foreground">
                       {ui.reindexMsg}
                     </span>
                   )}
@@ -917,12 +917,12 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                 open={ui.advOpen}
                 onOpenChange={(advOpen) => setU({ advOpen })}
               >
-                <Col.CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[13px] font-medium text-[#0F0F10]">
+                <Col.CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[13px] font-medium text-foreground">
                   <span className="flex items-center gap-2">
                     <L.ChevronDown
                       size={14}
                       className={cn(
-                        "shrink-0 text-[#5C626E] transition-transform duration-150",
+                        "shrink-0 text-muted-foreground transition-transform duration-150",
                         !ui.advOpen && "-rotate-90",
                       )}
                       aria-hidden
@@ -930,7 +930,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                     <span>自定义提示与固定提问</span>
                   </span>
                   {advCount > 0 && (
-                    <span className="font-mono text-[12px] font-normal tabular-nums text-[#5C626E]">
+                    <span className="font-mono text-[12px] font-normal tabular-nums text-muted-foreground">
                       已配置 {advCount} 项
                     </span>
                   )}
@@ -954,7 +954,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                       />
                       <div className="flex items-center justify-end gap-2 text-xs">
                         {pinnedCount > MAX_PINNED && (
-                          <span className="font-medium text-[#B42318]">
+                          <span className="font-medium text-err">
                             超出 {MAX_PINNED} 条将自动截断
                           </span>
                         )}
@@ -962,8 +962,8 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                           className={cn(
                             "font-mono tabular-nums",
                             pinnedCount > MAX_PINNED
-                              ? "font-semibold text-[#B42318]"
-                              : "text-[#5C626E]",
+                              ? "font-semibold text-err"
+                              : "text-muted-foreground",
                           )}
                         >
                           {pinnedCount}/{MAX_PINNED}
@@ -989,18 +989,18 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
 
         <Section title="知识库标识">
           <Row label="知识库 ID">
-            <div className="flex items-center justify-between gap-2 rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] px-3 py-1.5">
-              <code className="truncate font-mono text-[12.5px] text-[#0F0F10]">
+            <div className="flex items-center justify-between gap-2 rounded-[8px] border border-border bg-surface-subtle px-3 py-1.5">
+              <code className="truncate font-mono text-[12.5px] text-foreground">
                 {kb.id}
               </code>
               <Button
                 variant="outline"
                 size="xs"
-                className="min-w-[76px] shrink-0 justify-center bg-white"
+                className="min-w-[76px] shrink-0 justify-center bg-surface"
                 onClick={() => void onCopyId()}
               >
                 {ui.copiedId ? (
-                  <L.Check size={12} className="text-[#00C352]" aria-hidden />
+                  <L.Check size={12} className="text-ok" aria-hidden />
                 ) : (
                   <L.Copy size={12} aria-hidden />
                 )}

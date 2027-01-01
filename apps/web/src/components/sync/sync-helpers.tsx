@@ -19,7 +19,7 @@ export const SCHEDULE_PRESETS = toOpts(
   "manual|仅手动,every:15m|每 15 分钟,every:1h|每小时,every:6h|每 6 小时,every:24h|每天",
 );
 export const LIST_BOX =
-  "divide-y divide-[#ECEEF2] overflow-hidden rounded-[10px] border border-[#E4E6EB] bg-white";
+  "divide-y divide-border-subtle overflow-hidden rounded-[10px] border border-border bg-surface";
 
 const CONNECTOR_LABELS: Record<string, string> = {
   github: "GitHub 代码仓",
@@ -32,15 +32,21 @@ const CONNECTOR_LABELS: Record<string, string> = {
 const BRAND: Record<string, [string, string | L.LucideIcon]> = {
   github: ["bg-[#0F0F10] font-mono text-xs font-bold text-white", "GH"],
   gitlab: [
-    "border border-[#FCD99B] bg-[#FFF7E6] font-mono text-xs font-bold text-[#9A4A00]",
+    "border border-warn-border bg-warn-bg font-mono text-xs font-bold text-warn",
     "GL",
   ],
   feishu: [
-    "border border-[#C9DDFE] bg-[#EEF4FF] text-[13px] font-bold text-[#1D63DF]",
+    "border border-accent-border bg-accent text-[13px] font-bold text-accent-foreground",
     "飞",
   ],
-  lark: ["border border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF]", L.BookOpen],
-  "web-crawl": ["border border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF]", L.Globe],
+  lark: [
+    "border border-accent-border bg-accent text-accent-foreground",
+    L.BookOpen,
+  ],
+  "web-crawl": [
+    "border border-accent-border bg-accent text-accent-foreground",
+    L.Globe,
+  ],
 };
 
 const RUN_ST = toMap<string>(
@@ -56,11 +62,11 @@ const ICONS = {
   custom: L.Plug,
 } as const;
 const STATUS = ps(
-  "bg-[#3782FF]|text-[#1D63DF]|同步中,bg-[#D92D20]|text-[#B42318]|同步异常,bg-[#8C93A1]|text-[#5C626E]|已暂停,bg-[#00C352]|text-[#007A33]|已启用,bg-[#F59E0B]|text-[#9A4A00]|部分同步",
+  "bg-primary|text-accent-foreground|同步中,bg-err-dot|text-err|同步异常,bg-muted-foreground|text-muted-foreground|已暂停,bg-ok-dot|text-ok|已启用,bg-warn-dot|text-warn|部分同步",
 ).map(([dot, text, label]) => ({ dot, text, label }));
 const EMB = "flex size-9 shrink-0 items-center justify-center rounded-[8px]";
 const ERR =
-  "flex items-start gap-2 rounded-[8px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-xs text-[#B42318]";
+  "flex items-start gap-2 rounded-[8px] border border-err-border bg-err-bg px-3 py-2 text-xs text-err";
 
 export const ic = (C: L.LucideIcon, sz = 12, cls?: string) => (
   <C size={sz} className={cls} aria-hidden="true" />
@@ -99,12 +105,14 @@ export function PlatformBrandEmblem(p: {
 }) {
   const b = BRAND[p.pluginId];
   return (
-    <span className={cn(EMB, b?.[0] ?? "border border-[#E4E6EB] bg-[#F7F8FA]")}>
+    <span
+      className={cn(EMB, b?.[0] ?? "border border-border bg-surface-subtle")}
+    >
       {b
         ? typeof b[1] === "string"
           ? b[1]
           : ic(b[1], 16)
-        : ic(ICONS[p.category ?? "custom"], 16, "text-[#1D63DF]")}
+        : ic(ICONS[p.category ?? "custom"], 16, "text-accent-foreground")}
     </span>
   );
 }
@@ -206,7 +214,7 @@ export const xbtn = (c: ReactNode, fn: () => void, dis?: boolean) => (
   <Button
     variant="outline"
     size="xs"
-    className="h-8 shrink-0 bg-white"
+    className="h-8 shrink-0 bg-surface"
     disabled={dis}
     onClick={fn}
   >
@@ -224,7 +232,7 @@ export const pagBar = (
     <nav
       aria-label={aria}
       className={cn(
-        "flex items-center justify-between gap-2 text-xs text-[#5C626E]",
+        "flex items-center justify-between gap-2 text-xs text-muted-foreground",
         cls,
       )}
     >

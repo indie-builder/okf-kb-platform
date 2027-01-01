@@ -14,9 +14,9 @@ export function BrandEmblem({ size = 28 }: { size?: number }) {
 }
 
 const covers = {
-  docs: "text-[#256FE8]",
-  code: "text-[#009A48]",
-  hybrid: "text-[#5E6AD2]",
+  docs: "text-[#1F5EDB]",
+  code: "text-[#0A7A3E]",
+  hybrid: "text-[#2B59A2]",
 };
 
 export function LibraryMark({

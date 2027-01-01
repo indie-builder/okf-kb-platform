@@ -24,7 +24,7 @@ export const InlineCitationCardBody = ({
 }: ComponentProps<"div">) => (
   <HoverCardContent
     className={cn(
-      "relative w-80 rounded-[10px] border border-[#E4E6EB] bg-white p-0 text-[#0F0F10]",
+      "relative w-80 rounded-[10px] border border-border bg-surface p-0 text-foreground",
       className,
     )}
     {...props}
@@ -45,13 +45,15 @@ export const InlineCitationSource = ({
 }) => (
   <div className={cn("space-y-1", className)} {...props}>
     {title && (
-      <h4 className="truncate text-sm font-medium leading-tight text-[#0F0F10]">
+      <h4 className="truncate text-sm font-medium leading-tight text-foreground">
         {title}
       </h4>
     )}
-    {url && <p className="truncate break-all text-xs text-[#5C626E]">{url}</p>}
+    {url && (
+      <p className="truncate break-all text-xs text-muted-foreground">{url}</p>
+    )}
     {description && (
-      <p className="line-clamp-3 text-sm leading-relaxed text-[#474B54]">
+      <p className="line-clamp-3 text-sm leading-relaxed text-text-secondary">
         {description}
       </p>
     )}
@@ -65,7 +67,7 @@ export const InlineCitationQuote = ({
 }: ComponentProps<"blockquote">) => (
   <blockquote
     className={cn(
-      "border-l-2 border-[#C9DDFE] pl-3 text-sm italic text-[#474B54]",
+      "border-l-2 border-accent-border pl-3 text-sm italic text-text-secondary",
       className,
     )}
     {...props}

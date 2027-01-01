@@ -120,12 +120,12 @@ export function QaFeedbackPopover(p: {
 
   const upCls =
     fb?.rating === "up"
-      ? "bg-[#ECFDF3] text-[#007A33] hover:bg-[#DCFCE7]"
-      : "text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]";
+      ? "bg-ok-bg text-ok hover:opacity-85"
+      : "text-muted-foreground hover:bg-surface-hover hover:text-foreground";
   const dnCls =
     fb?.rating === "down"
-      ? "bg-[#FEF3F2] text-[#B42318] hover:bg-[#FEE4E2]"
-      : "text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]";
+      ? "bg-err-bg text-err hover:opacity-85"
+      : "text-muted-foreground hover:bg-surface-hover hover:text-foreground";
   const govActs = [
     p.canGovern &&
       p.onOpenKbJobs &&
@@ -185,7 +185,7 @@ export function QaFeedbackPopover(p: {
                   <button
                     key={v}
                     type="button"
-                    className={`${TAG_BASE} ${on ? "border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF]" : "border-[#E4E6EB] bg-white text-[#474B54] hover:bg-[#FAFBFD] hover:text-[#0F0F10]"}`}
+                    className={`${TAG_BASE} ${on ? "border-accent-border bg-accent text-accent-foreground" : "border-border bg-surface text-text-secondary hover:bg-surface-subtle hover:text-foreground"}`}
                     onClick={() =>
                       setTags((c) =>
                         c.includes(v) ? c.filter((x) => x !== v) : [...c, v],
@@ -200,7 +200,7 @@ export function QaFeedbackPopover(p: {
             </div>
             {opts.length > 0 && (
               <div className="flex flex-col gap-1">
-                <span className="text-xs font-medium text-[#474B54]">
+                <span className="text-xs font-medium text-text-secondary">
                   关联引用
                 </span>
                 <S.Select
@@ -231,8 +231,8 @@ export function QaFeedbackPopover(p: {
               placeholder="可选：补充期望的正确答案或过期段落..."
             />
             {downOk && p.canGovern && kbId && govTag && govActs.length > 0 && (
-              <div className="flex flex-col gap-2 rounded-lg border border-[#FCD99B] bg-[#FFF7E6] p-2.5">
-                <div className="text-xs font-medium text-[#9A4A00]">
+              <div className="flex flex-col gap-2 rounded-lg border border-warn-border bg-warn-bg p-2.5">
+                <div className="text-xs font-medium text-warn">
                   已记录治理项，可查看反馈队列或核对对应文档：
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -241,7 +241,7 @@ export function QaFeedbackPopover(p: {
                       key={lbl}
                       variant="outline"
                       size="xs"
-                      className="bg-white"
+                      className="bg-surface"
                       onClick={fn}
                     >
                       <Ic size={12} aria-hidden />

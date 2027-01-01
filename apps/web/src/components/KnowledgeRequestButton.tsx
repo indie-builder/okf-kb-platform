@@ -65,9 +65,9 @@ export function KnowledgeRequestButton(p: {
           }}
         >
           <div className="flex flex-col gap-1.5 text-[13px]">
-            <span className="font-medium text-[#0F0F10]">提交到</span>
+            <span className="font-medium text-foreground">提交到</span>
             {p.kbs.length === 1 ? (
-              <span className="wrap-anywhere text-[#474B54]">
+              <span className="wrap-anywhere text-text-secondary">
                 {p.kbs[0]?.name}
               </span>
             ) : (
@@ -84,7 +84,7 @@ export function KnowledgeRequestButton(p: {
               )
             )}
           </div>
-          <label className="flex flex-col gap-1.5 text-[13px] font-medium text-[#0F0F10]">
+          <label className="flex flex-col gap-1.5 text-[13px] font-medium text-foreground">
             需要补充什么内容？
             <Textarea
               aria-label="需要补充什么内容"

@@ -61,7 +61,7 @@ export function highlight(text: string, query: string): ReactNode {
         i % 2 ? (
           <mark
             key={`${i}-${p}`}
-            className="rounded bg-[#E6F0FF] px-0.5 font-medium text-[#1B5FD6]"
+            className="rounded bg-accent px-0.5 font-medium text-accent-foreground"
           >
             {p}
           </mark>

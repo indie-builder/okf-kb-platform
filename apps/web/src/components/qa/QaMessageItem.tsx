@@ -49,9 +49,11 @@ function summarizeTrajectory(
   return segs.join(" · ");
 }
 
-const PULSE = "size-1.5 shrink-0 animate-pulse rounded-full bg-[#3782FF]";
-const UACT = "size-6 text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]";
-const AACT = "size-7 text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]";
+const PULSE = "size-1.5 shrink-0 animate-pulse rounded-full bg-primary";
+const UACT =
+  "size-6 text-muted-foreground hover:bg-surface-hover hover:text-foreground";
+const AACT =
+  "size-7 text-muted-foreground hover:bg-surface-hover hover:text-foreground";
 
 export function QaMessageItem(p: {
   config: T.ApiConfig;
@@ -132,7 +134,7 @@ export function QaMessageItem(p: {
       </M.MessageBranchContent>
       <M.MessageBranchSelector className="h-6">
         <M.MessageBranchPrevious className={UACT} />
-        <M.MessageBranchPage className="px-1 font-mono text-xs tabular-nums text-[#5C626E]" />
+        <M.MessageBranchPage className="px-1 font-mono text-xs tabular-nums text-muted-foreground" />
         <M.MessageBranchNext className={UACT} />
       </M.MessageBranchSelector>
     </M.MessageBranch>
@@ -146,7 +148,7 @@ export function QaMessageItem(p: {
           rows={3}
           value={draft}
           onValueChange={setDraft}
-          className="bg-white text-[15px]"
+          className="bg-surface text-[15px]"
         />
         <div className="flex items-center justify-end gap-1.5">
           <Button variant="ghost" size="xs" onClick={() => setEditing(false)}>
@@ -230,7 +232,7 @@ export function QaMessageItem(p: {
       onOpenChange={setCotOpen}
       className="space-y-1.5"
     >
-      <COT.ChainOfThoughtHeader className="w-fit cursor-pointer gap-1.5 rounded-[6px] px-0 py-0.5 text-[13px] font-normal text-[#5C626E] hover:text-[#0F0F10] [&>svg:first-child]:hidden [&>svg:last-child]:size-3.5 [&>svg:last-child]:text-[#5C626E]">
+      <COT.ChainOfThoughtHeader className="w-fit cursor-pointer gap-1.5 rounded-[6px] px-0 py-0.5 text-[13px] font-normal text-muted-foreground hover:text-foreground [&>svg:first-child]:hidden [&>svg:last-child]:size-3.5 [&>svg:last-child]:text-muted-foreground">
         {p.isStreaming ? (
           <span className="inline-flex items-center gap-2">
             <span className={PULSE} aria-hidden />
@@ -260,7 +262,7 @@ export function QaMessageItem(p: {
               className="text-xs"
             >{`${name} 执行中...`}</Shimmer>
           ) : (
-            <span className="font-mono text-xs text-[#474B54]">
+            <span className="font-mono text-xs text-text-secondary">
               {name}
               {out?.durationMs != null
                 ? ` · ${H.formatDurationMs(out.durationMs)}`
@@ -272,7 +274,7 @@ export function QaMessageItem(p: {
               key={part.toolCallId}
               icon={part.toolName.includes("search") ? I.Search : I.FileSearch}
               status={run ? "active" : "complete"}
-              className="text-xs [&>div:first-child>svg]:size-3.5 [&>div:first-child>svg]:text-[#5C626E]"
+              className="text-xs [&>div:first-child>svg]:size-3.5 [&>div:first-child>svg]:text-muted-foreground"
               label={lbl}
               description={out?.summary}
             >
@@ -293,11 +295,11 @@ export function QaMessageItem(p: {
                         disabled={!open}
                         className="group min-w-0 enabled:cursor-pointer"
                       >
-                        <COT.ChainOfThoughtSearchResult className="max-w-full border-[#E4E6EB] bg-[#FAFBFD] text-[#474B54] group-enabled:group-hover:border-[#C9DDFE] group-enabled:group-hover:bg-[#EEF4FF] group-enabled:group-hover:text-[#1D63DF]">
+                        <COT.ChainOfThoughtSearchResult className="max-w-full border-border bg-surface-subtle text-text-secondary group-enabled:group-hover:border-accent-border group-enabled:group-hover:bg-accent group-enabled:group-hover:text-accent-foreground">
                           <span className="max-w-[160px] truncate">
                             {h.title || h.page}
                           </span>
-                          <span className="font-mono tabular-nums text-[#1D63DF]">
+                          <span className="font-mono tabular-nums text-accent-foreground">
                             {h.score.toFixed(1)}
                           </span>
                         </COT.ChainOfThoughtSearchResult>
@@ -307,7 +309,7 @@ export function QaMessageItem(p: {
                 </COT.ChainOfThoughtSearchResults>
               )}
               <TL.Tool className="group/raw mb-0 rounded-none border-0 bg-transparent">
-                <CollapsibleTrigger className="inline-flex cursor-pointer items-center gap-1 rounded-[6px] py-0.5 text-xs font-normal text-[#5C626E] outline-none transition-colors hover:text-[#0F0F10] focus-visible:text-[#0F0F10]">
+                <CollapsibleTrigger className="inline-flex cursor-pointer items-center gap-1 rounded-[6px] py-0.5 text-xs font-normal text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:text-foreground">
                   查看原始返回
                   <I.ChevronDown
                     size={11}
@@ -315,7 +317,7 @@ export function QaMessageItem(p: {
                     aria-hidden
                   />
                 </CollapsibleTrigger>
-                <TL.ToolContent className="mt-1.5 space-y-2.5 rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] p-3">
+                <TL.ToolContent className="mt-1.5 space-y-2.5 rounded-[8px] border border-border bg-surface-subtle p-3">
                   <TL.ToolInput input={part.input} />
                   <TL.ToolOutput
                     output={
@@ -340,7 +342,7 @@ export function QaMessageItem(p: {
     <M.Message from="assistant" className="max-w-full">
       <M.MessageContent className="w-full gap-3">
         {meta?.mode === "extractive-fallback" && !p.isStreaming && (
-          <div className="flex items-center gap-1.5 text-xs text-[#474B54]">
+          <div className="flex items-center gap-1.5 text-xs text-text-secondary">
             <I.BookOpen size={14} className="shrink-0" aria-hidden />
             {cits.length
               ? "以下内容摘自知识库，未调用生成模型。"
@@ -348,7 +350,7 @@ export function QaMessageItem(p: {
           </div>
         )}
         {meta?.aborted && !p.isStreaming && (
-          <div className="text-xs text-[#5C626E]">已手动停止生成</div>
+          <div className="text-xs text-muted-foreground">已手动停止生成</div>
         )}
         {cot}
         {text ? (
@@ -378,7 +380,7 @@ export function QaMessageItem(p: {
         )}
         {!p.isStreaming && text && (
           <div
-            className={`flex flex-wrap items-center gap-1.5 pt-0.5 text-[#5C626E] ${p.isLatestAssistant || p.serverMessage?.feedback?.rating ? "opacity-100" : "okf-hover-reveal has-[[data-open]]:opacity-100!"}`}
+            className={`flex flex-wrap items-center gap-1.5 pt-0.5 text-muted-foreground ${p.isLatestAssistant || p.serverMessage?.feedback?.rating ? "opacity-100" : "okf-hover-reveal has-[[data-open]]:opacity-100!"}`}
           >
             {branch}
             <M.MessageActions className="gap-0.5">
@@ -393,11 +395,7 @@ export function QaMessageItem(p: {
                     "复制回答",
                     "复制 Markdown",
                     copied ? (
-                      <I.Check
-                        size={13}
-                        className="text-[#007A33]"
-                        aria-hidden
-                      />
+                      <I.Check size={13} className="text-ok" aria-hidden />
                     ) : (
                       <I.Copy size={13} aria-hidden />
                     ),
@@ -429,7 +427,7 @@ export function QaMessageItem(p: {
               />
             </M.MessageActions>
             {timing && (
-              <span className="okf-hover-reveal ml-auto font-mono text-xs tabular-nums text-[#5C626E]">
+              <span className="okf-hover-reveal ml-auto font-mono text-xs tabular-nums text-muted-foreground">
                 {timing}
               </span>
             )}
