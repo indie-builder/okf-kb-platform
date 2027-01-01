@@ -6,6 +6,8 @@ import {
   BrowseSyncResourcesResponseSchema,
   ConnectorPluginListResponseSchema,
   CreateSyncConnectionInputSchema,
+  ExternalConnectorTypeSchema,
+  ExternalSyncConfigInputSchema,
   ExternalSyncConnectionSchema,
   ProvisionExternalKbInputSchema,
   ProvisionExternalKbResponseSchema,
@@ -15,6 +17,7 @@ import {
   SyncModeSchema,
   SyncRunLogListResponseSchema,
   SyncRunLogSchema,
+  SyncTriggerSchema,
   TestSyncConnectionInputSchema,
   TestSyncConnectionResponseSchema,
   UpdateSyncConnectionInputSchema,
@@ -84,6 +87,16 @@ export const BrowseSavedSyncResourcesInputSchema = namedSchema(
   "BrowseSavedSyncResourcesInput",
   z.object({
     parentId: idParam.optional(),
+    type: ExternalConnectorTypeSchema.meta({
+      deprecated: true,
+      description:
+        "Deprecated compatibility field; ignored for saved connections.",
+    }).optional(),
+    config: ExternalSyncConfigInputSchema.meta({
+      deprecated: true,
+      description:
+        "Deprecated compatibility field; ignored for saved connections.",
+    }).optional(),
   }),
 );
 
@@ -91,6 +104,11 @@ export const TriggerManualSyncRunInputSchema = namedSchema(
   "TriggerManualSyncRunInput",
   z.object({
     syncMode: SyncModeSchema.optional(),
+    trigger: SyncTriggerSchema.meta({
+      deprecated: true,
+      description:
+        "Deprecated compatibility field; validated for enum compatibility and ignored by the server (manual trigger is always enforced).",
+    }).optional(),
   }),
 );
 

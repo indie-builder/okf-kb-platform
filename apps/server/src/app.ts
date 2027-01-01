@@ -22,14 +22,13 @@ import {
   createSecurityHeadersMiddleware,
 } from "./middleware/security.js";
 import { buildOpenApiSpec, renderOpenApiDocsHtml } from "./openapi.js";
+import { protectedOrpcRouter } from "./orpc/contract-router.js";
+import { mountOrpcRouterOnHono } from "./orpc/handler.js";
 import { SectionIndexer } from "./rag/indexer.js";
 import { createAuthRoutes } from "./routes/auth.js";
-import { createChatRoutes } from "./routes/chat.js";
 import { createKbRoutes } from "./routes/kbs.js";
-import { createLiveXRoutes } from "./routes/livex.js";
 import { createRetrievalRoutes } from "./routes/retrieval.js";
-import { createSyncRoutes, createWebhookRoutes } from "./routes/sync.js";
-import { createWorkspaceRoutes } from "./routes/workspaces.js";
+import { createWebhookRoutes } from "./routes/sync.js";
 import {
   type AppVariables,
   AuthService,
@@ -38,7 +37,11 @@ import {
 } from "./services/auth.js";
 import { ChatService } from "./services/chat-service.js";
 import { ClaimsService } from "./services/claims-service.js";
-import { errorMessage, normalizeError } from "./services/errors.js";
+import {
+  buildStandardErrorEnvelope,
+  errorMessage,
+  normalizeError,
+} from "./services/errors.js";
 import { KbService } from "./services/kb-service.js";
 import {
   createObjectStore,
@@ -173,17 +176,7 @@ export function assembleHttpApp(
     }
 
     return c.json(
-      {
-        error: {
-          code: normalized.code,
-          message: normalized.message,
-          ...(requestId ? { requestId } : {}),
-          ...(traceId ? { traceId } : {}),
-          ...(normalized.details !== undefined
-            ? { details: normalized.details }
-            : {}),
-        },
-      },
+      buildStandardErrorEnvelope(normalized, { requestId, traceId }),
       normalized.status as ContentfulStatusCode,
     );
   });
@@ -343,11 +336,22 @@ export function assembleHttpApp(
   apiV1.route("/", createWebhookRoutes(syncService));
   apiV1.use("*", authMiddleware);
   apiV1.use("*", idempotencyMiddleware);
-  apiV1.route("/", createWorkspaceRoutes(kbService));
+  mountOrpcRouterOnHono(
+    apiV1,
+    protectedOrpcRouter,
+    (c) => ({
+      c,
+      config,
+      logger,
+      db,
+      authService,
+      kbService,
+      chatService,
+      syncService,
+    }),
+    { prefix: "/api/v1" },
+  );
   apiV1.route("/", createKbRoutes(kbService));
-  apiV1.route("/", createLiveXRoutes(kbService));
-  apiV1.route("/", createChatRoutes(chatService));
-  apiV1.route("/", createSyncRoutes(syncService));
   apiV1.route("/", createRetrievalRoutes(kbService, chatService));
 
   app.route("/api/v1", apiV1);

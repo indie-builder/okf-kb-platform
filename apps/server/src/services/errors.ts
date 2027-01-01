@@ -1,43 +1,43 @@
+import type { ErrorCode, StandardErrorEnvelope } from "@okf-kb/shared";
 import { ZodError } from "zod";
 
-export type ErrorCode =
-  | "bad_request"
-  | "validation_error"
-  | "unauthorized"
-  | "forbidden"
-  | "not_found"
-  | "conflict"
-  | "payload_too_large"
-  | "unprocessable_entity"
-  | "rate_limited"
-  | "bad_gateway"
-  | "service_unavailable"
-  | "gateway_timeout"
-  | "internal_error";
+export type { ErrorCode, StandardErrorEnvelope };
+
 export interface AppErrorOptions {
   details?: unknown;
   isOperational?: boolean;
   cause?: unknown;
+  currentVersionHash?: string | null;
 }
+
 export interface NormalizedError {
   status: number;
   code: ErrorCode;
   message: string;
   details?: unknown;
+  currentVersionHash?: string | null;
   isOperational: boolean;
 }
-const OPT_KEYS = new Set(["details", "isOperational", "cause"]);
+
+const OPT_KEYS = new Set([
+  "details",
+  "isOperational",
+  "cause",
+  "currentVersionHash",
+]);
 const isOpts = (v: unknown): v is AppErrorOptions =>
   typeof v === "object" &&
   v !== null &&
   !Array.isArray(v) &&
   ("isOperational" in v ||
     "cause" in v ||
+    "currentVersionHash" in v ||
     ("details" in v && Object.keys(v).every((k) => OPT_KEYS.has(k))));
 
 export class AppError extends Error {
   readonly isOperational: boolean;
   readonly details?: unknown;
+  readonly currentVersionHash?: string | null;
   constructor(
     readonly status: number,
     readonly code: ErrorCode,
@@ -49,6 +49,9 @@ export class AppError extends Error {
     this.name = "AppError";
     this.isOperational = o.isOperational ?? true;
     this.details = o.details;
+    if (o.currentVersionHash !== undefined) {
+      this.currentVersionHash = o.currentVersionHash;
+    }
   }
 }
 export const HttpError = AppError;
@@ -79,10 +82,15 @@ const norm = (
   message: string,
   details?: unknown,
   isOperational = true,
-): NormalizedError =>
-  details !== undefined
-    ? { status, code, message, details, isOperational }
-    : { status, code, message, isOperational };
+  currentVersionHash?: string | null,
+): NormalizedError => ({
+  status,
+  code,
+  message,
+  isOperational,
+  ...(details !== undefined ? { details } : {}),
+  ...(currentVersionHash !== undefined ? { currentVersionHash } : {}),
+});
 
 const dbErrCode = (e: unknown): string | undefined => {
   if (typeof e !== "object" || e === null) return undefined;
@@ -96,7 +104,14 @@ const UNIQUE_MSG = "Resource already exists or violates a unique constraint.";
 const FK_MSG = "Referenced resource does not exist.";
 export function normalizeError(e: unknown): NormalizedError {
   if (e instanceof AppError)
-    return norm(e.status, e.code, e.message, e.details, e.isOperational);
+    return norm(
+      e.status,
+      e.code,
+      e.message,
+      e.details,
+      e.isOperational,
+      e.currentVersionHash,
+    );
   if (e instanceof ZodError) {
     const issues = e.issues.map((i) => ({
       path: i.path.join("."),
@@ -120,5 +135,26 @@ export function normalizeError(e: unknown): NormalizedError {
     false,
   );
 }
+
+export function buildStandardErrorEnvelope(
+  normalized: NormalizedError,
+  trace: { requestId?: string; traceId?: string } = {},
+): StandardErrorEnvelope {
+  return {
+    error: {
+      code: normalized.code,
+      message: normalized.message,
+      ...(trace.requestId ? { requestId: trace.requestId } : {}),
+      ...(trace.traceId ? { traceId: trace.traceId } : {}),
+      ...(normalized.currentVersionHash !== undefined
+        ? { currentVersionHash: normalized.currentVersionHash }
+        : {}),
+      ...(normalized.details !== undefined
+        ? { details: normalized.details }
+        : {}),
+    },
+  };
+}
+
 export const errorMessage = (e: unknown): string =>
   e instanceof Error ? e.message : String(e);

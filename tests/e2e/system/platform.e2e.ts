@@ -13702,5 +13702,241 @@ describe(
         }
       },
     );
+
+    test("Wave O2 oRPC wire compatibility: strict paths, HEAD, JSON/validation errors, optional bodies, query params, and idempotency replay", async () => {
+      const authHeaders = { Authorization: `Bearer ${DEV_KEY}` };
+      const rawFetch = async (
+        method: string,
+        pathname: string,
+        rawBody?: string,
+        extraHeaders: Record<string, string> = {},
+      ) => {
+        const res = await fetch(`${baseUrl}${pathname}`, {
+          method,
+          headers: { ...authHeaders, ...extraHeaders },
+          ...(rawBody !== undefined ? { body: rawBody } : {}),
+        });
+        const text = await res.text();
+        return {
+          status: res.status,
+          headers: res.headers,
+          text,
+          json: text.trim().startsWith("{") ? (JSON.parse(text) as Rec) : null,
+        };
+      };
+
+      const trailingSlash = await api.go("GET", "/api/v1/workspaces/", 404);
+      expect(asRecord(trailingSlash.json?.error).code).toBe("not_found");
+
+      const encodedMissing = await api.go(
+        "GET",
+        "/api/v1/workspaces/missing%2Fws",
+        404,
+      );
+      const encodedMissingErr = asRecord(encodedMissing.json?.error);
+      expect(encodedMissingErr.code).toBe("not_found");
+      expect(String(encodedMissingErr.message)).toContain("missing/ws");
+      expect(
+        String(encodedMissingErr.message).startsWith("Route not found:"),
+      ).toBe(false);
+
+      const doubleEncodedMissing = await api.go(
+        "GET",
+        "/api/v1/workspaces/missing%252Fws",
+        404,
+      );
+      const doubleEncodedErr = asRecord(doubleEncodedMissing.json?.error);
+      expect(doubleEncodedErr.code).toBe("not_found");
+      expect(String(doubleEncodedErr.message)).toContain("missing%2Fws");
+      expect(
+        String(doubleEncodedErr.message).startsWith("Route not found:"),
+      ).toBe(false);
+
+      const unencodedMultiSegment = await api.go(
+        "GET",
+        "/api/v1/workspaces/missing/ws",
+        404,
+      );
+      const unencodedErr = asRecord(unencodedMultiSegment.json?.error);
+      expect(unencodedErr.code).toBe("not_found");
+      expect(String(unencodedErr.message).startsWith("Route not found:")).toBe(
+        true,
+      );
+
+      const badPageSize = await api.go(
+        "GET",
+        "/api/v1/workspaces?pageSize=101",
+        400,
+      );
+      expect(asRecord(badPageSize.json?.error).code).toBe("bad_request");
+
+      const badAuditRole = await api.go(
+        "GET",
+        `${WS}/audit-logs?role=invalid`,
+        400,
+      );
+      const badAuditErr = asRecord(badAuditRole.json?.error);
+      expect(badAuditErr.code).toBe("bad_request");
+      expect(badAuditErr.message).toBe("Invalid audit role or authType.");
+
+      const badSessionBody = await api.go("POST", `${WS}/chat/sessions`, 400, {
+        kbIds: [2],
+      });
+      const badSessionErr = asRecord(badSessionBody.json?.error);
+      expect(badSessionErr.code).toBe("validation_error");
+      const badSessionIssues = recs(asRecord(badSessionErr.details).issues);
+      expect(badSessionIssues[0]?.path).toBe("kbIds.0");
+      expect(badSessionIssues[0]?.code).toBe("invalid_type");
+
+      const headRes = await rawFetch("HEAD", "/api/v1/workspaces");
+      expect(headRes.status).toBe(200);
+      expect(headRes.text).toBe("");
+
+      for (const badBody of ["{bad", ""]) {
+        const badJson = await rawFetch("POST", "/api/v1/workspaces", badBody, {
+          "Content-Type": "application/json",
+        });
+        expect(badJson.status).toBe(400);
+        const badErr = asRecord(badJson.json?.error);
+        expect(badErr.code).toBe("bad_request");
+        expect(badErr.message).toBe("Request body must be valid JSON.");
+      }
+
+      const reqId = "e2e-o2-validation-001";
+      const valRes = await api.go(
+        "POST",
+        "/api/v1/workspaces",
+        400,
+        { name: "" },
+        { headers: { "X-Request-Id": reqId } },
+      );
+      expect(valRes.headers.get("x-request-id")).toBe(reqId);
+      expect(valRes.headers.get("x-api-version")).toBe("v1");
+      expect(valRes.headers.get("x-content-type-options")).toBe("nosniff");
+      const valErr = asRecord(valRes.json?.error);
+      expect(valErr.code).toBe("validation_error");
+      expect(valErr.requestId).toBe(reqId);
+      const valIssues = recs(asRecord(valErr.details).issues);
+      expect(valIssues.some((issue) => issue.path === "name")).toBe(true);
+      expect(
+        valIssues.some((issue) => String(issue.path).startsWith("body.")),
+      ).toBe(false);
+
+      const createdSessionIds: string[] = [];
+      const createdKbIds: string[] = [];
+      const createdWorkspaceIds: string[] = [];
+      try {
+        const emptyIdemWs = await api.go(
+          "POST",
+          "/api/v1/workspaces",
+          201,
+          { name: `O2 Empty Idempotency WS ${Date.now()}` },
+          { headers: { "Idempotency-Key": "" } },
+        );
+        const emptyIdemWsId = String(asRecord(emptyIdemWs.json?.workspace).id);
+        expect(emptyIdemWsId.length).toBeGreaterThan(0);
+        createdWorkspaceIds.push(emptyIdemWsId);
+
+        for (const optBody of ["", "   ", "null"]) {
+          const created = await rawFetch(
+            "POST",
+            `${WS}/chat/sessions`,
+            optBody,
+            { "Content-Type": "application/json" },
+          );
+          expect(created.status).toBe(201);
+          const sessionId = String(asRecord(created.json?.session).id);
+          expect(sessionId.length).toBeGreaterThan(0);
+          createdSessionIds.push(sessionId);
+        }
+
+        const repeatedScalar = await api.get("/api/v1/workspaces?q=a&q=b", 200);
+        expect(Array.isArray(repeatedScalar.workspaces)).toBe(true);
+
+        const defaultWsName = String(
+          asRecord((await api.get(WS, 200)).workspace).name,
+        );
+        const firstValueScalar = await api.get(
+          `/api/v1/workspaces?q=${encodeURIComponent(defaultWsName)}&q=nonexistent-sentinel-o2`,
+          200,
+        );
+        expect(
+          recs(firstValueScalar.workspaces).some((w) => w.id === "ws-default"),
+        ).toBe(true);
+
+        const kbA = await api.createKb({
+          name: "O2 Graph KB A",
+          mode: "docs",
+          language: "en",
+        });
+        createdKbIds.push(kbA);
+        const kbB = await api.createKb({
+          name: "O2 Graph KB B",
+          mode: "docs",
+          language: "en",
+        });
+        createdKbIds.push(kbB);
+        const kbC = await api.createKb({
+          name: "O2 Graph KB C",
+          mode: "docs",
+          language: "en",
+        });
+        createdKbIds.push(kbC);
+
+        const emptyDraftBrowse = await api.go(
+          "POST",
+          kb(kbA, "/sync-connections/browse"),
+          400,
+          {},
+        );
+        const emptyDraftBrowseErr = asRecord(emptyDraftBrowse.json?.error);
+        expect(emptyDraftBrowseErr.code).toBe("bad_request");
+        expect(emptyDraftBrowseErr.message).toBe(
+          "type and config are required to browse resources.",
+        );
+
+        const graphRes = await api.get(
+          `${kb(kbA, "/business-graph")}?kbIds=${encodeURIComponent(kbA)},${encodeURIComponent(kbB)}&kbIds=${encodeURIComponent(kbC)}`,
+          200,
+        );
+        const graphScopeKbIds = asArray(asRecord(graphRes.scope).kbIds).map(
+          String,
+        );
+        expect(graphScopeKbIds).toContain(kbA);
+        expect(graphScopeKbIds).toContain(kbB);
+        expect(graphScopeKbIds).toContain(kbC);
+
+        const idemKey = `e2e-o2-idem-400-${Date.now()}`;
+        const idem1 = await api.go(
+          "POST",
+          "/api/v1/workspaces",
+          400,
+          { name: "" },
+          { headers: { "Idempotency-Key": idemKey } },
+        );
+        expect(idem1.headers.get("idempotency-replayed")).toBeNull();
+        expect(asRecord(idem1.json?.error).code).toBe("validation_error");
+
+        const idem2 = await api.go(
+          "POST",
+          "/api/v1/workspaces",
+          400,
+          { name: "" },
+          { headers: { "Idempotency-Key": idemKey } },
+        );
+        expect(idem2.headers.get("idempotency-replayed")).toBe("true");
+        expect(asRecord(idem2.json?.error).code).toBe("validation_error");
+      } finally {
+        for (const sessionId of createdSessionIds) {
+          await api.del(`/api/v1/chat/sessions/${sessionId}`, 200);
+        }
+        for (const tempKbId of createdKbIds) {
+          await api.del(kb(tempKbId), 200);
+        }
+        for (const tempWsId of createdWorkspaceIds) {
+          await api.del(`/api/v1/workspaces/${tempWsId}`, 200);
+        }
+      }
+    });
   },
 );

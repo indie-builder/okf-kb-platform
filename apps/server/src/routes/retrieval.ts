@@ -57,21 +57,6 @@ const ChatBody = z.object({
   pathHints: optPaths,
   compareMode: ob,
 });
-const SearchBody = z.object({
-  ...Scope,
-  query: t1(L.queryCharacters),
-  paths: optPaths,
-  limit: intMax(L.searchResults),
-  mode: z
-    .preprocess(
-      (v) => (v === "hybrid" ? "graph" : v),
-      S.KbSearchModeSchema.optional(),
-    )
-    .optional(),
-  expandHops: z.union([z.literal(0), z.literal(1)]).optional(),
-  includeRaw: ob,
-  trust: S.KbSearchTrustSchema.optional(),
-});
 const AskBody = z.object({
   ...Scope,
   question: t1(L.questionCharacters),
@@ -90,7 +75,7 @@ export function createRetrievalRoutes(
     providedChat ??
     new ChatService({ db: kb.db, kbService: kb, authService: kb.authService });
   const r = H.createRouter();
-  const { g, pj } = H.bind(r);
+  const { pj } = H.bind(r);
   const checkQuota = async (
     a: H.Actor,
     sc: { workspaceId?: string; kbId?: string; kbIds?: string[] },
@@ -121,13 +106,6 @@ export function createRetrievalRoutes(
       md,
       mt,
     );
-  g("/jobs/:jobId", kb.getCompileJob.bind(kb), "job");
-  pj("/search", SearchBody, (a, _, d) => kb.search(a, d));
-  pj("/read", S.KbReadRequestSchema, (a, _, d) => kb.readSections(a, d));
-  pj("/read/batch", S.BatchReadRequestSchema, (a, _, d) => kb.readBatch(a, d));
-  pj("/context/pack", S.ContextPackRequestSchema, (a, _, d) =>
-    kb.packContext(a, d),
-  );
   pj("/ask", AskBody, async (a, _, d, _2, c) => {
     const { conversationHistory, stream: want, ...rest } = d;
     const ask = { ...rest, history: conversationHistory ?? d.history };
