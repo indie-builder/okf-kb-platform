@@ -1,3 +1,4 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as L from "lucide-react";
 import {
   SearchTrustHint,
@@ -18,6 +19,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { KnowledgeRequestButton } from "@/components/KnowledgeRequestButton";
 import { matchesKb, useWorkspaceSearch } from "@/lib/workspace-search";
 import { useAuth, usePermissions } from "@/lib/auth-context";
+import {
+  qk,
+  workspaceOverviewQuery,
+  workspaceProvisioningOpsQuery,
+} from "@/lib/queries";
 import { KB_VIEW_LABELS, type KbSubView } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type * as T from "@/types";
@@ -27,7 +33,6 @@ import { highlight, sanitizePlain } from "@/utils/search-text";
 interface KnowledgeBaseListViewProps {
   config: T.ApiConfig;
   workspace: T.Workspace | null;
-  refreshTick: number;
   queue: boolean;
   onOpenTasks: () => void;
   onOpenLibrary: () => void;
@@ -42,7 +47,6 @@ interface KnowledgeBaseListViewProps {
   onOpenMembers: () => void;
   onOpenAccess: () => void;
   onEnterKb: (kbId: string, view?: KbSubView) => void;
-  onOverviewLoaded?: (overview: T.WorkspaceOverview) => void;
   onKbsChanged: () => Promise<void>;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
@@ -61,6 +65,7 @@ const ACTIVE_PROVISION = new Set<T.ProvisionRunStatus>([
 const ACTIVE_POLL_MS = 5000;
 const IDLE_POLL_MS = 15000;
 const FOCUS_REFRESH_THROTTLE_MS = 2000;
+const PROVISIONING_OPS_PARAMS = { pageSize: 5 } as const;
 const CONNECTOR_LABELS: Record<string, string> = {
   github: "GitHub",
   gitlab: "GitLab",
@@ -269,6 +274,10 @@ export const countWorkspaceTasks = (
   perms: WorkspaceTaskPermissions,
 ) => buildWorkspaceTaskGroups(kbs, perms).length;
 
+const isTerminalAccessError = (error: unknown) =>
+  error instanceof api.ApiClientError &&
+  (error.status === 401 || error.status === 403 || error.status === 404);
+
 const loadView = (): ViewMode => {
   try {
     return window.localStorage.getItem(VIEW_KEY) === "list" ? "list" : "grid";
@@ -277,15 +286,8 @@ const loadView = (): ViewMode => {
   }
 };
 export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
-  const {
-    config,
-    workspace,
-    refreshTick,
-    onEnterKb,
-    onOverviewLoaded,
-    onKbsChanged,
-    onNotify,
-  } = p;
+  const { config, workspace, onEnterKb, onKbsChanged, onNotify } = p;
+  const queryClient = useQueryClient();
   const wsId = workspace?.id;
   const wsTarget = wsId || "<workspace-id>";
   const provisionCommands = useMemo(
@@ -340,19 +342,164 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     hasPermission("compile:run") || hasPermission("page:write");
   const canDelete = hasPermission("kb:delete");
 
-  const [overview, setOverview] = useState<T.WorkspaceOverview | null>(null);
-  const [operations, setOperations] = useState<T.ProvisioningOperation[]>([]);
+  const overviewEnabled = Boolean(wsId && canWsRead);
+  const opsEnabled = Boolean(wsId && !p.queue && canSyncRead);
+  const cachedOverviewState =
+    overviewEnabled && wsId
+      ? queryClient.getQueryState<T.WorkspaceOverview>(
+          qk.workspaceOverview(config, wsId),
+        )
+      : undefined;
+  const cachedOverview = isTerminalAccessError(cachedOverviewState?.error)
+    ? undefined
+    : cachedOverviewState?.data;
+  const cachedOpsState =
+    opsEnabled && wsId
+      ? queryClient.getQueryState<T.ProvisioningOperationListResponse>(
+          qk.workspaceProvisioningOps(config, wsId, PROVISIONING_OPS_PARAMS),
+        )
+      : undefined;
+  const cachedOps = isTerminalAccessError(cachedOpsState?.error)
+    ? undefined
+    : cachedOpsState?.data;
+  const isActivePolling =
+    Boolean(
+      cachedOverview?.kbs.some((kb) =>
+        ACTIVE.has(kb.stats.lastJobStatus ?? ""),
+      ),
+    ) ||
+    Boolean(
+      cachedOps?.operations.some(
+        (op) =>
+          ACTIVE_PROVISION.has(op.status) ||
+          op.stages.eval?.status === "running",
+      ),
+    );
+  const pollInterval = isActivePolling
+    ? ACTIVE_POLL_MS
+    : !p.queue && canSyncRead
+      ? IDLE_POLL_MS
+      : false;
+
+  const purgeQueryData = useCallback(
+    (queryKey: readonly unknown[]) => {
+      const cached = queryClient
+        .getQueryCache()
+        .find({ queryKey, exact: true });
+      if (cached && cached.state.data !== undefined) {
+        cached.setState({ data: undefined, dataUpdatedAt: 0 });
+      }
+    },
+    [queryClient],
+  );
+
+  const overviewQuery = useQuery({
+    ...workspaceOverviewQuery(config, wsId ?? ""),
+    enabled: overviewEnabled,
+    refetchInterval: (query) =>
+      isTerminalAccessError(query.state.error) ||
+      (query.state.status === "error" && !query.state.data)
+        ? false
+        : pollInterval,
+    refetchIntervalInBackground: isActivePolling,
+  });
+  const overviewBlocked =
+    overviewQuery.isError && isTerminalAccessError(overviewQuery.error);
+  const overviewFailedWithoutData =
+    overviewEnabled && overviewQuery.isError && !overviewQuery.data;
+  const overviewForbidden =
+    overviewQuery.isError &&
+    overviewQuery.error instanceof api.ApiClientError &&
+    overviewQuery.error.status === 403;
+  const operationsQuery = useQuery({
+    ...workspaceProvisioningOpsQuery(
+      config,
+      wsId ?? "",
+      PROVISIONING_OPS_PARAMS,
+    ),
+    enabled: opsEnabled,
+    refetchInterval: (query) =>
+      overviewBlocked ||
+      overviewFailedWithoutData ||
+      isTerminalAccessError(query.state.error) ||
+      (query.state.status === "error" && !query.state.data)
+        ? false
+        : pollInterval,
+    refetchIntervalInBackground: isActivePolling,
+  });
+
+  const overview =
+    overviewEnabled && !overviewBlocked ? (overviewQuery.data ?? null) : null;
+  const opsBlocked =
+    operationsQuery.isError && isTerminalAccessError(operationsQuery.error);
+  const opsFailedWithoutData =
+    opsEnabled && operationsQuery.isError && !operationsQuery.data;
+  const operations =
+    opsEnabled && !opsBlocked ? (operationsQuery.data?.operations ?? []) : [];
+
+  useEffect(() => {
+    if (!wsId || !overviewBlocked) return;
+    purgeQueryData(qk.workspaceOverview(config, wsId));
+  }, [
+    wsId,
+    overviewBlocked,
+    overviewQuery.errorUpdatedAt,
+    config,
+    purgeQueryData,
+  ]);
+
+  useEffect(() => {
+    if (!wsId || !opsBlocked) return;
+    purgeQueryData(
+      qk.workspaceProvisioningOps(config, wsId, PROVISIONING_OPS_PARAMS),
+    );
+  }, [
+    wsId,
+    opsBlocked,
+    operationsQuery.errorUpdatedAt,
+    config,
+    purgeQueryData,
+  ]);
+
+  const opsAccessRefreshRef = useRef<string | null>(null);
+  const opsAccessErrorAt =
+    opsEnabled &&
+    operationsQuery.isError &&
+    operationsQuery.error instanceof api.ApiClientError &&
+    (operationsQuery.error.status === 403 ||
+      operationsQuery.error.status === 404)
+      ? operationsQuery.errorUpdatedAt
+      : 0;
+
+  useEffect(() => {
+    if (!wsId || !opsAccessErrorAt) return;
+    const wsState = queryClient.getQueryState(qk.workspaces(config));
+    if (
+      wsState &&
+      (wsState.fetchStatus === "fetching" ||
+        wsState.dataUpdatedAt > opsAccessErrorAt)
+    )
+      return;
+    const failureKey = `${wsId}:${opsAccessErrorAt}`;
+    if (opsAccessRefreshRef.current === failureKey) return;
+    opsAccessRefreshRef.current = failureKey;
+    void queryClient.invalidateQueries({
+      queryKey: qk.workspaces(config),
+    });
+  }, [wsId, opsAccessErrorAt, queryClient, config]);
+  const [refreshing, setRefreshing] = useState(false);
+  const loading =
+    (overviewEnabled &&
+      (overviewQuery.isLoading || (!overview && overviewQuery.isFetching))) ||
+    refreshing;
+  const unavailable = overviewEnabled && overviewQuery.isError;
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [unavailable, setUnavailable] = useState(false);
   const query = p.queue ? "" : p.query.trim();
   const firstFaq = useRef<HTMLElement>(null);
-  const overviewReq = useRef(0);
-  const opReq = useRef(0);
   const copyTimer = useRef<number | null>(null);
   const hadActiveProvision = useRef(false);
+  const hadActiveJobs = useRef(false);
   const prevKbKey = useRef<string | null>(null);
-  const lastBgRefreshAt = useRef(0);
   const { search, retry } = useWorkspaceSearch(
     config,
     workspace?.id,
@@ -383,72 +530,67 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     [onNotify],
   );
 
-  const loadOverview = useCallback(
-    async (opts?: { silent?: boolean }) => {
-      const reqId = ++overviewReq.current;
-      if (!wsId || !canWsRead) {
-        setOverview(null);
-        setUnavailable(false);
-        setLoading(false);
-        return;
+  const refetchOverview = overviewQuery.refetch;
+  const shouldRefreshWorkspaces =
+    overviewBlocked ||
+    opsBlocked ||
+    (!canWsRead && opsEnabled && operationsQuery.isError);
+  const handleManualRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      if (overviewBlocked && wsId) {
+        purgeQueryData(qk.workspaceOverview(config, wsId));
       }
-      if (!opts?.silent) setLoading(true);
-      try {
-        const data = await api.getWorkspaceOverview(config, wsId);
-        if (overviewReq.current === reqId) {
-          setOverview(data);
-          setUnavailable(false);
-          onOverviewLoaded?.(data);
-        }
-      } catch {
-        if (overviewReq.current === reqId && !opts?.silent)
-          setUnavailable(true);
-      } finally {
-        if (overviewReq.current === reqId) setLoading(false);
+      if (opsBlocked && wsId) {
+        purgeQueryData(
+          qk.workspaceProvisioningOps(config, wsId, PROVISIONING_OPS_PARAMS),
+        );
       }
-    },
-    [config, wsId, canWsRead, onOverviewLoaded],
-  );
+      await Promise.all([
+        shouldRefreshWorkspaces
+          ? queryClient.invalidateQueries({
+              queryKey: qk.workspaces(config),
+            })
+          : Promise.resolve(),
+        canKbRead
+          ? onKbsChanged()
+          : overviewEnabled && wsId
+            ? queryClient.invalidateQueries({
+                queryKey: qk.workspaceOverview(config, wsId),
+              })
+            : Promise.resolve(),
+        opsEnabled && wsId
+          ? queryClient.invalidateQueries({
+              queryKey: qk.workspaceProvisioningOps(
+                config,
+                wsId,
+                PROVISIONING_OPS_PARAMS,
+              ),
+            })
+          : Promise.resolve(),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [
+    overviewBlocked,
+    opsBlocked,
+    shouldRefreshWorkspaces,
+    purgeQueryData,
+    canKbRead,
+    onKbsChanged,
+    overviewEnabled,
+    opsEnabled,
+    wsId,
+    queryClient,
+    config,
+  ]);
 
   useEffect(() => {
-    lastBgRefreshAt.current = Date.now();
-    void loadOverview();
-    return () => {
-      overviewReq.current += 1;
-    };
-  }, [loadOverview, refreshTick]);
-
-  useEffect(() => {
-    setOperations([]);
     hadActiveProvision.current = false;
+    hadActiveJobs.current = false;
     prevKbKey.current = null;
   }, [wsId]);
-
-  const loadOperations = useCallback(async () => {
-    const reqId = ++opReq.current;
-    if (!wsId || p.queue || !canSyncRead) {
-      setOperations([]);
-      return;
-    }
-    try {
-      const res = await api.listProvisioningOperations(config, wsId, {
-        pageSize: 5,
-      });
-      if (opReq.current === reqId) setOperations(res.operations);
-    } catch (e) {
-      if (
-        opReq.current === reqId &&
-        e instanceof api.ApiClientError &&
-        e.status === 403
-      )
-        setOperations([]);
-    }
-  }, [config, wsId, p.queue, canSyncRead]);
-
-  useEffect(() => {
-    lastBgRefreshAt.current = Date.now();
-    void loadOperations();
-  }, [loadOperations, refreshTick]);
 
   useEffect(
     () => () => {
@@ -506,54 +648,97 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
       : null;
 
   useEffect(() => {
-    const provisionFinished = hadActiveProvision.current && !hasActiveProvision;
+    const provisionFinished =
+      hadActiveProvision.current && !hasActiveProvision && !opsBlocked;
+    const jobFinished = hadActiveJobs.current && !hasJobs && !overviewBlocked;
     hadActiveProvision.current = hasActiveProvision;
+    hadActiveJobs.current = hasJobs;
     const kbSetChanged =
+      !overviewBlocked &&
       kbKey !== null &&
       prevKbKey.current !== null &&
       prevKbKey.current !== kbKey;
     if (kbKey !== null) prevKbKey.current = kbKey;
-    if (provisionFinished || kbSetChanged) void onKbsChanged();
-  }, [hasActiveProvision, kbKey, onKbsChanged]);
+    if (provisionFinished) {
+      void onKbsChanged();
+    } else if ((jobFinished || kbSetChanged) && canKbRead && wsId) {
+      void queryClient.invalidateQueries({
+        queryKey: qk.workspaceKbs(config, wsId),
+      });
+    }
+  }, [
+    hasActiveProvision,
+    hasJobs,
+    opsBlocked,
+    overviewBlocked,
+    kbKey,
+    onKbsChanged,
+    canKbRead,
+    wsId,
+    queryClient,
+    config,
+  ]);
+
+  const lastUpdatedAt = Math.max(
+    overviewQuery.dataUpdatedAt,
+    operationsQuery.dataUpdatedAt,
+  );
+  const lastUpdatedAtRef = useRef(lastUpdatedAt);
+  lastUpdatedAtRef.current = lastUpdatedAt;
 
   useEffect(() => {
-    if (!wsId) return;
-    const active = hasJobs || hasActiveProvision;
-    const idleDiscovery = !active && !p.queue && canSyncRead;
-    if (!active && !idleDiscovery) return;
-    const runRefresh = () => {
-      lastBgRefreshAt.current = Date.now();
-      void loadOverview({ silent: true });
-      if (!p.queue && canSyncRead) void loadOperations();
-    };
-    const timer = window.setInterval(
-      () => {
-        if (!active && document.hidden) return;
-        runRefresh();
-      },
-      active ? ACTIVE_POLL_MS : IDLE_POLL_MS,
-    );
+    const overviewPaused =
+      !overviewEnabled || overviewBlocked || overviewFailedWithoutData;
+    const opsPaused =
+      !opsEnabled ||
+      opsBlocked ||
+      opsFailedWithoutData ||
+      overviewBlocked ||
+      overviewFailedWithoutData;
+    if (!wsId || pollInterval === false || (overviewPaused && opsPaused))
+      return;
+    let lastWakeAt = Date.now();
     const onWake = () => {
       if (document.hidden) return;
-      if (Date.now() - lastBgRefreshAt.current < FOCUS_REFRESH_THROTTLE_MS)
+      const now = Date.now();
+      if (
+        now - Math.max(lastWakeAt, lastUpdatedAtRef.current) <
+        FOCUS_REFRESH_THROTTLE_MS
+      )
         return;
-      runRefresh();
+      lastWakeAt = now;
+      if (!overviewPaused) {
+        void queryClient.invalidateQueries({
+          queryKey: qk.workspaceOverview(config, wsId),
+        });
+      }
+      if (!opsPaused) {
+        void queryClient.invalidateQueries({
+          queryKey: qk.workspaceProvisioningOps(
+            config,
+            wsId,
+            PROVISIONING_OPS_PARAMS,
+          ),
+        });
+      }
     };
     document.addEventListener("visibilitychange", onWake);
     window.addEventListener("focus", onWake);
     return () => {
-      window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("focus", onWake);
     };
   }, [
     wsId,
-    hasJobs,
-    hasActiveProvision,
-    p.queue,
-    canSyncRead,
-    loadOverview,
-    loadOperations,
+    pollInterval,
+    overviewEnabled,
+    overviewBlocked,
+    overviewFailedWithoutData,
+    opsEnabled,
+    opsBlocked,
+    opsFailedWithoutData,
+    queryClient,
+    config,
   ]);
 
   const onCopyProvisionCmd = async (
@@ -595,6 +780,50 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   const onDelete = (kb: T.KbWithStats) =>
     run(async () => {
       await api.deleteKb(config, kb.id);
+      queryClient.removeQueries({ queryKey: qk.kbActivity(config, kb.id) });
+      if (wsId) {
+        await Promise.all([
+          queryClient.cancelQueries({
+            queryKey: qk.workspaceKbs(config, wsId),
+          }),
+          queryClient.cancelQueries({
+            queryKey: qk.workspaceOverview(config, wsId),
+          }),
+        ]);
+        queryClient.setQueryData<T.KnowledgeBase[]>(
+          qk.workspaceKbs(config, wsId),
+          (prev) => prev?.filter((item) => item.id !== kb.id),
+        );
+        queryClient.setQueryData<T.WorkspaceOverview>(
+          qk.workspaceOverview(config, wsId),
+          (prev) => {
+            if (!prev) return prev;
+            const removed = prev.kbs.find((item) => item.id === kb.id);
+            if (!removed) return prev;
+            const nextKbs = prev.kbs.filter((item) => item.id !== kb.id);
+            return {
+              ...prev,
+              kbs: nextKbs,
+              summary: {
+                ...prev.summary,
+                kbCount: nextKbs.length,
+                totalSources: Math.max(
+                  0,
+                  prev.summary.totalSources - removed.stats.sourceCount,
+                ),
+                totalPages: Math.max(
+                  0,
+                  prev.summary.totalPages - removed.stats.pageCount,
+                ),
+                totalClaimIssues: Math.max(
+                  0,
+                  prev.summary.totalClaimIssues - removed.stats.claimIssueCount,
+                ),
+              },
+            };
+          },
+        );
+      }
       onNotify(`已删除知识库「${kb.name}」`, "info");
       await onKbsChanged();
     }, "删除知识库失败");
@@ -678,9 +907,26 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   else if (!overview)
     body = (
       <P.PageState
-        title="知识库列表加载失败"
-        description="请检查网络后重试。"
-        retry={() => void loadOverview()}
+        icon={overviewForbidden ? <L.Shield size={20} /> : undefined}
+        title={
+          overviewForbidden
+            ? "没有权限查看此工作区的知识库"
+            : "知识库列表加载失败"
+        }
+        description={
+          overviewForbidden
+            ? "当前账号没有该工作区的访问权限，请联系工作区管理员或切换工作区。"
+            : "请检查网络后重试。"
+        }
+        retry={() => {
+          if (overviewBlocked) {
+            if (wsId) purgeQueryData(qk.workspaceOverview(config, wsId));
+            void queryClient.invalidateQueries({
+              queryKey: qk.workspaces(config),
+            });
+          }
+          void refetchOverview();
+        }}
       />
     );
   else if (kbs.length === 0)
@@ -955,7 +1201,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
               variant="ghost"
               aria-label="刷新待办"
               disabled={loading}
-              onClick={() => void loadOverview()}
+              onClick={() => void handleManualRefresh()}
             >
               <L.RefreshCw
                 className={loading ? "animate-spin" : ""}
@@ -1091,7 +1337,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                   size="xs"
                   variant="outline"
                   className="shrink-0 bg-surface"
-                  onClick={() => void loadOverview()}
+                  onClick={() => void refetchOverview()}
                 >
                   重试
                 </Button>
@@ -1174,13 +1420,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
             variant="ghost"
             size="icon"
             aria-label="刷新知识库列表"
-            onClick={() => {
-              if (canKbRead) void onKbsChanged();
-              else {
-                if (canWsRead) void loadOverview();
-                if (canSyncRead) void loadOperations();
-              }
-            }}
+            onClick={() => void handleManualRefresh()}
             disabled={loading}
           >
             <L.RefreshCw
@@ -1859,7 +2099,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
             size="xs"
             variant="outline"
             className="shrink-0 bg-surface"
-            onClick={() => void loadOverview()}
+            onClick={() => void refetchOverview()}
           >
             重试
           </Button>

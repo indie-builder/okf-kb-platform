@@ -19,6 +19,7 @@
     "@streamdown/code": "^2.0.2",
     "@streamdown/math": "^1.1.0",
     "@streamdown/mermaid": "^2.0.0",
+    "@tanstack/react-query": "catalog:",
     "@ui-sdk/core": "^0.1.0-beta.26",
     "@ui-sdk/react": "^0.1.0-beta.26",
     "ai": "catalog:",

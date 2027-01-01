@@ -1,3 +1,4 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as L from "lucide-react";
 import {
   type ComponentType,
@@ -38,6 +39,16 @@ import { notifyToast, Toaster } from "@/components/ui/toast";
 import * as Tip from "@/components/ui/tooltip";
 import { WorkspaceFinder } from "@/components/WorkspaceFinder";
 import { AuthProvider, useAuth, usePermissions } from "@/lib/auth-context";
+import {
+  clearAppQueryCache,
+  healthReadyQuery,
+  kbActivityQuery,
+  qk,
+  resetAppQueryState,
+  workspaceKbsQuery,
+  workspaceOverviewQuery,
+  workspacesQuery,
+} from "@/lib/queries";
 import * as R from "@/lib/router";
 import {
   type AskPageContext,
@@ -167,6 +178,10 @@ const INIT_MODAL: Modal = {
 const ico = (I: Icon, size = 15, className?: string) => (
   <I size={size} className={className} aria-hidden="true" />
 );
+
+const isWorkspaceAccessError = (error: unknown) =>
+  error instanceof api.ApiClientError &&
+  (error.status === 403 || error.status === 404);
 
 const isPlainLeftClick = (event: MouseEvent<HTMLElement>) =>
   event.button === 0 &&
@@ -395,6 +410,7 @@ function AppContent(p: {
   onSaveConfig: (next: T.ApiConfig) => void;
 }) {
   const { config, route, navigate, onSaveConfig } = p;
+  const queryClient = useQueryClient();
   const auth = useAuth();
   const fallbackWsId = auth.workspaces[0]?.id ?? lsGet(WS_KEY) ?? "ws-default";
   const wsId = R.getRouteWsId(route, fallbackWsId);
@@ -490,37 +506,14 @@ function AppContent(p: {
     setKbTreeCollapsed((v) => !v);
   }, []);
 
-  const [hp, setHp] = useState<{
-    data: T.HealthReadyResponse | null;
-    err: string | null;
-    busy: boolean;
-    at: string | null;
-  }>({ data: null, err: null, busy: false, at: null });
-  const [retrying, setRetrying] = useState(false);
-  const [workspaces, setWorkspaces] = useState<T.Workspace[]>([]);
-  const [wsStatus, setWsStatus] = useState<"pending" | "ready" | "failed">(
-    "pending",
-  );
-  const [kbFailure, setKbFailure] = useState<string | null>(null);
-  const kbRequest = useRef(0);
-  const wsRequest = useRef(0);
-  const [kbList, setKbs] = useState<T.KnowledgeBase[]>([]);
-  const kbs = useMemo(
-    () => kbList.filter((kb) => kb.workspaceId === wsId),
-    [kbList, wsId],
-  );
-  const [loadingKbs, setLoadingKbs] = useState(true);
   const reader = auth.user?.id ?? auth.principal?.apiKeyId ?? "local";
+  const [retrying, setRetrying] = useState(false);
   const [lastRead, setLastRead] = useState<{
     reader: string;
     kbId: string;
     title: string;
     page: string;
   }>();
-  const [overviewTick, setOverviewTick] = useState(0);
-  const [wsPendingCount, setWsPendingCount] = useState(0);
-  const [kbMeta, setKbMeta] = useState(EMPTY_META);
-  const [badgeTick, setBadgeTick] = useState(0);
   const [finding, setFinding] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [immersive, setImmersive] = useState(false);
@@ -537,7 +530,59 @@ function AppContent(p: {
     !authFailed &&
     !auth.status?.setupRequired &&
     (!auth.status?.authRequired || auth.authenticated);
+
+  const healthQuery = useQuery({
+    ...healthReadyQuery(config),
+    enabled: ready,
+  });
+  const healthData = healthQuery.isError ? null : (healthQuery.data ?? null);
+  const healthErr = healthQuery.isError
+    ? healthQuery.error instanceof Error
+      ? healthQuery.error.message
+      : "服务连接失败"
+    : null;
+  const healthBusy = healthQuery.isFetching;
+  const healthCheckedAt = useMemo(() => {
+    const ts = Math.max(healthQuery.dataUpdatedAt, healthQuery.errorUpdatedAt);
+    return ts > 0 ? new Date(ts).toISOString() : null;
+  }, [healthQuery.dataUpdatedAt, healthQuery.errorUpdatedAt]);
+  const refetchHealth = healthQuery.refetch;
+  const runHealth = useCallback(() => {
+    void refetchHealth();
+  }, [refetchHealth]);
+
+  const wsQuery = useQuery({
+    ...workspacesQuery(config),
+    enabled: ready,
+  });
+  const workspaces = useMemo(
+    () => (ready ? (wsQuery.data ?? []) : []),
+    [ready, wsQuery.data],
+  );
+  const wsStatus: "pending" | "ready" | "failed" = !ready
+    ? "pending"
+    : wsQuery.isPending || (wsQuery.isError && wsQuery.isFetching)
+      ? "pending"
+      : wsQuery.isError
+        ? "failed"
+        : "ready";
   const activeWs = workspaces.find((w) => w.id === wsId) ?? null;
+
+  const kbsEnabled = Boolean(ready && activeWs && wsId && canKbRead);
+  const kbsQuery = useQuery({
+    ...workspaceKbsQuery(config, wsId),
+    enabled: kbsEnabled,
+  });
+  const kbs = useMemo(
+    () =>
+      kbsEnabled
+        ? (kbsQuery.data ?? []).filter((kb) => kb.workspaceId === wsId)
+        : [],
+    [kbsEnabled, kbsQuery.data, wsId],
+  );
+  const loadingKbs = kbsEnabled && (kbsQuery.isLoading || kbsQuery.isFetching);
+  const kbFailed = kbsEnabled && kbsQuery.isError && !kbsQuery.isFetching;
+
   const listedKb =
     route.section === "kb"
       ? (kbs.find((k) => k.id === route.kbId) ?? null)
@@ -568,6 +613,46 @@ function AppContent(p: {
   );
   const activeKb = listedKb ?? syncPlaceholderKb;
   const activeKbId = activeKb?.id;
+
+  const overviewEnabled = Boolean(ready && activeWs && canWsRead && canTasks);
+  const wsOverviewQuery = useQuery({
+    ...workspaceOverviewQuery(config, wsId),
+    enabled: overviewEnabled,
+  });
+  const wsPendingCount = useMemo(
+    () =>
+      overviewEnabled && wsOverviewQuery.data
+        ? countWorkspaceTasks(wsOverviewQuery.data.kbs, taskPerms)
+        : 0,
+    [overviewEnabled, wsOverviewQuery.data, taskPerms],
+  );
+
+  const deletedKbIdsRef = useRef(new Set<string>());
+  const kbActivityEnabled = Boolean(
+    ready &&
+    activeKbId &&
+    canKbRead &&
+    !deletedKbIdsRef.current.has(activeKbId),
+  );
+  const kbActivityQ = useQuery({
+    ...kbActivityQuery(config, activeKbId ?? ""),
+    enabled: kbActivityEnabled,
+  });
+  const kbMeta = kbActivityEnabled
+    ? (kbActivityQ.data ?? EMPTY_META)
+    : EMPTY_META;
+
+  useEffect(() => {
+    if (!deletedKbIdsRef.current.size) return;
+    [...deletedKbIdsRef.current]
+      .filter((deletedId) => deletedId !== activeKbId)
+      .forEach((deletedId) => {
+        queryClient.removeQueries({
+          queryKey: qk.kbActivity(config, deletedId),
+        });
+        deletedKbIdsRef.current.delete(deletedId);
+      });
+  }, [activeKbId, config, queryClient]);
 
   const adminActive =
     route.section === "governance" &&
@@ -712,159 +797,164 @@ function AppContent(p: {
     [],
   );
 
-  const runHealth = useCallback(async () => {
-    setHp((s) => ({ ...s, busy: true }));
-    try {
-      setHp({
-        data: await api.getHealthReady(config),
-        err: null,
-        busy: false,
-        at: new Date().toISOString(),
-      });
-    } catch (err) {
-      setHp({
-        data: null,
-        err: err instanceof Error ? err.message : "服务连接失败",
-        busy: false,
-        at: new Date().toISOString(),
-      });
-    }
-  }, [config]);
-
   const inWorkspace =
     !R.isStandaloneAuthRoute(route) &&
     route.section !== "account" &&
     route.section !== "users";
 
-  const reloadWs = useCallback(async () => {
-    if (!ready) return [] as T.Workspace[];
-    const request = ++wsRequest.current;
-    setWsStatus("pending");
-    try {
-      const list = await api.listWorkspaces(config);
-      if (request !== wsRequest.current) return [];
-      setWorkspaces(list);
-      setWsStatus("ready");
-      if (list.length && inWorkspace && !list.some((w) => w.id === wsId)) {
-        navigate(
-          {
-            section: "kbs",
-            wsId: (list.find((w) => w.id === "ws-default") ?? list[0]).id,
-          },
-          true,
-        );
-      }
-      return list;
-    } catch {
-      if (request !== wsRequest.current) return [];
-      setWsStatus("failed");
-      return [];
+  useEffect(() => {
+    if (
+      ready &&
+      wsQuery.isSuccess &&
+      workspaces.length > 0 &&
+      inWorkspace &&
+      !workspaces.some((w) => w.id === wsId)
+    ) {
+      navigate(
+        {
+          section: "kbs",
+          wsId: (workspaces.find((w) => w.id === "ws-default") ?? workspaces[0])
+            .id,
+        },
+        true,
+      );
     }
-  }, [ready, config, inWorkspace, wsId, navigate]);
+  }, [ready, wsQuery.isSuccess, workspaces, inWorkspace, wsId, navigate]);
 
-  const reloadKbs = useCallback(async () => {
-    if (!ready || !wsId || !canKbRead) {
-      setKbs([]);
-      setKbFailure(null);
-      setLoadingKbs(false);
-      return;
+  const prevWsIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!ready || !inWorkspace || !wsId) return;
+    const prevWsId = prevWsIdRef.current;
+    prevWsIdRef.current = wsId;
+    if (!prevWsId || prevWsId === wsId) return;
+    const state = queryClient.getQueryState(qk.workspaces(config));
+    if (
+      state &&
+      state.dataUpdatedAt > 0 &&
+      state.fetchStatus !== "fetching" &&
+      Date.now() - state.dataUpdatedAt > 1_200
+    ) {
+      void queryClient.invalidateQueries({
+        queryKey: qk.workspaces(config),
+      });
     }
-    const request = ++kbRequest.current;
-    setLoadingKbs(true);
-    setKbFailure(null);
-    try {
-      const rows = await api.listKbs(config, wsId);
-      if (request !== kbRequest.current) return;
-      setKbs(rows);
-      setOverviewTick((n) => n + 1);
-    } catch {
-      if (request === kbRequest.current) setKbFailure(wsId);
-    } finally {
-      if (request === kbRequest.current) setLoadingKbs(false);
-    }
-  }, [ready, config, wsId, canKbRead]);
+  }, [ready, inWorkspace, wsId, queryClient, config]);
 
-  const activeWorkspaceIdRef = useRef(wsId);
-  activeWorkspaceIdRef.current = wsId;
-  const handleOverviewLoaded = useCallback(
-    (data: T.WorkspaceOverview) => {
-      if (activeWorkspaceIdRef.current !== wsId || data.workspace.id !== wsId)
-        return;
-      setWsPendingCount(countWorkspaceTasks(data.kbs, taskPerms));
-    },
-    [wsId, taskPerms],
-  );
+  const wsAccessRefreshRef = useRef<string | null>(null);
+  const kbsAccessErrorAt =
+    kbsEnabled && isWorkspaceAccessError(kbsQuery.error)
+      ? kbsQuery.errorUpdatedAt
+      : 0;
+  const overviewAccessErrorAt =
+    ready &&
+    activeWs &&
+    canWsRead &&
+    isWorkspaceAccessError(wsOverviewQuery.error)
+      ? wsOverviewQuery.errorUpdatedAt
+      : 0;
+  const wsAccessErrorAt = Math.max(kbsAccessErrorAt, overviewAccessErrorAt);
 
   useEffect(() => {
-    if (!ready || !activeWs || !canWsRead || !canTasks) {
-      setWsPendingCount(0);
-      return;
+    if (!ready || !wsId || !wsAccessErrorAt) return;
+    if (wsQuery.isFetching || wsQuery.dataUpdatedAt > wsAccessErrorAt) return;
+    const failureKey = `${wsId}:${wsAccessErrorAt}`;
+    if (wsAccessRefreshRef.current === failureKey) return;
+    wsAccessRefreshRef.current = failureKey;
+    void queryClient.invalidateQueries({
+      queryKey: qk.workspaces(config),
+    });
+  }, [
+    ready,
+    wsId,
+    wsAccessErrorAt,
+    wsQuery.isFetching,
+    wsQuery.dataUpdatedAt,
+    queryClient,
+    config,
+  ]);
+
+  const refetchWorkspaces = wsQuery.refetch;
+  const reloadWs = useCallback(async () => {
+    if (!ready) return [] as T.Workspace[];
+    const res = await refetchWorkspaces();
+    return res.data ?? [];
+  }, [ready, refetchWorkspaces]);
+
+  const reloadKbs = useCallback(async () => {
+    if (!ready || !wsId) return;
+    await Promise.all([
+      canKbRead
+        ? queryClient.cancelQueries({
+            queryKey: qk.workspaceKbs(config, wsId),
+          })
+        : Promise.resolve(),
+      canWsRead
+        ? queryClient.cancelQueries({
+            queryKey: qk.workspaceOverview(config, wsId),
+          })
+        : Promise.resolve(),
+    ]);
+    await Promise.all([
+      canKbRead
+        ? queryClient.invalidateQueries({
+            queryKey: qk.workspaceKbs(config, wsId),
+          })
+        : Promise.resolve(),
+      canWsRead
+        ? queryClient.invalidateQueries({
+            queryKey: qk.workspaceOverview(config, wsId),
+          })
+        : Promise.resolve(),
+    ]);
+  }, [ready, wsId, canKbRead, canWsRead, queryClient, config]);
+
+  const refreshBadges = useCallback(() => {
+    if (ready && activeWs && canWsRead && canTasks) {
+      void queryClient.invalidateQueries({
+        queryKey: qk.workspaceOverview(config, wsId),
+      });
     }
-    let off = false;
-    void api.getWorkspaceOverview(config, wsId).then(
-      (data) => {
-        if (!off) setWsPendingCount(countWorkspaceTasks(data.kbs, taskPerms));
-      },
-      () => {
-        if (!off) setWsPendingCount(0);
-      },
-    );
-    return () => {
-      off = true;
-    };
+    if (
+      ready &&
+      activeKbId &&
+      canKbRead &&
+      !deletedKbIdsRef.current.has(activeKbId)
+    ) {
+      void queryClient.invalidateQueries({
+        queryKey: qk.kbActivity(config, activeKbId),
+      });
+    }
   }, [
     ready,
     activeWs,
-    wsId,
-    config,
-    overviewTick,
-    badgeTick,
     canWsRead,
     canTasks,
-    taskPerms,
+    activeKbId,
+    canKbRead,
+    queryClient,
+    config,
+    wsId,
   ]);
 
   useEffect(() => {
-    if (!ready || !activeKbId || !canKbRead) {
-      setKbMeta(EMPTY_META);
-      return;
-    }
-    let off = false;
-    let inFlight = false;
+    if (!kbActivityEnabled || !activeKbId) return;
     let lastWakeAt = 0;
-    const load = (resetOnError: boolean) => {
-      if (off || inFlight) return;
-      inFlight = true;
-      void api
-        .getKbActivity(config, activeKbId)
-        .then(
-          (data) => {
-            if (!off) setKbMeta(data);
-          },
-          () => {
-            if (!off && resetOnError) setKbMeta(EMPTY_META);
-          },
-        )
-        .finally(() => {
-          inFlight = false;
-        });
-    };
-    load(true);
     const onWake = () => {
-      if (document.visibilityState !== "visible" || inFlight) return;
+      if (document.visibilityState !== "visible") return;
       const now = Date.now();
       if (now - lastWakeAt < 250) return;
       lastWakeAt = now;
-      load(false);
+      void queryClient.invalidateQueries({
+        queryKey: qk.kbActivity(config, activeKbId),
+      });
     };
     window.addEventListener("focus", onWake);
     document.addEventListener("visibilitychange", onWake);
     return () => {
-      off = true;
       window.removeEventListener("focus", onWake);
       document.removeEventListener("visibilitychange", onWake);
     };
-  }, [ready, activeKbId, config, badgeTick, canKbRead]);
+  }, [kbActivityEnabled, activeKbId, queryClient, config]);
 
   useEffect(() => {
     const jobId = kbMeta.activeJobId;
@@ -877,8 +967,11 @@ function AppContent(p: {
       try {
         const job = await api.getJob(config, jobId);
         if (!off && !ACTIVE_JOBS.has(job.status)) {
-          setKbMeta((s) => ({ ...s, activeJobId: null }));
-          setBadgeTick((n) => n + 1);
+          queryClient.setQueryData<T.KbActivity>(
+            qk.kbActivity(config, activeKbId),
+            (prev) => (prev ? { ...prev, activeJobId: null } : prev),
+          );
+          refreshBadges();
         }
       } catch {
         return;
@@ -898,20 +991,18 @@ function AppContent(p: {
       window.removeEventListener("focus", onVis);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [ready, activeKbId, kbMeta.activeJobId, config]);
+  }, [
+    ready,
+    activeKbId,
+    kbMeta.activeJobId,
+    config,
+    queryClient,
+    refreshBadges,
+  ]);
 
   useEffect(() => {
-    if (ready) {
-      void runHealth();
-      void reloadWs();
-    }
-  }, [ready, runHealth, reloadWs]);
-  useEffect(() => {
-    if (ready && activeWs) {
-      lsSet(WS_KEY, wsId);
-      void reloadKbs();
-    }
-  }, [ready, wsId, activeWs, reloadKbs]);
+    if (ready && activeWs) lsSet(WS_KEY, wsId);
+  }, [ready, wsId, activeWs]);
 
   const wsItems = useMemo(() => {
     const roles = new Map(auth.workspaces.map((w) => [w.id, w.role]));
@@ -923,8 +1014,6 @@ function AppContent(p: {
         }))
       : [{ id: wsId || "ws-default", label: "默认工作区", role: undefined }];
   }, [workspaces, wsId, auth.workspaces]);
-
-  const refreshBadges = useCallback(() => setBadgeTick((n) => n + 1), []);
 
   const goKbs = useCallback(
     (id = wsId, rep = false, onProceed?: () => void) => {
@@ -1093,6 +1182,7 @@ function AppContent(p: {
   );
 
   const onAuthOk = async (target?: string) => {
+    await resetAppQueryState(queryClient);
     const me = await auth.refreshAuth();
     const defWs = me?.workspaces[0]?.id ?? "ws-default";
     const safe = R.sanitizeRedirectPath(target);
@@ -2005,11 +2095,11 @@ function AppContent(p: {
         <ConnectionPopover
           tone="rail"
           compact={false}
-          health={hp.data}
-          healthError={hp.err}
-          checkingHealth={hp.busy}
-          lastCheckedAt={hp.at}
-          onRecheck={() => void runHealth()}
+          health={healthData}
+          healthError={healthErr}
+          checkingHealth={healthBusy}
+          lastCheckedAt={healthCheckedAt}
+          onRecheck={runHealth}
           onOpenSystemMonitor={canSys ? goSys : undefined}
         />
       </div>
@@ -2042,7 +2132,7 @@ function AppContent(p: {
           retry={() => void reloadWs()}
         />
       );
-    if (!activeWs && wsStatus === "pending")
+    if (!activeWs && (wsStatus === "pending" || workspaces.length > 0))
       return <PageLoading label="正在加载工作区" variant="cards" />;
     if (!workspaces.length)
       return (
@@ -2065,12 +2155,17 @@ function AppContent(p: {
           </Button>
         </PageState>
       );
-    if (canKbRead && kbFailure === wsId && route.section !== "system")
+    if (kbFailed && route.section !== "system")
       return (
         <PageState
           title="无法加载知识库"
           description="知识库列表暂时不可用，重试后会回到当前页面。"
-          retry={() => void reloadKbs()}
+          retry={() => {
+            void queryClient.invalidateQueries({
+              queryKey: qk.workspaces(config),
+            });
+            void reloadKbs();
+          }}
         />
       );
     const integrations = (library?: T.KnowledgeBase) => (
@@ -2110,7 +2205,6 @@ function AppContent(p: {
           key={wsId}
           config={config}
           workspace={activeWs}
-          refreshTick={overviewTick}
           queue={route.section === "tasks"}
           onOpenTasks={goTasks}
           onOpenJob={(id, jobId) => goKb(id, "jobs", { jobId })}
@@ -2147,7 +2241,6 @@ function AppContent(p: {
           }
           onOpenMembers={() => goGov("members")}
           onOpenAccess={() => goAccess()}
-          onOverviewLoaded={handleOverviewLoaded}
           onKbsChanged={reloadKbs}
           onNotify={notify}
         />
@@ -2337,20 +2430,91 @@ function AppContent(p: {
           }
           onJumpToKbJobs={goJobs}
           onJumpToKbSources={(kbId) => goKb(kbId, "sources")}
-          onOpenProposalCountChange={(openProposalCount) =>
-            setKbMeta((s) =>
-              s.openProposalCount === openProposalCount
-                ? s
-                : { ...s, openProposalCount },
-            )
-          }
+          onOpenProposalCountChange={(openProposalCount) => {
+            queryClient.setQueryData<T.KbActivity>(
+              qk.kbActivity(config, id),
+              (prev) => {
+                if (!prev) return { ...EMPTY_META, openProposalCount };
+                return prev.openProposalCount !== openProposalCount
+                  ? { ...prev, openProposalCount }
+                  : prev;
+              },
+            );
+          }}
           onKbUpdated={async () => {
-            await reloadKbs();
-            refreshBadges();
+            await Promise.all([
+              reloadKbs(),
+              ready &&
+              activeKbId &&
+              canKbRead &&
+              !deletedKbIdsRef.current.has(activeKbId)
+                ? queryClient
+                    .cancelQueries({
+                      queryKey: qk.kbActivity(config, activeKbId),
+                    })
+                    .then(() =>
+                      queryClient.invalidateQueries({
+                        queryKey: qk.kbActivity(config, activeKbId),
+                      }),
+                    )
+                : Promise.resolve(),
+            ]);
           }}
           onKbDeleted={async () => {
-            await reloadKbs();
+            deletedKbIdsRef.current.add(id);
+            await Promise.all([
+              queryClient.cancelQueries({
+                queryKey: qk.kbActivity(config, id),
+              }),
+              wsId
+                ? queryClient.cancelQueries({
+                    queryKey: qk.workspaceKbs(config, wsId),
+                  })
+                : Promise.resolve(),
+              wsId
+                ? queryClient.cancelQueries({
+                    queryKey: qk.workspaceOverview(config, wsId),
+                  })
+                : Promise.resolve(),
+            ]);
+            if (wsId) {
+              queryClient.setQueryData<T.KnowledgeBase[]>(
+                qk.workspaceKbs(config, wsId),
+                (prev) => prev?.filter((k) => k.id !== id),
+              );
+              queryClient.setQueryData<T.WorkspaceOverview>(
+                qk.workspaceOverview(config, wsId),
+                (prev) => {
+                  if (!prev) return prev;
+                  const removed = prev.kbs.find((k) => k.id === id);
+                  if (!removed) return prev;
+                  const nextKbs = prev.kbs.filter((k) => k.id !== id);
+                  return {
+                    ...prev,
+                    kbs: nextKbs,
+                    summary: {
+                      ...prev.summary,
+                      kbCount: nextKbs.length,
+                      totalSources: Math.max(
+                        0,
+                        prev.summary.totalSources - removed.stats.sourceCount,
+                      ),
+                      totalPages: Math.max(
+                        0,
+                        prev.summary.totalPages - removed.stats.pageCount,
+                      ),
+                      totalClaimIssues: Math.max(
+                        0,
+                        prev.summary.totalClaimIssues -
+                          removed.stats.claimIssueCount,
+                      ),
+                    },
+                  };
+                },
+              );
+            }
             goKbs();
+            await reloadKbs();
           }}
           onBadgesChanged={refreshBadges}
           onNotify={notify}
@@ -2393,9 +2557,43 @@ function AppContent(p: {
           sourceKb={kbs.find((kb) => kb.id === route.kbId)}
           onOpenKbIntegrations={goAccess}
           onWorkspaceUpdated={async () => {
-            await reloadWs();
+            await Promise.all([
+              queryClient.cancelQueries({
+                queryKey: qk.workspaces(config),
+              }),
+              queryClient.cancelQueries({
+                queryKey: qk.workspaceOverview(config, wsId),
+              }),
+            ]);
+            await Promise.all([
+              queryClient.invalidateQueries({
+                queryKey: qk.workspaces(config),
+              }),
+              queryClient.invalidateQueries({
+                queryKey: qk.workspaceOverview(config, wsId),
+              }),
+            ]);
           }}
           onWorkspaceDeleted={async () => {
+            if (activeWs) {
+              await Promise.all([
+                queryClient.cancelQueries({
+                  queryKey: qk.workspaceOverview(config, activeWs.id),
+                }),
+                queryClient.cancelQueries({
+                  queryKey: qk.workspaceKbs(config, activeWs.id),
+                }),
+                queryClient.cancelQueries({
+                  queryKey: qk.workspaces(config),
+                }),
+              ]);
+              queryClient.removeQueries({
+                queryKey: qk.workspaceOverview(config, activeWs.id),
+              });
+              queryClient.removeQueries({
+                queryKey: qk.workspaceKbs(config, activeWs.id),
+              });
+            }
             const f = await reloadWs();
             const n = f.find((w) => w.id !== activeWs?.id) ?? f[0];
             if (n) goKbs(n.id, true);
@@ -2414,12 +2612,12 @@ function AppContent(p: {
     return canSys ? (
       <SystemMonitorView
         config={config}
-        health={hp.data}
-        healthError={hp.err}
-        checkingHealth={hp.busy}
-        lastCheckedAt={hp.at}
+        health={healthData}
+        healthError={healthErr}
+        checkingHealth={healthBusy}
+        lastCheckedAt={healthCheckedAt}
         onSaveConfig={onSaveConfig}
-        onRecheckHealth={() => void runHealth()}
+        onRecheckHealth={runHealth}
       />
     ) : (
       fallbackPage(
@@ -2676,11 +2874,11 @@ function AppContent(p: {
                 <ConnectionPopover
                   tone="rail"
                   compact
-                  health={hp.data}
-                  healthError={hp.err}
-                  checkingHealth={hp.busy}
-                  lastCheckedAt={hp.at}
-                  onRecheck={() => void runHealth()}
+                  health={healthData}
+                  healthError={healthErr}
+                  checkingHealth={healthBusy}
+                  lastCheckedAt={healthCheckedAt}
+                  onRecheck={runHealth}
                   onOpenSystemMonitor={canSys ? goSys : undefined}
                 />
 
@@ -2971,6 +3169,7 @@ function AppContent(p: {
 }
 
 export function App() {
+  const queryClient = useQueryClient();
   const [config, setConfig] = useState<T.ApiConfig>(loadCfg);
   const [route, setRoute] = useState<R.AppRoute>(() =>
     R.parseAppRoute(
@@ -3053,11 +3252,15 @@ export function App() {
       ),
     [navigate],
   );
-  const onSave = useCallback((next: T.ApiConfig) => {
-    setConfig(next);
-    lsSet(CFG_KEY, JSON.stringify(next));
-    notifyToast("已更新 API 连接配置", "success");
-  }, []);
+  const onSave = useCallback(
+    (next: T.ApiConfig) => {
+      clearAppQueryCache(queryClient);
+      setConfig(next);
+      lsSet(CFG_KEY, JSON.stringify(next));
+      notifyToast("已更新 API 连接配置", "success");
+    },
+    [queryClient],
+  );
 
   return (
     <AuthProvider config={config} onUnauthorized={onUnauth}>

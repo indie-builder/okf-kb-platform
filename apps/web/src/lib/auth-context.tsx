@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   type ReactNode,
@@ -10,12 +11,13 @@ import {
 } from "react";
 import {
   ApiClientError,
-  clearApiCaches,
+  getApiConnectionScope,
   getAuthMe,
   getAuthStatus,
   logout as logoutApi,
   onApiUnauthorized,
 } from "@/api";
+import { resetAppQueryState } from "@/lib/queries";
 import type {
   ApiConfig,
   AuthMeResponse,
@@ -36,10 +38,26 @@ export interface AuthContextValue {
   authenticated: boolean;
   error: string | null;
   refreshAuth: () => Promise<AuthMeResponse | null>;
+  clearSession: () => Promise<void>;
   logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+function getIdentityKey(
+  principal: AuthPrincipalInfo | null,
+  user: User | null,
+  workspaces: readonly AuthMeWorkspace[],
+) {
+  if (!principal) return "anon";
+  const wsKey = workspaces
+    .map((ws) => `${ws.id}:${ws.role}:${ws.permissions.join(",")}`)
+    .sort()
+    .join("|");
+  const scopes = principal.scopes?.join(",") ?? "";
+  const allowedKbs = principal.allowedKbIds?.join(",") ?? "";
+  return `${principal.kind}:${user?.id ?? ""}:${principal.apiKeyId ?? ""}:${principal.systemRole ?? ""}:${scopes}:${allowedKbs}:${wsKey}`;
+}
 
 export function AuthProvider({
   config,
@@ -50,6 +68,8 @@ export function AuthProvider({
   onUnauthorized?: () => void;
   children: ReactNode;
 }) {
+  const queryClient = useQueryClient();
+  const scope = getApiConnectionScope(config);
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [principal, setPrincipal] = useState<AuthPrincipalInfo | null>(null);
   const [user, setUser] = useState<User | null>(null);
@@ -62,12 +82,23 @@ export function AuthProvider({
   const onUnauthorizedRef = useRef(onUnauthorized);
   onUnauthorizedRef.current = onUnauthorized;
   const requestSeqRef = useRef(0);
+  const prevScopeRef = useRef(scope);
+  const prevIdentityRef = useRef<string | null>(null);
+  const authenticatedScopeRef = useRef<string | null>(null);
 
   const clearIdentity = useCallback(() => {
+    authenticatedScopeRef.current = null;
     setPrincipal(null);
     setUser(null);
     setWorkspaces([]);
   }, []);
+
+  const clearSession = useCallback(async () => {
+    requestSeqRef.current += 1;
+    prevIdentityRef.current = "anon";
+    clearIdentity();
+    await resetAppQueryState(queryClient);
+  }, [clearIdentity, queryClient]);
 
   const refreshAuth = useCallback(async (): Promise<AuthMeResponse | null> => {
     const seq = ++requestSeqRef.current;
@@ -77,6 +108,14 @@ export function AuthProvider({
       if (seq !== requestSeqRef.current) return null;
       setStatus(nextStatus);
       if (nextStatus.setupRequired) {
+        if (
+          prevIdentityRef.current !== null &&
+          prevIdentityRef.current !== "anon"
+        ) {
+          await resetAppQueryState(queryClient);
+          if (seq !== requestSeqRef.current) return null;
+        }
+        prevIdentityRef.current = "anon";
         clearIdentity();
         setLoading(false);
         return null;
@@ -84,52 +123,87 @@ export function AuthProvider({
       try {
         const me = await getAuthMe(config);
         if (seq !== requestSeqRef.current) return null;
+        const nextWorkspaces = me.workspaces ?? [];
+        const nextIdentity = getIdentityKey(
+          me.principal,
+          me.user,
+          nextWorkspaces,
+        );
+        if (
+          prevIdentityRef.current !== null &&
+          prevIdentityRef.current !== nextIdentity
+        ) {
+          await resetAppQueryState(queryClient);
+          if (seq !== requestSeqRef.current) return null;
+        }
+        prevIdentityRef.current = nextIdentity;
+        authenticatedScopeRef.current = scope;
         setPrincipal(me.principal);
         setUser(me.user);
-        setWorkspaces(me.workspaces ?? []);
+        setWorkspaces(nextWorkspaces);
         setLoading(false);
         return me;
       } catch (err) {
         if (seq !== requestSeqRef.current) return null;
-        if (err instanceof ApiClientError && err.status === 401)
+        if (err instanceof ApiClientError && err.status === 401) {
+          prevIdentityRef.current = "anon";
           clearIdentity();
-        else setError(err instanceof Error ? err.message : "加载登录状态失败");
+          void resetAppQueryState(queryClient);
+        } else {
+          if (authenticatedScopeRef.current !== scope) {
+            prevIdentityRef.current = null;
+            clearIdentity();
+          }
+          setError(err instanceof Error ? err.message : "加载登录状态失败");
+        }
         setLoading(false);
         return null;
       }
     } catch (err) {
       if (seq !== requestSeqRef.current) return null;
+      if (authenticatedScopeRef.current !== scope) {
+        prevIdentityRef.current = null;
+        clearIdentity();
+      }
       setError(err instanceof Error ? err.message : "连接认证服务失败");
       setLoading(false);
       return null;
     }
-  }, [config, clearIdentity]);
+  }, [config, scope, clearIdentity, queryClient]);
 
   useEffect(() => {
-    setLoading(true);
+    if (prevScopeRef.current !== scope) {
+      prevScopeRef.current = scope;
+      requestSeqRef.current += 1;
+      prevIdentityRef.current = null;
+      setStatus(null);
+      clearIdentity();
+      setLoading(true);
+      void resetAppQueryState(queryClient);
+    } else {
+      setLoading(true);
+    }
     void refreshAuth();
-  }, [refreshAuth]);
+  }, [scope, refreshAuth, clearIdentity, queryClient]);
 
   useEffect(
     () =>
       onApiUnauthorized(() => {
         if (!statusRef.current?.authRequired) return;
-        clearApiCaches();
+        requestSeqRef.current += 1;
+        prevIdentityRef.current = "anon";
         clearIdentity();
+        void resetAppQueryState(queryClient);
         onUnauthorizedRef.current?.();
       }),
-    [clearIdentity],
+    [clearIdentity, queryClient],
   );
 
   const logout = useCallback(async () => {
-    try {
-      await logoutApi(config);
-    } catch {
-      clearApiCaches();
-    }
-    clearIdentity();
+    await logoutApi(config).catch(() => undefined);
+    await clearSession();
     await refreshAuth();
-  }, [config, clearIdentity, refreshAuth]);
+  }, [config, clearSession, refreshAuth]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -141,9 +215,20 @@ export function AuthProvider({
       authenticated: principal !== null,
       error,
       refreshAuth,
+      clearSession,
       logout,
     }),
-    [status, principal, user, workspaces, loading, error, refreshAuth, logout],
+    [
+      status,
+      principal,
+      user,
+      workspaces,
+      loading,
+      error,
+      refreshAuth,
+      clearSession,
+      logout,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

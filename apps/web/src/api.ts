@@ -23,6 +23,8 @@ type Pg = { page?: number; pageSize?: number };
 type HeaderRecord = Record<S, S | S[] | undefined>;
 
 interface CallMeta {
+  reqEpoch: number;
+  reqAuthEpoch: number;
   reqPath: S;
   isGet: boolean;
   cached?: { etag: S; data: unknown };
@@ -30,8 +32,15 @@ interface CallMeta {
   etag: S | null;
 }
 
+type ApiReadOptions = {
+  signal?: AbortSignal;
+  skipLegacyCache?: boolean;
+};
+
 type WebCallContext = {
   clear?: boolean;
+  resetAuth?: boolean;
+  skipLegacyCache?: boolean;
   _meta?: CallMeta;
 };
 
@@ -69,7 +78,10 @@ const etagCache = new Map<S, { etag: S; data: unknown }>();
 const inflight = new Map<S, Promise<unknown>>();
 const recentGets = new Map<S, { exp: number; data: unknown }>();
 const unauthCbs = new Set<() => void>();
+const apiKeyIds = new Map<S, number>();
+let nextApiKeyId = 0;
 let cacheEpoch = 0;
+let authSessionEpoch = 0;
 
 const urlCodec = new OpenAPILinkCodec(clientContract);
 const CHAT_PATH =
@@ -77,6 +89,28 @@ const CHAT_PATH =
     ?.path ?? "/api/v1/chat";
 
 const baseUrl = (c: C) => c.serverUrl.trim().replace(/\/+$/, "");
+
+export function getApiConnectionScope(c: C): S {
+  const origin = baseUrl(c);
+  const key = c.apiKey.trim();
+  let id = apiKeyIds.get(key);
+  if (id === undefined) {
+    id = nextApiKeyId;
+    nextApiKeyId += 1;
+    apiKeyIds.set(key, id);
+  }
+  return `${origin}#k${id}`;
+}
+
+const readCallOptions = (
+  o?: ApiReadOptions,
+): { signal?: AbortSignal; context?: WebCallContext } | undefined => {
+  if (!o?.signal && !o?.skipLegacyCache) return undefined;
+  return {
+    ...(o.signal ? { signal: o.signal } : {}),
+    ...(o.skipLegacyCache ? { context: { skipLegacyCache: true } } : {}),
+  };
+};
 const str = (v: unknown) =>
   typeof v === "string" && v.trim() ? v.trim() : undefined;
 const optStr = (v?: S) => {
@@ -148,6 +182,11 @@ export const clearApiCaches = (): void => {
   etagCache.clear();
   recentGets.clear();
   inflight.clear();
+};
+
+export const resetAuthSessionCaches = (): void => {
+  authSessionEpoch += 1;
+  clearApiCaches();
 };
 
 function setEtagEntry(key: S, entry: { etag: S; data: unknown }) {
@@ -315,6 +354,7 @@ function api(c: C): ApiClient {
     headers: () => ({ ...staticHeaders }),
     fetch: async (url, init, options) => {
       const meta = options.context._meta;
+      const reqAuthEpoch = meta?.reqAuthEpoch ?? authSessionEpoch;
       const headers = new Headers(init.headers);
       if (meta?.isGet && meta.cached && !headers.has("if-none-match")) {
         headers.set("If-None-Match", meta.cached.etag);
@@ -322,6 +362,7 @@ function api(c: C): ApiClient {
       const res = await fetch(url, {
         ...init,
         headers,
+        signal: init.signal ?? options.signal,
         credentials: "include",
       });
       if (meta) {
@@ -335,6 +376,7 @@ function api(c: C): ApiClient {
           )[0] ?? "";
         if (
           res.status === 401 &&
+          reqAuthEpoch === authSessionEpoch &&
           !SELF_AUTH.has(reqPath) &&
           !reqPath.startsWith("/api/v1/auth/invitations/")
         ) {
@@ -358,12 +400,14 @@ function api(c: C): ApiClient {
       options: ClientOptions<WebCallContext>,
     ): Promise<unknown> => {
       const reqEpoch = cacheEpoch;
+      const reqAuthEpoch = authSessionEpoch;
       const isGet = isGetProcedure(path);
+      const skipLegacyCache = Boolean(options.context.skipLegacyCache);
       if (!isGet) recentGets.clear();
 
       const inflightKey =
-        isGet && !options.signal
-          ? `${reqEpoch}\0${origin}\0${apiKey}\0${path.join(".")}\0${stableSerialize(input)}`
+        isGet && !options.signal && !skipLegacyCache
+          ? `${reqAuthEpoch}\0${reqEpoch}\0${origin}\0${apiKey}\0${path.join(".")}\0${stableSerialize(input)}`
           : undefined;
       if (inflightKey !== undefined) {
         const inf = inflight.get(inflightKey);
@@ -378,7 +422,9 @@ function api(c: C): ApiClient {
         if (
           isGet &&
           !options.signal &&
+          !skipLegacyCache &&
           reqEpoch === cacheEpoch &&
+          reqAuthEpoch === authSessionEpoch &&
           cacheable(reqPath)
         ) {
           const rec = recentGets.get(key);
@@ -387,10 +433,16 @@ function api(c: C): ApiClient {
         }
 
         const meta: CallMeta = {
+          reqEpoch,
+          reqAuthEpoch,
           reqPath,
           isGet,
           cached:
-            isGet && reqEpoch === cacheEpoch ? etagCache.get(key) : undefined,
+            isGet &&
+            reqEpoch === cacheEpoch &&
+            reqAuthEpoch === authSessionEpoch
+              ? etagCache.get(key)
+              : undefined,
           status: 0,
           etag: null,
         };
@@ -405,9 +457,9 @@ function api(c: C): ApiClient {
               "Unexpected 304 Not Modified without cached response",
             );
           }
-          if (reqEpoch === cacheEpoch) {
+          if (reqEpoch === cacheEpoch && reqAuthEpoch === authSessionEpoch) {
             setEtagEntry(key, meta.cached);
-            if (isGet && cacheable(reqPath)) {
+            if (isGet && !skipLegacyCache && cacheable(reqPath)) {
               recentGets.set(key, {
                 exp: Date.now() + 1200,
                 data: meta.cached.data,
@@ -417,14 +469,16 @@ function api(c: C): ApiClient {
           return meta.cached.data;
         }
         if (isGet) {
-          if (reqEpoch === cacheEpoch) {
+          if (reqEpoch === cacheEpoch && reqAuthEpoch === authSessionEpoch) {
             if (meta.etag) {
               setEtagEntry(key, { etag: meta.etag, data: output });
             }
-            if (cacheable(reqPath)) {
+            if (!skipLegacyCache && cacheable(reqPath)) {
               recentGets.set(key, { exp: Date.now() + 1200, data: output });
             }
           }
+        } else if (options.context.resetAuth) {
+          resetAuthSessionCaches();
         } else if (options.context.clear) {
           clearApiCaches();
         }
@@ -528,21 +582,38 @@ async function collectPages<V>(
   fetchPage: (
     page: S,
     pageSize: S,
+    callOpts?: { signal?: AbortSignal; context?: WebCallContext },
   ) => Promise<{ items: V[]; pagination?: T.PaginationMeta }>,
+  opts?: ApiReadOptions,
 ): Promise<{ items: V[]; total: number }> {
+  const signal = opts?.signal;
+  const callOpts = readCallOptions(opts);
   const out: V[] = [];
   let total: number | undefined;
-  let startEpoch = cacheEpoch;
+  const startAuthEpoch = authSessionEpoch;
+  let startCacheEpoch = cacheEpoch;
   let restarts = 0;
   for (let page = 1; page <= 50; page += 1) {
-    const { items, pagination } = await fetchPage(String(page), "100");
-    if (cacheEpoch !== startEpoch) {
+    signal?.throwIfAborted();
+    if (authSessionEpoch !== startAuthEpoch) {
+      throw new ApiClientError(409, "Session changed while paginating.");
+    }
+    const { items, pagination } = await fetchPage(
+      String(page),
+      "100",
+      callOpts,
+    );
+    signal?.throwIfAborted();
+    if (authSessionEpoch !== startAuthEpoch) {
+      throw new ApiClientError(409, "Session changed while paginating.");
+    }
+    if (cacheEpoch !== startCacheEpoch) {
       out.length = 0;
       total = undefined;
-      startEpoch = cacheEpoch;
+      startCacheEpoch = cacheEpoch;
       restarts += 1;
       if (restarts > 3) {
-        throw new ApiClientError(409, "Session changed while paginating.");
+        throw new ApiClientError(409, "Data changed while paginating.");
       }
       page = 0;
       continue;
@@ -588,12 +659,17 @@ function parseChunkMetadata(
   };
 }
 
-export async function getHealthReady(c: C): Promise<T.HealthReadyResponse> {
+export async function getHealthReady(
+  c: C,
+  opts?: ApiReadOptions,
+): Promise<T.HealthReadyResponse> {
+  const reqAuthEpoch = authSessionEpoch;
   const origin = baseUrl(c);
   const headers = keyHeaders(c.apiKey.trim());
   const res = await fetch(`${origin}/health/ready`, {
     credentials: "include",
     headers,
+    signal: opts?.signal,
   });
   const text = await res.text();
   const parsed = parseBody(text, res.headers.get("content-type") ?? "");
@@ -608,11 +684,12 @@ export async function getHealthReady(c: C): Promise<T.HealthReadyResponse> {
     const fbRes = await fetch(`${origin}/health`, {
       credentials: "include",
       headers,
+      signal: opts?.signal,
     });
     const fbText = await fbRes.text();
     const fbParsed = parseBody(fbText, fbRes.headers.get("content-type") ?? "");
     if (!fbRes.ok) {
-      if (fbRes.status === 401) {
+      if (fbRes.status === 401 && reqAuthEpoch === authSessionEpoch) {
         for (const h of unauthCbs) h();
       }
       const info = parseErr(
@@ -631,7 +708,7 @@ export async function getHealthReady(c: C): Promise<T.HealthReadyResponse> {
       version: fb.version,
     };
   }
-  if (res.status === 401) {
+  if (res.status === 401 && reqAuthEpoch === authSessionEpoch) {
     for (const h of unauthCbs) h();
   }
   const info = parseErr(
@@ -645,15 +722,15 @@ export async function getHealthReady(c: C): Promise<T.HealthReadyResponse> {
 
 export const getAuthStatus = (c: C) => api(c).auth.status();
 export const setupAdmin = (c: C, b: T.SetupInput) =>
-  api(c).auth.setup({ body: b }, { context: { clear: true } });
+  api(c).auth.setup({ body: b }, { context: { resetAuth: true } });
 export const login = (c: C, b: T.LoginInput) =>
-  api(c).auth.login({ body: b }, { context: { clear: true } });
+  api(c).auth.login({ body: b }, { context: { resetAuth: true } });
 export const register = (c: C, b: T.RegisterInput) =>
-  api(c).auth.register({ body: b }, { context: { clear: true } });
+  api(c).auth.register({ body: b }, { context: { resetAuth: true } });
 export const logout = (c: C) =>
-  api(c).auth.logout(undefined, { context: { clear: true } });
+  api(c).auth.logout(undefined, { context: { resetAuth: true } });
 export const logoutAll = (c: C) =>
-  api(c).auth.logoutAll(undefined, { context: { clear: true } });
+  api(c).auth.logoutAll(undefined, { context: { resetAuth: true } });
 export const getAuthMe = (c: C) => api(c).auth.me();
 export const listSessions = async (c: C) =>
   unwrapList<T.SessionInfo>(await api(c).auth.listSessions(), "sessions");
@@ -665,21 +742,23 @@ export const getInvitation = (c: C, t: S) =>
 export const acceptInvitation = (c: C, t: S, b: T.AcceptInvitationInput) =>
   api(c).auth.acceptInvitation(
     { params: { token: t }, body: b },
-    { context: { clear: true } },
+    { context: { resetAuth: true } },
   );
 export const updateMyProfile = async (c: C, b: T.UpdateProfileInput) =>
   unwrapKey<T.User>(await api(c).auth.updateProfile({ body: b }), "user");
 export const changeMyPassword = (c: C, b: T.ChangePasswordInput) =>
   api(c).auth.changePassword({ body: b });
 
-export const listWorkspaces = async (c: C) => {
+export const listWorkspaces = async (c: C, opts?: ApiReadOptions) => {
   const client = api(c);
   return (
-    await collectPages(async (page, pageSize) =>
-      unwrapItems<T.Workspace>(
-        await client.workspaces.list({ query: { page, pageSize } }),
-        "workspaces",
-      ),
+    await collectPages(
+      async (page, pageSize, callOpts) =>
+        unwrapItems<T.Workspace>(
+          await client.workspaces.list({ query: { page, pageSize } }, callOpts),
+          "workspaces",
+        ),
+      opts,
     )
   ).items;
 };
@@ -766,16 +845,23 @@ export const listAuditLogs = async (
 export async function getWorkspaceOverview(
   c: C,
   wsId: S,
+  opts?: ApiReadOptions,
 ): Promise<T.WorkspaceOverview> {
   const snap: C = { serverUrl: c.serverUrl, apiKey: c.apiKey };
   try {
-    return await api(snap).workspaces.overview({ params: { wsId } });
+    return await api(snap).workspaces.overview(
+      { params: { wsId } },
+      readCallOptions(opts),
+    );
   } catch (err) {
     if (!(err instanceof ApiClientError && err.status === 404)) throw err;
     const [detail, kbs, keys] = await Promise.all([
-      getWorkspaceWithMembers(snap, wsId),
-      listKbs(snap, wsId),
-      listApiKeys(snap, wsId).catch(() => []),
+      getWorkspaceWithMembers(snap, wsId, opts),
+      listKbs(snap, wsId, opts),
+      listApiKeys(snap, wsId, opts).catch((fallbackErr) => {
+        if (opts?.signal?.aborted) throw fallbackErr;
+        return [];
+      }),
     ]);
     const enriched = kbs.map((kb) => ({
       ...kb,
@@ -805,8 +891,8 @@ export async function getWorkspaceOverview(
   }
 }
 
-export const getWorkspaceWithMembers = (c: C, id: S) =>
-  api(c).workspaces.get({ params: { wsId: id } });
+export const getWorkspaceWithMembers = (c: C, id: S, opts?: ApiReadOptions) =>
+  api(c).workspaces.get({ params: { wsId: id } }, readCallOptions(opts));
 export const updateWorkspaceMemberRole = async (
   c: C,
   w: S,
@@ -825,17 +911,22 @@ export const removeWorkspaceMember = async (c: C, w: S, id: S) => {
     params: { wsId: w, memberId: id },
   });
 };
-export const listApiKeys = async (c: C, id: S) => {
+export const listApiKeys = async (c: C, id: S, opts?: ApiReadOptions) => {
   const client = api(c);
   return (
-    await collectPages(async (page, pageSize) =>
-      unwrapItems<T.ApiKey>(
-        await client.workspaces.listApiKeys({
-          params: { wsId: id },
-          query: { page, pageSize },
-        }),
-        "apiKeys",
-      ),
+    await collectPages(
+      async (page, pageSize, callOpts) =>
+        unwrapItems<T.ApiKey>(
+          await client.workspaces.listApiKeys(
+            {
+              params: { wsId: id },
+              query: { page, pageSize },
+            },
+            callOpts,
+          ),
+          "apiKeys",
+        ),
+      opts,
     )
   ).items;
 };
@@ -852,17 +943,22 @@ export const deleteApiKey = async (c: C, w: S, id: S) => {
   });
 };
 
-export const listKbs = async (c: C, id: S) => {
+export const listKbs = async (c: C, id: S, opts?: ApiReadOptions) => {
   const client = api(c);
   return (
-    await collectPages(async (page, pageSize) =>
-      unwrapItems<T.KnowledgeBase>(
-        await client.workspaces.listKbs({
-          params: { wsId: id },
-          query: { page, pageSize },
-        }),
-        "kbs",
-      ),
+    await collectPages(
+      async (page, pageSize, callOpts) =>
+        unwrapItems<T.KnowledgeBase>(
+          await client.workspaces.listKbs(
+            {
+              params: { wsId: id },
+              query: { page, pageSize },
+            },
+            callOpts,
+          ),
+          "kbs",
+        ),
+      opts,
     )
   ).items;
 };
@@ -1051,8 +1147,8 @@ export const getPageDiff = async (c: C, id: S, path: S, from: S, to: S) =>
     }),
     "diff",
   );
-export const getKbActivity = (c: C, id: S) =>
-  api(c).kbs.getActivity({ params: { kbId: id } });
+export const getKbActivity = (c: C, id: S, opts?: ApiReadOptions) =>
+  api(c).kbs.getActivity({ params: { kbId: id } }, readCallOptions(opts));
 export const getPageLinks = async (
   c: C,
   id: S,
@@ -1451,10 +1547,16 @@ export const listSyncLogs = async (c: C, k: S, id: S, o: Pg = {}) =>
     }),
     "logs",
   );
+export type ListProvisioningOperationsParams = Pg & {
+  kbId?: S;
+  connectionId?: S;
+};
+
 export const listProvisioningOperations = (
   c: C,
   wsId: S,
-  opts: Pg & { kbId?: S; connectionId?: S } = {},
+  opts: ListProvisioningOperationsParams = {},
+  readOpts?: ApiReadOptions,
 ) => {
   const kbId = optStr(opts.kbId);
   const connectionId = optStr(opts.connectionId);
@@ -1463,10 +1565,13 @@ export const listProvisioningOperations = (
     ...(kbId ? { kbId } : {}),
     ...(connectionId ? { connectionId } : {}),
   };
-  return api(c).sync.listProvisioningOperations({
-    params: { wsId },
-    query: Object.keys(query).length ? query : undefined,
-  });
+  return api(c).sync.listProvisioningOperations(
+    {
+      params: { wsId },
+      query: Object.keys(query).length ? query : undefined,
+    },
+    readCallOptions(readOpts),
+  );
 };
 
 export async function listKbFaqs(

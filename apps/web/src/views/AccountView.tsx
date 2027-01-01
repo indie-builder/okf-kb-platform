@@ -157,7 +157,7 @@ export function AccountView({
   onSignedOut,
   onNotify,
 }: AccountViewProps) {
-  const { principal, user, refreshAuth } = useAuth();
+  const { principal, user, refreshAuth, clearSession } = useAuth();
 
   const [displayName, setDisplayName] = useState(user?.name ?? "");
   const [savingProfile, setSavingProfile] = useState(false);
@@ -270,6 +270,7 @@ export function AccountView({
     try {
       await revokeSession(config, session.id);
       if (session.current) {
+        await clearSession();
         await refreshAuth();
         onSignedOut();
         onNotify("当前会话已吊销", "info");
@@ -287,6 +288,7 @@ export function AccountView({
     try {
       await logoutAll(config);
       setRevokeAllOpen(false);
+      await clearSession();
       await refreshAuth();
       onSignedOut();
       onNotify("已退出并吊销所有活跃会话", "info");
