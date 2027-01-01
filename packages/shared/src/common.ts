@@ -4,9 +4,11 @@ import type { I } from "./_z.js";
 import { AuthTypeSchema, RbacRoleSchema } from "./tenant.js";
 export { AUTH_TYPES, AuthTypeSchema, type AuthType } from "./tenant.js";
 
-export const [ERROR_CODES, ErrorCodeSchema] = E(
-  "bad_request validation_error unauthorized forbidden not_found conflict payload_too_large unprocessable_entity rate_limited bad_gateway service_unavailable gateway_timeout internal_error",
+const [errorCodes, rawErrorCodeSchema] = E(
+  "bad_request validation_error unauthorized forbidden not_found conflict payload_too_large unprocessable_entity rate_limited bad_gateway service_unavailable gateway_timeout internal_error version_conflict proposal_required proposal_changed rebase_required dependency_drift",
 );
+export const ERROR_CODES = errorCodes;
+export const ErrorCodeSchema = rawErrorCodeSchema.meta({ id: "ErrorCode" });
 export type ErrorCode = I<typeof ErrorCodeSchema>;
 export const [SORT_ORDERS, SortOrderSchema] = E("asc desc");
 export type SortOrder = I<typeof SortOrderSchema>;
@@ -41,13 +43,17 @@ export const AuditLogListResponseSchema = obj({
 });
 export type AuditLogListResponse = I<typeof AuditLogListResponseSchema>;
 export const HealthCheckStatusSchema = o(
-  "ok:b configured:b? latencyMs:n? url:s? detail:s?",
-);
+  "ok:b configured:b? latencyMs:n? url:s? detail:s? backend:s? bucket:s? endpoint:s?",
+).meta({ id: "HealthCheckStatus" });
 export type HealthCheckStatus = I<typeof HealthCheckStatusSchema>;
 export const HealthLiveResponseSchema = o("uptimeSeconds:n", {
   status: lit("ok"),
 });
 export type HealthLiveResponse = I<typeof HealthLiveResponseSchema>;
+export const HealthReadyCapabilitiesSchema = o(
+  "okfVersion:s1 epistemicGraph:b bm25:b",
+);
+export type HealthReadyCapabilities = I<typeof HealthReadyCapabilitiesSchema>;
 export const HealthReadyResponseSchema = o("version:s1", {
   status: ew("ok degraded"),
   runtime: lit("bun"),
@@ -57,17 +63,23 @@ export const HealthReadyResponseSchema = o("version:s1", {
     database: HealthCheckStatusSchema,
     redis: HealthCheckStatusSchema,
     docreader: HealthCheckStatusSchema,
+    objectStore: HealthCheckStatusSchema.optional(),
   }),
-});
+  capabilities: HealthReadyCapabilitiesSchema.optional(),
+}).meta({ id: "HealthReadyResponse" });
 export type HealthReadyResponse = I<typeof HealthReadyResponseSchema>;
 export const StandardErrorDetailSchema = o(
-  "code:s1 message:s1 requestId:s1? traceId:s1?",
-  { details: z.unknown().optional() },
+  "message:s1 requestId:s1? traceId:s1?",
+  {
+    code: ErrorCodeSchema,
+    details: z.unknown().optional(),
+    currentVersionHash: z.string().nullable().optional(),
+  },
 );
 export type StandardErrorDetail = I<typeof StandardErrorDetailSchema>;
 export const StandardErrorEnvelopeSchema = obj({
   error: StandardErrorDetailSchema,
-});
+}).meta({ id: "StandardErrorEnvelope" });
 export type StandardErrorEnvelope = I<typeof StandardErrorEnvelopeSchema>;
 
 export const DocreaderPageSchema = o("page_number:pi text:s");

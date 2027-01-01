@@ -40,7 +40,10 @@ import { ChatService } from "./services/chat-service.js";
 import { ClaimsService } from "./services/claims-service.js";
 import { errorMessage, normalizeError } from "./services/errors.js";
 import { KbService } from "./services/kb-service.js";
-import { createObjectStore } from "./services/object-store.js";
+import {
+  createObjectStore,
+  type ObjectStore,
+} from "./services/object-store.js";
 import { StorageManager } from "./services/storage-manager.js";
 import { SyncService } from "./services/sync-service.js";
 
@@ -66,113 +69,34 @@ export interface ServerRuntime {
   close(): Promise<void>;
 }
 
-export async function createServerRuntime(
-  config: ServerConfig = loadConfig(),
-): Promise<ServerRuntime> {
-  const logger = createLogger({
-    level: config.logLevel,
-    format: config.logFormat,
-    logFile: config.logFile,
-    role: config.serverRole,
-    version: "0.1.0",
-  });
-  const metrics = new MetricsRegistry();
-  metrics.startPeriodicFlush(logger, config.metricsLogIntervalMs);
+export interface HttpAppAssemblyDeps {
+  config: ServerConfig;
+  logger: Logger;
+  metrics: MetricsRegistry;
+  db: DatabaseStore;
+  authService: AuthService;
+  objectStore: ObjectStore;
+  jobQueue: Pick<JobQueue, "pingRedis" | "getRedisClient">;
+  kbService: KbService;
+  chatService: ChatService;
+  syncService: SyncService;
+}
 
-  const db = createDatabaseStore(config);
-  const authService = new AuthService(db, config);
-  const migrationResult = await withSpan(
-    logger,
-    "db.migrate",
-    { storageMode: "postgres" },
-    () => db.init((tx) => authService.seedDefaults(tx)),
-  );
-  logger.info("database_ready", {
-    storageMode: "postgres",
-    appliedMigrations: migrationResult.applied,
-    skippedMigrations: migrationResult.skipped,
-  });
-
-  const objectStore = createObjectStore(config);
-  const storageManager = new StorageManager(config.dataDir, objectStore);
-  const jobQueue = new JobQueue(config.redisUrl);
-  await jobQueue.init();
-  if (jobQueue.isRedisConfigured()) {
-    storageManager.attachRedisSync({
-      get: (kbId) => jobQueue.getRedisHeadSha(kbId),
-      set: (kbId, sha) => jobQueue.publishHeadSha(kbId, sha),
-      del: (kbId) => jobQueue.deleteRedisHeadSha(kbId),
-    });
-    await jobQueue.subscribeHeadShaInvalidation((kbId, sha) => {
-      storageManager.applyRemoteHeadSha(kbId, sha);
-    });
-  }
-  authService.setRedisProvider(() => jobQueue.getRedisClient());
-  const cache = new TieredCache({
-    maxEntries: config.cacheMaxEntries,
-    defaultTtlSec: config.cacheTtlSec,
-    getRedis: () => jobQueue.getRedisClient(),
-  });
-  const indexer = new SectionIndexer(db, { logger });
-  const claimsService = new ClaimsService(db, storageManager);
-
-  const kbService = new KbService({
-    db,
+export function assembleHttpApp(
+  deps: HttpAppAssemblyDeps,
+): Hono<{ Variables: AppVariables }> {
+  const {
     config,
-    authService,
-    storageManager,
-    indexer,
-    claimsService,
-    jobQueue,
-    cache,
     logger,
     metrics,
-  });
-
-  const chatService = new ChatService({
     db,
-    kbService,
     authService,
-  });
-
-  const connectorRegistry = await createConnectorPluginRegistry(
-    config.connectorPluginModules,
-    logger,
-  );
-  const syncService = new SyncService({
-    db,
-    config,
-    registry: connectorRegistry,
-    storageManager,
-    claimsService,
-    kbService,
+    objectStore,
     jobQueue,
-    logger,
-  });
-
-  let worker: CompileWorker | null = null;
-  if (config.serverRole === "all" || config.serverRole === "worker") {
-    worker = new CompileWorker({
-      kbService,
-      syncService,
-      jobQueue,
-      logger,
-      pollMs: config.workerPollMs,
-      compileJobStaleSec: config.compileJobStaleSec,
-      onRecoverStaleJobs: (staleBeforeIso) =>
-        db.recoverStaleRunningJobs(
-          staleBeforeIso ??
-            new Date(
-              Date.now() - config.compileJobStaleSec * 1000,
-            ).toISOString(),
-          "Recovered stale running compile job after worker interruption",
-        ),
-    });
-    kbService.setOnLocalJobQueued(() => {
-      void worker?.pollOnce();
-    });
-    await worker.start();
-  }
+    kbService,
+    chatService,
+    syncService,
+  } = deps;
 
   const app = new Hono<{ Variables: AppVariables }>();
 
@@ -352,9 +276,11 @@ export async function createServerRuntime(
     );
   });
 
-  app.get("/openapi.json", (c) => {
+  app.get("/openapi.json", async (c) => {
     const origin = new URL(c.req.url).origin;
-    return c.json(buildOpenApiSpec(origin));
+    return c.json(
+      await buildOpenApiSpec(origin, { metricsEnabled: config.metricsEnabled }),
+    );
   });
 
   app.get("/docs", (c) => c.html(renderOpenApiDocsHtml()));
@@ -434,6 +360,130 @@ export async function createServerRuntime(
     authMiddleware,
     mcpHandler,
   );
+
+  return app;
+}
+
+export async function createServerRuntime(
+  config: ServerConfig = loadConfig(),
+): Promise<ServerRuntime> {
+  const logger = createLogger({
+    level: config.logLevel,
+    format: config.logFormat,
+    logFile: config.logFile,
+    role: config.serverRole,
+    version: "0.1.0",
+  });
+  const metrics = new MetricsRegistry();
+  metrics.startPeriodicFlush(logger, config.metricsLogIntervalMs);
+
+  const db = createDatabaseStore(config);
+  const authService = new AuthService(db, config);
+  const migrationResult = await withSpan(
+    logger,
+    "db.migrate",
+    { storageMode: "postgres" },
+    () => db.init((tx) => authService.seedDefaults(tx)),
+  );
+  logger.info("database_ready", {
+    storageMode: "postgres",
+    appliedMigrations: migrationResult.applied,
+    skippedMigrations: migrationResult.skipped,
+  });
+
+  const objectStore = createObjectStore(config);
+  const storageManager = new StorageManager(config.dataDir, objectStore);
+  const jobQueue = new JobQueue(config.redisUrl);
+  await jobQueue.init();
+  if (jobQueue.isRedisConfigured()) {
+    storageManager.attachRedisSync({
+      get: (kbId) => jobQueue.getRedisHeadSha(kbId),
+      set: (kbId, sha) => jobQueue.publishHeadSha(kbId, sha),
+      del: (kbId) => jobQueue.deleteRedisHeadSha(kbId),
+    });
+    await jobQueue.subscribeHeadShaInvalidation((kbId, sha) => {
+      storageManager.applyRemoteHeadSha(kbId, sha);
+    });
+  }
+  authService.setRedisProvider(() => jobQueue.getRedisClient());
+  const cache = new TieredCache({
+    maxEntries: config.cacheMaxEntries,
+    defaultTtlSec: config.cacheTtlSec,
+    getRedis: () => jobQueue.getRedisClient(),
+  });
+  const indexer = new SectionIndexer(db, { logger });
+  const claimsService = new ClaimsService(db, storageManager);
+
+  const kbService = new KbService({
+    db,
+    config,
+    authService,
+    storageManager,
+    indexer,
+    claimsService,
+    jobQueue,
+    cache,
+    logger,
+    metrics,
+  });
+
+  const chatService = new ChatService({
+    db,
+    kbService,
+    authService,
+  });
+
+  const connectorRegistry = await createConnectorPluginRegistry(
+    config.connectorPluginModules,
+    logger,
+  );
+  const syncService = new SyncService({
+    db,
+    config,
+    registry: connectorRegistry,
+    storageManager,
+    claimsService,
+    kbService,
+    jobQueue,
+    logger,
+  });
+
+  let worker: CompileWorker | null = null;
+  if (config.serverRole === "all" || config.serverRole === "worker") {
+    worker = new CompileWorker({
+      kbService,
+      syncService,
+      jobQueue,
+      logger,
+      pollMs: config.workerPollMs,
+      compileJobStaleSec: config.compileJobStaleSec,
+      onRecoverStaleJobs: (staleBeforeIso) =>
+        db.recoverStaleRunningJobs(
+          staleBeforeIso ??
+            new Date(
+              Date.now() - config.compileJobStaleSec * 1000,
+            ).toISOString(),
+          "Recovered stale running compile job after worker interruption",
+        ),
+    });
+    kbService.setOnLocalJobQueued(() => {
+      void worker?.pollOnce();
+    });
+    await worker.start();
+  }
+
+  const app = assembleHttpApp({
+    config,
+    logger,
+    metrics,
+    db,
+    authService,
+    objectStore,
+    jobQueue,
+    kbService,
+    chatService,
+    syncService,
+  });
 
   return {
     app,

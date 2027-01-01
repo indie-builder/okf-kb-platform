@@ -13,6 +13,10 @@
     "./okf": {
       "types": "./dist/okf.d.ts",
       "import": "./dist/okf.js"
+    },
+    "./contract": {
+      "types": "./dist/contract/index.d.ts",
+      "import": "./dist/contract/index.js"
     }
   },
   "scripts": {
@@ -20,6 +24,8 @@
     "typecheck": "bun check --no-script"
   },
   "dependencies": {
+    "@orpc/contract": "catalog:",
+    "@orpc/openapi": "catalog:",
     "zod": "catalog:"
   }
 }

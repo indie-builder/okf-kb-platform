@@ -336,6 +336,7 @@ describe(
         LOG_LEVEL: "info",
         LOG_FILE: logFilePath,
         MAX_JSON_BODY_BYTES: "65536",
+        RATE_LIMIT_RPM: "10000",
       });
       await waitForHttp(`${baseUrl}/health/ready`);
       harness.markSharedBoots();
@@ -374,15 +375,474 @@ describe(
 
       const oapi = await pub.get("/openapi.json");
       expect(oapi.openapi).toBe("3.1.0");
+      expect(recs(oapi.servers)[0]?.url).toBe(baseUrl);
+      const schemas = asRecord(asRecord(oapi.components).schemas);
+      const errEnvelope = asRecord(schemas.StandardErrorEnvelope);
+      expect(errEnvelope.type).toBe("object");
+      expect(asRecord(errEnvelope.properties).error).toBeDefined();
+
       const paths = asRecord(oapi.paths);
       for (const p of "/health/ready /api/v1/search /api/v1/workspaces/{wsId}/audit-logs /api/v1/workspaces/{wsId}/overview /api/v1/workspaces/{wsId}/members/{memberId} /mcp".split(
         " ",
       ))
         expect(paths[p]).toBeDefined();
 
+      const httpMethods = ["get", "post", "put", "patch", "delete", "head"];
+      const allOps = Object.entries(paths).flatMap(([routePath, rawItem]) => {
+        const item = asRecord(rawItem);
+        return httpMethods
+          .filter((method) => item[method] !== undefined)
+          .map((method) => ({
+            method: method.toUpperCase(),
+            path: routePath,
+            op: asRecord(item[method]),
+          }));
+      });
+      const v1Ops = allOps.filter((entry) => entry.path.startsWith("/api/v1/"));
+      expect(v1Ops.length).toBe(152);
+      expect(allOps.length).toBe(paths["/metrics"] !== undefined ? 162 : 161);
+
+      const opByKey = new Map(
+        allOps.map((entry) => [`${entry.method} ${entry.path}`, entry.op]),
+      );
+      const requiredOperations = [
+        "GET /api/health",
+        "GET /mcp",
+        "POST /mcp",
+        "DELETE /mcp",
+        "POST /api/v1/workspaces/{wsId}/sync/provision",
+        "GET /api/v1/workspaces/{wsId}/sync/operations",
+        "GET /api/v1/workspaces/{wsId}/sync/operations/{opId}",
+        "GET /api/v1/kbs/{kbId}/benchmarks",
+        "GET /api/v1/kbs/{kbId}/benchmarks/{runId}",
+        "POST /api/v1/kbs/{kbId}/benchmarks/run",
+        "POST /api/v1/kbs/{kbId}/benchmarks/rerun",
+        "GET /api/v1/kbs/{kbId}/business-graph",
+        "POST /api/v1/kbs/{kbId}/impact-analysis",
+        "GET /api/v1/kbs/{kbId}/ledgers",
+        "POST /api/v1/kbs/{kbId}/ledgers",
+        "GET /api/v1/kbs/{kbId}/ledgers/{ledgerId}",
+        "POST /api/v1/kbs/{kbId}/ledgers/{ledgerId}/events",
+        "POST /api/v1/kbs/{kbId}/proposals/{proposalId}/rebase",
+        "GET /api/v1/kbs/{kbId}/requests/{requestId}",
+        "POST /api/v1/kbs/{kbId}/scenarios/audit",
+        "GET /api/v1/kbs/{kbId}/scenarios/audits",
+        "GET /api/v1/kbs/{kbId}/scenarios/audits/{auditId}",
+        "POST /api/v1/kbs/{kbId}/facts/sweep",
+        "GET /api/v1/kbs/{kbId}/pages/content",
+        "PUT /api/v1/kbs/{kbId}/pages/content",
+        "DELETE /api/v1/kbs/{kbId}/pages/content",
+        "POST /api/v1/kbs/{kbId}/bundle/push",
+        "GET /api/v1/kbs/{kbId}/export/viz",
+        "POST /api/v1/webhooks/sync/{connId}",
+        "GET /api/v1/kbs/{kbId}/eval-suites",
+        "POST /api/v1/kbs/{kbId}/eval-suites/{suiteId}/run",
+        "POST /api/v1/kbs/{kbId}/scenarios/evaluate",
+        "GET /api/v1/kbs/{kbId}/scenarios/evaluations",
+        "POST /api/v1/kbs/{kbId}/proposals/{proposalId}/approve",
+        "POST /api/v1/kbs/{kbId}/proposals/{proposalId}/reject",
+      ];
+      for (const key of requiredOperations) {
+        expect(opByKey.get(key)).toBeDefined();
+      }
+
+      const isNullOnlySchema = (raw: unknown) => {
+        if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+          return false;
+        const rec = raw as Rec;
+        return (
+          rec.type === "null" ||
+          (Array.isArray(rec.type) &&
+            rec.type.length === 1 &&
+            rec.type[0] === "null")
+        );
+      };
+      const isConcreteSchema = (
+        raw: unknown,
+        seen: ReadonlySet<string> = new Set(),
+      ): boolean => {
+        if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+          return false;
+        const rec = raw as Rec;
+        if (typeof rec.$ref === "string") {
+          const prefix = "#/components/schemas/";
+          if (!rec.$ref.startsWith(prefix)) return false;
+          const name = rec.$ref.slice(prefix.length);
+          if (!Object.hasOwn(schemas, name)) return false;
+          if (seen.has(name)) return true;
+          const next = new Set(seen);
+          next.add(name);
+          return isConcreteSchema(schemas[name], next);
+        }
+        for (const combinator of ["oneOf", "anyOf"] as const) {
+          const branches = rec[combinator];
+          if (Array.isArray(branches) && branches.length > 0) {
+            const nonNull = branches.filter((item) => !isNullOnlySchema(item));
+            return (
+              nonNull.length > 0 &&
+              nonNull.every((item) => isConcreteSchema(item, seen))
+            );
+          }
+        }
+        if (Array.isArray(rec.allOf) && rec.allOf.length > 0) {
+          return rec.allOf.some((item) => isConcreteSchema(item, seen));
+        }
+        if (
+          (Array.isArray(rec.enum) && rec.enum.length > 0) ||
+          "const" in rec ||
+          "not" in rec
+        )
+          return true;
+        if (
+          rec.additionalProperties !== undefined &&
+          rec.additionalProperties !== false
+        )
+          return true;
+        if (
+          typeof rec.patternProperties === "object" &&
+          rec.patternProperties !== null &&
+          !Array.isArray(rec.patternProperties) &&
+          Object.keys(rec.patternProperties).length > 0
+        )
+          return true;
+        const types = Array.isArray(rec.type)
+          ? rec.type.filter((item): item is string => typeof item === "string")
+          : typeof rec.type === "string"
+            ? [rec.type]
+            : [];
+        const nonNullTypes = types.filter((item) => item !== "null");
+        if (
+          nonNullTypes.includes("array") ||
+          "items" in rec ||
+          "prefixItems" in rec
+        ) {
+          if (Array.isArray(rec.prefixItems) && rec.prefixItems.length > 0) {
+            if (!rec.prefixItems.every((item) => isConcreteSchema(item, seen)))
+              return false;
+            if (
+              "items" in rec &&
+              rec.items !== false &&
+              !isConcreteSchema(rec.items, seen)
+            )
+              return false;
+            return true;
+          }
+          return "items" in rec && isConcreteSchema(rec.items, seen);
+        }
+        if (
+          typeof rec.properties === "object" &&
+          rec.properties !== null &&
+          !Array.isArray(rec.properties)
+        )
+          return Object.keys(rec.properties).length > 0;
+        if (nonNullTypes.length > 0) {
+          if (nonNullTypes.length === 1 && nonNullTypes[0] === "object")
+            return false;
+          return true;
+        }
+        return false;
+      };
+      expect(isConcreteSchema({})).toBe(false);
+      expect(isConcreteSchema({ type: "object", properties: {} })).toBe(false);
+      expect(
+        isConcreteSchema({
+          type: "array",
+          items: { type: "object", properties: {} },
+        }),
+      ).toBe(false);
+      expect(isConcreteSchema({ type: "array" })).toBe(false);
+      const bodylessMutationKeys = new Set([
+        "POST /api/v1/auth/logout",
+        "POST /api/v1/auth/logout-all",
+        "POST /api/v1/kbs/{kbId}/sources/{sourceId}/sync",
+        "POST /api/v1/kbs/{kbId}/reindex",
+        "POST /api/v1/kbs/{kbId}/proposals/{proposalId}/rebase",
+        "POST /api/v1/kbs/{kbId}/sync-connections/{connId}/test",
+      ]);
+      const bodylessResponseKeys = new Set([
+        "POST /mcp 202",
+        "DELETE /mcp 200",
+      ]);
+      for (const { method, path: routePath, op } of allOps) {
+        const key = `${method} ${routePath}`;
+        if (["POST", "PUT", "PATCH"].includes(method)) {
+          if (bodylessMutationKeys.has(key)) {
+            expect(op.requestBody).toBeUndefined();
+          } else {
+            const reqMedia = Object.values(
+              asRecord(asRecord(op.requestBody).content),
+            );
+            expect(reqMedia.length).toBeGreaterThan(0);
+            for (const media of reqMedia) {
+              expect(isConcreteSchema(asRecord(media).schema)).toBe(true);
+            }
+          }
+        }
+        const responses = asRecord(op.responses);
+        for (const [status, rawResp] of Object.entries(responses)) {
+          const resp = asRecord(rawResp);
+          if (
+            status === "304" ||
+            bodylessResponseKeys.has(`${key} ${status}`)
+          ) {
+            expect(resp.content).toBeUndefined();
+          } else {
+            const mediaEntries = Object.values(asRecord(resp.content));
+            expect(mediaEntries.length).toBeGreaterThan(0);
+            for (const media of mediaEntries) {
+              expect(isConcreteSchema(asRecord(media).schema)).toBe(true);
+            }
+          }
+        }
+      }
+      const sampledBodyOps = [
+        "POST /api/v1/workspaces/{wsId}/sync/provision",
+        "POST /api/v1/kbs/{kbId}/facts/sweep",
+        "PUT /api/v1/kbs/{kbId}/pages/content",
+        "POST /api/v1/kbs/{kbId}/bundle/push",
+        "POST /api/v1/webhooks/sync/{connId}",
+        "POST /api/v1/search",
+        "POST /api/v1/kbs/{kbId}/benchmarks/run",
+      ];
+      for (const key of sampledBodyOps) {
+        const op = asRecord(opByKey.get(key));
+        const reqContent = asRecord(asRecord(op.requestBody).content);
+        const reqMedia = Object.values(reqContent);
+        expect(reqMedia.length).toBeGreaterThan(0);
+        for (const media of reqMedia) {
+          expect(isConcreteSchema(asRecord(media).schema)).toBe(true);
+        }
+        const responses = asRecord(op.responses);
+        const okEntries = Object.entries(responses).filter(([code]) =>
+          /^2\d\d$/u.test(code),
+        );
+        expect(okEntries.length).toBeGreaterThan(0);
+        for (const [, rawResp] of okEntries) {
+          const mediaEntries = Object.values(
+            asRecord(asRecord(rawResp).content),
+          );
+          expect(mediaEntries.length).toBeGreaterThan(0);
+          for (const media of mediaEntries) {
+            expect(isConcreteSchema(asRecord(media).schema)).toBe(true);
+          }
+        }
+        const errEntries = Object.entries(responses).filter(([code]) =>
+          /^[45]\d\d$/u.test(code),
+        );
+        expect(errEntries.length).toBeGreaterThan(0);
+        for (const [, rawResp] of errEntries) {
+          const errSchema = asRecord(
+            asRecord(asRecord(rawResp).content)["application/json"],
+          ).schema;
+          expect(asRecord(errSchema).$ref).toBe(
+            "#/components/schemas/StandardErrorEnvelope",
+          );
+        }
+      }
+      const healthReadyResps = asRecord(
+        asRecord(opByKey.get("GET /health/ready")).responses,
+      );
+      for (const status of ["200", "503"] as const) {
+        expect(
+          isConcreteSchema(
+            asRecord(
+              asRecord(asRecord(healthReadyResps[status]).content)[
+                "application/json"
+              ],
+            ).schema,
+          ),
+        ).toBe(true);
+      }
+
+      const postMcpResps = asRecord(
+        asRecord(opByKey.get("POST /mcp")).responses,
+      );
+      expect(asRecord(postMcpResps["202"]).content).toBeUndefined();
+      for (const status of ["406", "415"] as const) {
+        expect(
+          isConcreteSchema(
+            asRecord(
+              asRecord(asRecord(postMcpResps[status]).content)[
+                "application/json"
+              ],
+            ).schema,
+          ),
+        ).toBe(true);
+      }
+      const getMcpResps = asRecord(asRecord(opByKey.get("GET /mcp")).responses);
+      expect(
+        isConcreteSchema(
+          asRecord(
+            asRecord(asRecord(getMcpResps["406"]).content)["application/json"],
+          ).schema,
+        ),
+      ).toBe(true);
+      const deleteMcpResps = asRecord(
+        asRecord(opByKey.get("DELETE /mcp")).responses,
+      );
+      expect(deleteMcpResps["200"]).toBeDefined();
+      expect(asRecord(deleteMcpResps["200"]).content).toBeUndefined();
+
+      const mcpUnionRefs = (resp: Rec) => {
+        const schema = asRecord(
+          asRecord(asRecord(resp.content)["application/json"]).schema,
+        );
+        expect(isConcreteSchema(schema)).toBe(true);
+        const branches = recs(schema.anyOf ?? schema.oneOf);
+        return new Set(
+          branches
+            .map((b) => (typeof b.$ref === "string" ? b.$ref : ""))
+            .filter(Boolean),
+        );
+      };
+      for (const [mcpKey, unionStatuses] of [
+        ["POST /mcp", ["400", "413"]],
+        ["GET /mcp", ["400"]],
+        ["DELETE /mcp", ["400", "413"]],
+      ] as const) {
+        const resps = asRecord(asRecord(opByKey.get(mcpKey)).responses);
+        expect(
+          asRecord(
+            asRecord(
+              asRecord(asRecord(resps["404"]).content)["application/json"],
+            ).schema,
+          ).$ref,
+        ).toBe("#/components/schemas/StandardErrorEnvelope");
+        for (const status of unionStatuses) {
+          const refs = mcpUnionRefs(asRecord(resps[status]));
+          expect(refs.has("#/components/schemas/StandardErrorEnvelope")).toBe(
+            true,
+          );
+          expect(refs.has("#/components/schemas/McpJsonRpcErrorResponse")).toBe(
+            true,
+          );
+        }
+      }
+
+      const authSetupResps = asRecord(
+        asRecord(opByKey.get("POST /api/v1/auth/setup")).responses,
+      );
+      expect(authSetupResps["201"]).toBeDefined();
+      expect(authSetupResps["200"]).toBeUndefined();
+
+      const createWsOp = asRecord(opByKey.get("POST /api/v1/workspaces"));
+      const createWsIdemParam = recs(createWsOp.parameters).find(
+        (p) =>
+          p.in === "header" &&
+          String(p.name).toLowerCase() === "idempotency-key",
+      );
+      expect(createWsIdemParam).toBeDefined();
+      expect(isConcreteSchema(createWsIdemParam?.schema)).toBe(true);
+      const createWsResps = asRecord(createWsOp.responses);
+      for (const status of ["201", "400"] as const) {
+        const hdrs = asRecord(asRecord(createWsResps[status]).headers);
+        const replayKey = Object.keys(hdrs).find(
+          (k) => k.toLowerCase() === "idempotency-replayed",
+        );
+        expect(replayKey).toBeDefined();
+        expect(isConcreteSchema(asRecord(hdrs[replayKey!]).schema)).toBe(true);
+      }
+      const createWs500Headers = asRecord(createWsResps["500"]).headers;
+      expect(
+        createWs500Headers !== undefined &&
+          Object.keys(asRecord(createWs500Headers)).some(
+            (k) => k.toLowerCase() === "idempotency-replayed",
+          ),
+      ).toBe(false);
+
+      const sourcesReqContent = asRecord(
+        asRecord(
+          asRecord(opByKey.get("POST /api/v1/kbs/{kbId}/sources")).requestBody,
+        ).content,
+      );
+      for (const mt of ["application/json", "multipart/form-data"] as const) {
+        expect(isConcreteSchema(asRecord(sourcesReqContent[mt]).schema)).toBe(
+          true,
+        );
+      }
+
+      const ask200Content = asRecord(
+        asRecord(
+          asRecord(asRecord(opByKey.get("POST /api/v1/ask")).responses)["200"],
+        ).content,
+      );
+      for (const mt of ["application/json", "text/event-stream"] as const) {
+        expect(isConcreteSchema(asRecord(ask200Content[mt]).schema)).toBe(true);
+      }
+
+      const listPagesResps = asRecord(
+        asRecord(opByKey.get("GET /api/v1/kbs/{kbId}/pages")).responses,
+      );
+      for (const status of ["200", "304"] as const) {
+        const hdrs = asRecord(asRecord(listPagesResps[status]).headers);
+        const etagKey = Object.keys(hdrs).find(
+          (k) => k.toLowerCase() === "etag",
+        );
+        expect(etagKey).toBeDefined();
+        expect(isConcreteSchema(asRecord(hdrs[etagKey!]).schema)).toBe(true);
+      }
+
+      const webhookSec = recs(
+        asRecord(opByKey.get("POST /api/v1/webhooks/sync/{connId}")).security,
+      );
+      expect(webhookSec.some((s) => "webhookGithubSig" in s)).toBe(true);
+      expect(webhookSec.some((s) => "webhookGitlabToken" in s)).toBe(true);
+
+      const securitySchemes = asRecord(
+        asRecord(oapi.components).securitySchemes,
+      );
+      if (paths["/metrics"] !== undefined) {
+        const metricsOp = asRecord(opByKey.get("GET /metrics"));
+        const metricsSec = recs(metricsOp.security);
+        expect(metricsSec.some((s) => "metricsBearerAuth" in s)).toBe(true);
+        expect(metricsSec.some((s) => "metricsHeaderAuth" in s)).toBe(true);
+        expect(
+          isConcreteSchema(
+            asRecord(
+              asRecord(asRecord(asRecord(metricsOp.responses)["200"]).content)[
+                "text/plain"
+              ],
+            ).schema,
+          ),
+        ).toBe(true);
+      } else {
+        expect(securitySchemes.metricsBearerAuth).toBeUndefined();
+        expect(securitySchemes.metricsHeaderAuth).toBeUndefined();
+      }
+
+      const putPageResps = asRecord(
+        asRecord(opByKey.get("PUT /api/v1/kbs/{kbId}/pages/content")).responses,
+      );
+      const putPage200Headers = asRecord(asRecord(putPageResps["200"]).headers);
+      expect(isConcreteSchema(asRecord(putPage200Headers.etag).schema)).toBe(
+        true,
+      );
+      expect(
+        asRecord(
+          asRecord(
+            asRecord(asRecord(putPageResps["412"]).content)["application/json"],
+          ).schema,
+        ).$ref,
+      ).toBe("#/components/schemas/StandardErrorEnvelope");
+
+      const vizResps = asRecord(
+        asRecord(opByKey.get("GET /api/v1/kbs/{kbId}/export/viz")).responses,
+      );
+      expect(vizResps["304"]).toBeUndefined();
+      const vizResp = asRecord(vizResps["200"]);
+      expect(
+        isConcreteSchema(
+          asRecord(asRecord(vizResp.content)["text/html"]).schema,
+        ),
+      ).toBe(true);
+
       const docs = await pub.go("GET", "/docs", 200);
       expect(docs.headers.get("content-type")).toContain("text/html");
       expect(docs.text).toContain("/openapi.json");
+      expect(docs.text).toContain('redirect: "error"');
+      expect(docs.text).toContain("resolved.href");
+      expect(docs.text).not.toContain("innerHTML");
+      expect(docs.text).not.toContain("okf_dev_local_key");
 
       const miss = await api.go(
         "GET",

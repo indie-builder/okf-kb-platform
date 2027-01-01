@@ -20,6 +20,9 @@
     "@modelcontextprotocol/server": "catalog:",
     "@okf-kb/okf-core": "workspace:*",
     "@okf-kb/shared": "workspace:*",
+    "@orpc/client": "catalog:",
+    "@orpc/contract": "catalog:",
+    "@orpc/openapi": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {

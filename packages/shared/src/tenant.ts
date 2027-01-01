@@ -241,7 +241,7 @@ export const AuthMeResponseSchema = obj({
   workspaces: a(AuthMeWorkspaceSchema),
 });
 export type AuthMeResponse = I<typeof AuthMeResponseSchema>;
-export const SetupInputSchema = o("email:email name:n120 workspaceName:n120?", {
+export const SetupInputSchema = o("email:email name:t120 workspaceName:n120?", {
   password: PasswordSchema,
 });
 export type SetupInput = I<typeof SetupInputSchema>;
@@ -253,11 +253,11 @@ export const RegisterInputSchema = SetupInputSchema.omit({
   workspaceName: true,
 });
 export type RegisterInput = I<typeof RegisterInputSchema>;
-export const AcceptInvitationInputSchema = o("name:n120?", {
+export const AcceptInvitationInputSchema = o("name:t120?", {
   password: PasswordSchema.optional(),
 });
 export type AcceptInvitationInput = I<typeof AcceptInvitationInputSchema>;
-export const UpdateProfileInputSchema = o("name:n120? avatarUrl:url~?");
+export const UpdateProfileInputSchema = o("name:t120? avatarUrl:url~?");
 export type UpdateProfileInput = I<typeof UpdateProfileInputSchema>;
 export const ChangePasswordInputSchema = o("currentPassword:n128", {
   newPassword: PasswordSchema,

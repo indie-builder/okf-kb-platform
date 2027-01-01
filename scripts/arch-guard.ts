@@ -1,6 +1,240 @@
 import path from "node:path";
+import type { HttpAppAssemblyDeps } from "../apps/server/src/app.ts";
 
 const ROOT = path.resolve(import.meta.dir, "..");
+const WORKSPACE_SRC_MAP: Record<string, string> = {
+  "@okf-kb/shared": path.join(ROOT, "packages/shared/src/index.ts"),
+  "@okf-kb/shared/contract": path.join(
+    ROOT,
+    "packages/shared/src/contract/index.ts",
+  ),
+  "@okf-kb/shared/okf": path.join(ROOT, "packages/shared/src/okf.ts"),
+  "@okf-kb/okf-core": path.join(ROOT, "packages/okf-core/src/index.ts"),
+  "@okf-kb/agent-runtime": path.join(
+    ROOT,
+    "packages/agent-runtime/src/index.ts",
+  ),
+};
+const HTTP_METHODS = [
+  "get",
+  "post",
+  "put",
+  "patch",
+  "delete",
+  "head",
+  "options",
+  "trace",
+] as const;
+const BODY_METHODS = new Set(["POST", "PUT", "PATCH"]);
+const NON_BODY_V1_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+const BODYLESS_MUTATION_ROUTES = new Set([
+  "POST /api/v1/auth/logout",
+  "POST /api/v1/auth/logout-all",
+  "POST /api/v1/kbs/{kbId}/sources/{sourceId}/sync",
+  "POST /api/v1/kbs/{kbId}/reindex",
+  "POST /api/v1/kbs/{kbId}/proposals/{proposalId}/rebase",
+  "POST /api/v1/kbs/{kbId}/sync-connections/{connId}/test",
+]);
+const BODYLESS_RESPONSE_KEYS = new Set(["POST /mcp 202", "DELETE /mcp 200"]);
+const TIMEOUT_EXEMPT_V1_ROUTES = new Set([
+  "POST /api/v1/ask",
+  "POST /api/v1/chat",
+]);
+const EXPECTED_MULTI_HANDLER_COUNTS = new Map<string, number>([
+  ["ALL /mcp", 4],
+  ["POST /api/v1/auth/setup", 2],
+  ["POST /api/v1/auth/login", 2],
+  ["POST /api/v1/auth/register", 2],
+  ["POST /api/v1/auth/invitations/{token}/accept", 2],
+  ["GET /api/v1/auth/me", 2],
+  ["POST /api/v1/auth/logout", 2],
+  ["POST /api/v1/auth/logout-all", 2],
+  ["GET /api/v1/auth/sessions", 2],
+  ["DELETE /api/v1/auth/sessions/{sessionId}", 2],
+  ["PATCH /api/v1/users/me", 2],
+  ["POST /api/v1/users/me/password", 2],
+  ["GET /api/v1/admin/users", 2],
+  ["PATCH /api/v1/admin/users/{userId}", 2],
+]);
+const STANDARD_ERROR_REF = "#/components/schemas/StandardErrorEnvelope";
+const MCP_JSONRPC_ERROR_REF = "#/components/schemas/McpJsonRpcErrorResponse";
+const SCHEMA_REF_PREFIX = "#/components/schemas/";
+
+const EXPECTED_NON_200_SUCCESS_STATUSES: Readonly<
+  Record<string, readonly string[]>
+> = {
+  "POST /api/v1/auth/setup": ["201"],
+  "POST /api/v1/auth/register": ["201"],
+  "POST /api/v1/workspaces": ["201"],
+  "POST /api/v1/workspaces/{wsId}/invitations": ["201"],
+  "POST /api/v1/workspaces/{wsId}/members": ["201"],
+  "POST /api/v1/workspaces/{wsId}/api-keys": ["201"],
+  "POST /api/v1/workspaces/{wsId}/kbs": ["201"],
+  "POST /api/v1/kbs/{kbId}/facts/sweep": ["200", "201"],
+  "POST /api/v1/kbs/{kbId}/proposals": ["201"],
+  "POST /api/v1/kbs/{kbId}/sources": ["201"],
+  "POST /api/v1/kbs/{kbId}/compile": ["202"],
+  "POST /api/v1/kbs/{kbId}/requests": ["201"],
+  "POST /api/v1/kbs/{kbId}/faqs": ["201"],
+  "POST /api/v1/kbs/{kbId}/faqs/from-feedback": ["201"],
+  "POST /api/v1/kbs/{kbId}/ledgers": ["201"],
+  "POST /api/v1/workspaces/{wsId}/chat/sessions": ["201"],
+  "POST /api/v1/workspaces/{wsId}/chat/sessions/import": ["201"],
+  "POST /api/v1/chat/sessions/{sessionId}/share": ["201"],
+  "POST /api/v1/chat/messages/{messageId}/feedback": ["201"],
+  "POST /api/v1/kbs/{kbId}/sync-connections": ["201"],
+  "POST /api/v1/workspaces/{wsId}/sync/provision": ["200", "202"],
+  "POST /api/v1/webhooks/sync/{connId}": ["200", "202"],
+  "POST /mcp": ["200", "202"],
+};
+
+const IDEMPOTENT_POST_ROUTES = new Set([
+  "POST /api/v1/workspaces",
+  "POST /api/v1/workspaces/{wsId}/kbs",
+  "POST /api/v1/kbs/{kbId}/sources",
+  "POST /api/v1/kbs/{kbId}/compile",
+  "POST /api/v1/kbs/{kbId}/sync-connections",
+]);
+
+const CONDITIONAL_GET_ROUTES = new Set([
+  "GET /api/v1/kbs/{kbId}/pages",
+  "GET /api/v1/kbs/{kbId}/graph",
+  "GET /api/v1/kbs/{kbId}/lint",
+  "GET /api/v1/kbs/{kbId}/pages/content",
+  "GET /api/v1/kbs/{kbId}/export/okf",
+]);
+
+const UPSTREAM_502_ROUTES = new Set([
+  "POST /api/v1/kbs/{kbId}/sources",
+  "POST /api/v1/kbs/{kbId}/sources/{sourceId}/sync",
+  "POST /api/v1/kbs/{kbId}/sync-connections/test",
+  "POST /api/v1/kbs/{kbId}/sync-connections/browse",
+  "POST /api/v1/kbs/{kbId}/sync-connections/{connId}/test",
+  "POST /api/v1/kbs/{kbId}/sync-connections/{connId}/browse",
+  "POST /api/v1/kbs/{kbId}/sync-connections/{connId}/run",
+  "POST /api/v1/workspaces/{wsId}/sync/provision",
+  "POST /api/v1/ask",
+  "POST /api/v1/chat",
+  "POST /api/v1/webhooks/sync/{connId}",
+]);
+
+interface RequiredRequestHeaderCheck {
+  name: string;
+  required?: boolean;
+}
+
+interface RequiredStatusCheck {
+  status: string;
+  bodyless?: boolean;
+  mediaTypes?: readonly string[];
+  headers?: readonly string[];
+  requiredRef?: string;
+  requiredUnionRefs?: readonly string[];
+}
+
+interface RequiredOperationRule {
+  onlyWhenMetricsEnabled?: boolean;
+  requiredRequestMediaTypes?: readonly string[];
+  requiredRequestHeaders?: readonly RequiredRequestHeaderCheck[];
+  forbiddenRequestHeaders?: readonly string[];
+  forbiddenStatuses?: readonly string[];
+  required: readonly RequiredStatusCheck[];
+}
+
+const REQUIRED_OPERATION_RULES: Readonly<
+  Record<string, RequiredOperationRule>
+> = {
+  "GET /health/ready": {
+    required: [
+      { status: "200", mediaTypes: ["application/json"] },
+      { status: "503", mediaTypes: ["application/json"] },
+    ],
+  },
+  "GET /metrics": {
+    onlyWhenMetricsEnabled: true,
+    required: [
+      { status: "200", mediaTypes: ["text/plain"] },
+      { status: "401", requiredRef: STANDARD_ERROR_REF },
+    ],
+  },
+  "POST /api/v1/kbs/{kbId}/sources": {
+    requiredRequestMediaTypes: ["application/json", "multipart/form-data"],
+    required: [{ status: "201", mediaTypes: ["application/json"] }],
+  },
+  "POST /api/v1/ask": {
+    required: [
+      { status: "200", mediaTypes: ["application/json", "text/event-stream"] },
+    ],
+  },
+  "POST /api/v1/chat": {
+    required: [{ status: "200", mediaTypes: ["text/event-stream"] }],
+  },
+  "GET /api/v1/kbs/{kbId}/export/viz": {
+    forbiddenStatuses: ["304"],
+    forbiddenRequestHeaders: ["If-None-Match"],
+    required: [{ status: "200", mediaTypes: ["text/html"] }],
+  },
+  "PUT /api/v1/kbs/{kbId}/pages/content": {
+    requiredRequestHeaders: [{ name: "If-Match" }],
+    required: [
+      { status: "200", headers: ["ETag"] },
+      { status: "412", requiredRef: STANDARD_ERROR_REF },
+    ],
+  },
+  "POST /mcp": {
+    requiredRequestHeaders: [{ name: "Accept", required: true }],
+    required: [
+      { status: "200", mediaTypes: ["application/json", "text/event-stream"] },
+      { status: "202", bodyless: true },
+      {
+        status: "400",
+        requiredUnionRefs: [STANDARD_ERROR_REF, MCP_JSONRPC_ERROR_REF],
+      },
+      { status: "404", requiredRef: STANDARD_ERROR_REF },
+      { status: "406", requiredRef: MCP_JSONRPC_ERROR_REF },
+      {
+        status: "413",
+        requiredUnionRefs: [STANDARD_ERROR_REF, MCP_JSONRPC_ERROR_REF],
+      },
+      { status: "415", requiredRef: MCP_JSONRPC_ERROR_REF },
+    ],
+  },
+  "GET /mcp": {
+    requiredRequestHeaders: [{ name: "Accept", required: true }],
+    required: [
+      { status: "200", mediaTypes: ["text/event-stream"] },
+      {
+        status: "400",
+        requiredUnionRefs: [STANDARD_ERROR_REF, MCP_JSONRPC_ERROR_REF],
+      },
+      { status: "404", requiredRef: STANDARD_ERROR_REF },
+      { status: "406", requiredRef: MCP_JSONRPC_ERROR_REF },
+    ],
+  },
+  "DELETE /mcp": {
+    required: [
+      { status: "200", bodyless: true },
+      {
+        status: "400",
+        requiredUnionRefs: [STANDARD_ERROR_REF, MCP_JSONRPC_ERROR_REF],
+      },
+      { status: "404", requiredRef: STANDARD_ERROR_REF },
+      {
+        status: "413",
+        requiredUnionRefs: [STANDARD_ERROR_REF, MCP_JSONRPC_ERROR_REF],
+      },
+    ],
+  },
+};
+const WORKSPACE_DIST_RE = /[\\/]packages[\\/][^\\/]+[\\/]dist[\\/]/u;
+const EXPECTED_ORPC_COUNT = 144;
+const EXPECTED_CACHED_COUNT = 3;
+const EXPECTED_CLIENT_COUNT = 147;
+const EXPECTED_NATIVE_VERSIONED_COUNT = 8;
+const EXPECTED_NON_CACHED_NATIVE_VERSIONED_COUNT = 5;
+const EXPECTED_VERSIONED_TOTAL = 152;
+const EXPECTED_TOTAL_WITH_METRICS = 162;
+const EXPECTED_TOTAL_WITHOUT_METRICS = 161;
 const RADIX_RE =
   /(?:from|import|require\s*\()\s*["']((?:@radix-ui|radix-ui)(?:\/[^"']*)?)["']/gu;
 const SERVER_RE =
@@ -91,134 +325,1589 @@ async function tables(pat: string): Promise<Set<string>> {
   return set;
 }
 
-const t0 = performance.now();
-const web = await Promise.all(
-  (await glob("apps/web/src/**/*.{ts,tsx}")).map(async (p) => ({
-    path: p,
-    text: await read(p),
-  })),
-);
-const scan = (re: RegExp, label: string) =>
-  web.flatMap((f) =>
-    [...f.text.matchAll(re)].map(
-      (m) => `${f.path}: forbidden ${label} "${m[1]}"`,
-    ),
-  );
-const strs = (s: string) =>
-  new Set(
-    [...s.matchAll(STR_RE)].map((m) => m[1] ?? m[2] ?? "").filter(Boolean),
-  );
+type JsonRecord = Record<string, unknown>;
 
-const [pkg, css, schema, pg, pSrc, lSrc, cfg, ex] = await Promise.all([
-  Bun.file(path.join(ROOT, "apps/web/package.json")).json() as Promise<
-    Record<string, unknown>
-  >,
-  read("apps/web/src/styles.css"),
-  read("apps/server/src/db/schema/postgres.ts"),
-  tables("apps/server/migrations/postgres/*.sql"),
-  read("packages/shared/src/proposal.ts"),
-  read("packages/okf-core/src/linter.ts"),
-  read("apps/server/src/config.ts"),
-  read(".env.example"),
-]);
-
-const radixErrs = scan(RADIX_RE, "Radix import");
-for (const sec of "dependencies devDependencies peerDependencies optionalDependencies".split(
-  " ",
-)) {
-  const deps = pkg[sec];
-  if (deps && typeof deps === "object")
-    for (const d of Object.keys(deps))
-      if (d === "radix-ui" || d.startsWith("@radix-ui/"))
-        radixErrs.push(
-          `apps/web/package.json (${sec}): forbidden dependency "${d}"`,
-        );
+interface OpenApiMetaLike {
+  method?: string;
+  path?: string;
+  prefix?: string;
+  operationId?: string;
+  successStatus?: number;
+  outputStructure?: string;
 }
 
-const cssExp = '@import "@ui-sdk/core/layer.css";';
-const cssL1 = (css.split(/\r?\n/u, 1)[0] ?? "").replace(/^\uFEFF/u, "");
-const sh = strs(
-  /export\s+const\s+OKF_LINT_WARNING_CODES\s*=\s*\[([\s\S]*?)\]\s*as\s+const/u.exec(
-    pSrc,
-  )?.[1] ?? "",
-);
-const co = strs(
-  /export\s+type\s+OkfLintWarningCode\s*=\s*([\s\S]*?);/u.exec(lSrc)?.[1] ?? "",
-);
-const sk = envKeys(cfg);
-const ek = new Set(
-  ex
-    .split(/\r?\n/u)
-    .map((l) => ENV_RE.exec(l)?.[1])
-    .filter((k): k is string => Boolean(k)),
-);
-const miss = [...sk].filter((k) => !ek.has(k) && !ENV_ALLOW.has(k)).sort();
+interface ContractEntry {
+  segs: string;
+  key: string;
+  method: string;
+  routePath: string;
+  operationId: string;
+  declaredStatuses: string[];
+}
 
-const results = [
-  {
-    name: "zero-radix",
-    detail: `scanned ${web.length} web files + apps/web/package.json`,
-    errors: radixErrs,
-  },
-  {
-    name: "ui-sdk-css-layer",
-    detail: "verified line 1 of apps/web/src/styles.css",
-    errors:
-      cssL1 === cssExp
-        ? []
-        : [`apps/web/src/styles.css:1 must be '${cssExp}', found '${cssL1}'`],
-  },
-  {
-    name: "web-server-boundary",
-    detail: `scanned ${web.length} web files`,
-    errors: scan(SERVER_RE, "server import"),
-  },
-  parity(
-    "migration-table-parity",
-    new Set([...schema.matchAll(/pgTable\(\s*"(\w+)"/gu)].map((m) => m[1]!)),
-    pg,
-    "postgres schema",
-    "postgres migrations",
-    "tables",
-  ),
-  parity(
-    "okf-lint-code-parity",
-    sh,
-    co,
-    "packages/shared/src/proposal.ts",
-    "packages/okf-core/src/linter.ts",
-    "codes",
-  ),
-  {
-    name: "env-example-parity",
-    detail: `${sk.size} schema keys checked against ${ek.size} .env.example keys`,
-    errors: [
-      ...(!sk.size
-        ? ["failed to parse EnvSchema keys from apps/server/src/config.ts"]
-        : []),
-      ...(!ek.size ? ["failed to parse env keys from .env.example"] : []),
-      ...(miss.length
-        ? [`EnvSchema keys missing from .env.example: ${miss.join(", ")}`]
-        : []),
-    ],
-  },
-];
+export interface LiveRouteLike {
+  method: string;
+  path: string;
+  handler: { length: number };
+}
 
-const ms = Math.round(performance.now() - t0);
-for (const r of results) {
-  if (!r.errors.length) console.log(`[PASS] ${r.name} (${r.detail})`);
-  else {
-    console.error(`[FAIL] ${r.name}`);
-    for (const e of r.errors) console.error(`  - ${e}`);
+const isRecord = (value: unknown): value is JsonRecord =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isNullOnlySchema = (schema: unknown): boolean =>
+  isRecord(schema) &&
+  (schema.type === "null" ||
+    (Array.isArray(schema.type) &&
+      schema.type.length === 1 &&
+      schema.type[0] === "null"));
+
+export function isConcreteSchema(
+  schema: unknown,
+  componentsSchemas: JsonRecord,
+  seen: ReadonlySet<string> = new Set(),
+): boolean {
+  if (!isRecord(schema)) return false;
+  if (typeof schema.$ref === "string") {
+    if (!schema.$ref.startsWith(SCHEMA_REF_PREFIX)) return false;
+    const name = schema.$ref.slice(SCHEMA_REF_PREFIX.length);
+    if (!Object.hasOwn(componentsSchemas, name)) return false;
+    if (seen.has(name)) return true;
+    const next = new Set(seen);
+    next.add(name);
+    return isConcreteSchema(componentsSchemas[name], componentsSchemas, next);
+  }
+  for (const combinator of ["oneOf", "anyOf"] as const) {
+    const branches = schema[combinator];
+    if (Array.isArray(branches) && branches.length > 0) {
+      const nonNull = branches.filter((item) => !isNullOnlySchema(item));
+      return (
+        nonNull.length > 0 &&
+        nonNull.every((item) => isConcreteSchema(item, componentsSchemas, seen))
+      );
+    }
+  }
+  if (Array.isArray(schema.allOf) && schema.allOf.length > 0) {
+    return schema.allOf.some((item) =>
+      isConcreteSchema(item, componentsSchemas, seen),
+    );
+  }
+  if (
+    (Array.isArray(schema.enum) && schema.enum.length > 0) ||
+    "const" in schema ||
+    "not" in schema
+  ) {
+    return true;
+  }
+  if (
+    schema.additionalProperties !== undefined &&
+    schema.additionalProperties !== false
+  ) {
+    return true;
+  }
+  if (
+    isRecord(schema.patternProperties) &&
+    Object.keys(schema.patternProperties).length > 0
+  ) {
+    return true;
+  }
+  const types = Array.isArray(schema.type)
+    ? schema.type.filter((item): item is string => typeof item === "string")
+    : typeof schema.type === "string"
+      ? [schema.type]
+      : [];
+  const nonNullTypes = types.filter((item) => item !== "null");
+  if (
+    nonNullTypes.includes("array") ||
+    "items" in schema ||
+    "prefixItems" in schema
+  ) {
+    if (Array.isArray(schema.prefixItems) && schema.prefixItems.length > 0) {
+      if (
+        !schema.prefixItems.every((item) =>
+          isConcreteSchema(item, componentsSchemas, seen),
+        )
+      ) {
+        return false;
+      }
+      if (
+        "items" in schema &&
+        schema.items !== false &&
+        !isConcreteSchema(schema.items, componentsSchemas, seen)
+      ) {
+        return false;
+      }
+      return true;
+    }
+    return (
+      "items" in schema &&
+      isConcreteSchema(schema.items, componentsSchemas, seen)
+    );
+  }
+  if (isRecord(schema.properties)) {
+    return Object.keys(schema.properties).length > 0;
+  }
+  if (nonNullTypes.length > 0) {
+    if (nonNullTypes.length === 1 && nonNullTypes[0] === "object") return false;
+    return true;
+  }
+  return false;
+}
+
+function flattenJsonUnion(
+  schema: unknown,
+  defs: JsonRecord | undefined,
+  seen: ReadonlySet<string> = new Set(),
+): JsonRecord[] {
+  let current = schema;
+  let nextSeen = seen;
+  while (
+    isRecord(current) &&
+    typeof current.$ref === "string" &&
+    current.$ref.startsWith("#/$defs/")
+  ) {
+    const defName = current.$ref
+      .slice("#/$defs/".length)
+      .split("/")
+      .map((segment) => segment.replaceAll("~1", "/").replaceAll("~0", "~"))
+      .join("/");
+    if (!defs || !Object.hasOwn(defs, defName) || nextSeen.has(defName)) {
+      break;
+    }
+    const updatedSeen = new Set(nextSeen);
+    updatedSeen.add(defName);
+    nextSeen = updatedSeen;
+    current = defs[defName];
+  }
+  if (!isRecord(current)) return [];
+  for (const combinator of ["anyOf", "oneOf"] as const) {
+    const branches = current[combinator];
+    if (Array.isArray(branches) && branches.length > 0) {
+      return branches.flatMap((branch) =>
+        flattenJsonUnion(branch, defs, nextSeen),
+      );
+    }
+  }
+  return [current];
+}
+
+export function extractDetailedOutputStatuses(
+  outputSchemas: readonly unknown[],
+  convertOutput: (schema: unknown) => [unknown, boolean],
+): string[] {
+  if (outputSchemas.length === 0) return [];
+  const statuses = new Set<string>();
+  for (const rawSchema of outputSchemas) {
+    const [jsonSchema] = convertOutput(rawSchema);
+    if (!isRecord(jsonSchema)) return [];
+    const defs = isRecord(jsonSchema.$defs) ? jsonSchema.$defs : undefined;
+    const members = flattenJsonUnion(jsonSchema, defs);
+    if (members.length === 0) return [];
+    for (const member of members) {
+      const props = isRecord(member.properties) ? member.properties : undefined;
+      const required = Array.isArray(member.required) ? member.required : [];
+      if (
+        !props ||
+        !Object.hasOwn(props, "status") ||
+        !required.includes("status")
+      ) {
+        return [];
+      }
+      const statusBranches = flattenJsonUnion(props.status, defs);
+      if (statusBranches.length === 0) return [];
+      for (const branch of statusBranches) {
+        const values =
+          branch.const !== undefined
+            ? [branch.const]
+            : Array.isArray(branch.enum)
+              ? branch.enum
+              : undefined;
+        if (!values || values.length === 0) return [];
+        for (const value of values) {
+          if (
+            typeof value !== "number" ||
+            !Number.isInteger(value) ||
+            value < 100 ||
+            value >= 400
+          ) {
+            return [];
+          }
+          statuses.add(String(value));
+        }
+      }
+    }
+  }
+  return [...statuses].sort();
+}
+
+function collectUnionRefs(schema: unknown, out: Set<string>): void {
+  if (!isRecord(schema)) return;
+  if (typeof schema.$ref === "string") {
+    out.add(schema.$ref);
+    return;
+  }
+  for (const combinator of ["anyOf", "oneOf"] as const) {
+    const branches = schema[combinator];
+    if (Array.isArray(branches)) {
+      for (const branch of branches) {
+        collectUnionRefs(branch, out);
+      }
+    }
   }
 }
-const failed = results.filter((r) => r.errors.length > 0).length;
-if (failed) {
-  console.error(
-    `arch-guard failed: ${failed}/${results.length} rules failed (${ms}ms)`,
+
+function findHeaderParam(
+  params: readonly unknown[],
+  headerName: string,
+): JsonRecord | undefined {
+  const target = headerName.toLowerCase();
+  return params.find(
+    (p): p is JsonRecord =>
+      isRecord(p) &&
+      p.in === "header" &&
+      typeof p.name === "string" &&
+      p.name.toLowerCase() === target,
   );
-  process.exit(1);
 }
-console.log(
-  `arch-guard passed: ${results.length}/${results.length} rules passed (${ms}ms)`,
-);
+
+function findResponseHeader(
+  resp: JsonRecord,
+  headerName: string,
+): JsonRecord | undefined {
+  const respHeaders = isRecord(resp.headers) ? resp.headers : undefined;
+  if (!respHeaders) return undefined;
+  const target = headerName.toLowerCase();
+  const matchedKey = Object.keys(respHeaders).find(
+    (k) => k.toLowerCase() === target,
+  );
+  const raw = matchedKey ? respHeaders[matchedKey] : undefined;
+  return isRecord(raw) ? raw : undefined;
+}
+
+const noop = () => undefined;
+
+function stubService<T extends object>(): T {
+  return new Proxy({} as T, {
+    get: (_target, prop) => (typeof prop === "string" ? noop : undefined),
+  });
+}
+
+function joinHttpPath(prefix: string | undefined, routePath: string): string {
+  const raw = prefix ? `${prefix}/${routePath}` : routePath;
+  return `/${raw.replace(/^\/+/u, "").replace(/\/+/gu, "/")}`;
+}
+
+export function validateLiveRoutes(
+  routes: readonly LiveRouteLike[],
+  modeLabel: string,
+): { liveSet: Set<string>; errors: string[] } {
+  const errors: string[] = [];
+  const groupedLive = new Map<
+    string,
+    {
+      method: string;
+      routePath: string;
+      registrations: number;
+      terminals: number;
+    }
+  >();
+  for (const route of routes) {
+    if (route.path.includes("*")) continue;
+    const method = route.method.toUpperCase();
+    const routePath = route.path.replace(/:([A-Za-z0-9_]+)/gu, "{$1}");
+    const key = `${method} ${routePath}`;
+    const cur = groupedLive.get(key) ?? {
+      method,
+      routePath,
+      registrations: 0,
+      terminals: 0,
+    };
+    cur.registrations += 1;
+    if (route.handler.length < 2) cur.terminals += 1;
+    groupedLive.set(key, cur);
+  }
+
+  for (const key of EXPECTED_MULTI_HANDLER_COUNTS.keys()) {
+    if (!groupedLive.has(key)) {
+      errors.push(
+        `${modeLabel}: expected multi-handler live route ${key} not found`,
+      );
+    }
+  }
+
+  const liveSet = new Set<string>();
+  const addLive = (key: string) => {
+    if (liveSet.has(key)) {
+      errors.push(`${modeLabel}: duplicate live route ${key}`);
+    }
+    liveSet.add(key);
+  };
+
+  for (const [key, info] of groupedLive.entries()) {
+    const expectedCount = EXPECTED_MULTI_HANDLER_COUNTS.get(key) ?? 1;
+    if (info.registrations !== expectedCount) {
+      errors.push(
+        `${modeLabel}: live route ${key} has ${info.registrations} handler registrations, expected ${expectedCount}`,
+      );
+    }
+    if (info.terminals === 0) {
+      errors.push(`${modeLabel}: live route ${key} has no terminal handler`);
+    } else if (info.terminals > 1) {
+      errors.push(
+        `${modeLabel}: duplicate live terminal handlers (${info.terminals}) on ${key}`,
+      );
+    }
+    if (info.method === "ALL") {
+      if (info.routePath === "/mcp") {
+        addLive("GET /mcp");
+        addLive("POST /mcp");
+        addLive("DELETE /mcp");
+      } else {
+        errors.push(`${modeLabel}: unexpected live ALL route ${key}`);
+      }
+    } else {
+      addLive(key);
+    }
+  }
+
+  return { liveSet, errors };
+}
+
+export function validateOpenApiDocument(
+  doc: unknown,
+  opts: {
+    modeLabel: string;
+    metricsEnabled: boolean;
+    expectedTotal: number;
+    liveSet: Set<string>;
+    contractNativeSet: Set<string>;
+    declaredStatusesByOp: ReadonlyMap<string, ReadonlySet<string>>;
+  },
+): { errors: string[]; schemaCount: number } {
+  const {
+    modeLabel,
+    metricsEnabled,
+    expectedTotal,
+    liveSet,
+    contractNativeSet,
+    declaredStatusesByOp,
+  } = opts;
+  const errors: string[] = [];
+  if (!isRecord(doc)) {
+    return {
+      errors: [`${modeLabel}: OpenAPI document must be an object`],
+      schemaCount: 0,
+    };
+  }
+  if (doc.openapi !== "3.1.0") {
+    errors.push(
+      `${modeLabel}: expected openapi "3.1.0", found "${String(doc.openapi)}"`,
+    );
+  }
+
+  const components = isRecord(doc.components) ? doc.components : {};
+  const componentsSchemas = isRecord(components.schemas)
+    ? components.schemas
+    : {};
+  const schemaCount = Object.keys(componentsSchemas).length;
+  if (!Object.hasOwn(componentsSchemas, "StandardErrorEnvelope")) {
+    errors.push(
+      `${modeLabel}: missing components.schemas.StandardErrorEnvelope`,
+    );
+  }
+  for (const [schemaName, schemaObj] of Object.entries(componentsSchemas)) {
+    if (!isConcreteSchema(schemaObj, componentsSchemas)) {
+      errors.push(
+        `${modeLabel}: empty or non-concrete component schema components.schemas.${schemaName}`,
+      );
+    }
+  }
+
+  const refs: Array<{ ref: string; trail: string }> = [];
+  collectRefs(doc, "$", refs);
+  for (const { ref, trail } of refs) {
+    if (ref.startsWith("#/$defs/")) {
+      errors.push(`${modeLabel}: unhoisted $defs ref "${ref}" at ${trail}`);
+    } else if (!ref.startsWith(SCHEMA_REF_PREFIX)) {
+      errors.push(`${modeLabel}: unsupported $ref "${ref}" at ${trail}`);
+    } else {
+      const target = ref.slice(SCHEMA_REF_PREFIX.length);
+      if (!Object.hasOwn(componentsSchemas, target)) {
+        errors.push(`${modeLabel}: broken $ref "${ref}" at ${trail}`);
+      }
+    }
+  }
+
+  const docOps: Array<{
+    key: string;
+    method: string;
+    routePath: string;
+    op: JsonRecord;
+    pathParams: unknown[];
+  }> = [];
+  const docPaths = isRecord(doc.paths) ? doc.paths : {};
+  const pathRefs: Array<{ ref: string; trail: string }> = [];
+  collectRefs(docPaths, "$.paths", pathRefs);
+  const reachableSchemas = new Set<string>();
+  const pendingSchemas: string[] = [];
+  for (const { ref } of pathRefs) {
+    if (!ref.startsWith(SCHEMA_REF_PREFIX)) continue;
+    const target = ref.slice(SCHEMA_REF_PREFIX.length);
+    if (Object.hasOwn(componentsSchemas, target)) {
+      pendingSchemas.push(target);
+    }
+  }
+  while (pendingSchemas.length > 0) {
+    const schemaName = pendingSchemas.pop();
+    if (schemaName === undefined || reachableSchemas.has(schemaName)) continue;
+    reachableSchemas.add(schemaName);
+    const nestedRefs: Array<{ ref: string; trail: string }> = [];
+    collectRefs(
+      componentsSchemas[schemaName],
+      `$.components.schemas.${schemaName}`,
+      nestedRefs,
+    );
+    for (const { ref } of nestedRefs) {
+      if (!ref.startsWith(SCHEMA_REF_PREFIX)) continue;
+      const target = ref.slice(SCHEMA_REF_PREFIX.length);
+      if (
+        Object.hasOwn(componentsSchemas, target) &&
+        !reachableSchemas.has(target)
+      ) {
+        pendingSchemas.push(target);
+      }
+    }
+  }
+  for (const schemaName of Object.keys(componentsSchemas).sort()) {
+    if (!reachableSchemas.has(schemaName)) {
+      errors.push(
+        `${modeLabel}: unreachable component schema components.schemas.${schemaName}`,
+      );
+    }
+  }
+  for (const [routePath, rawItem] of Object.entries(docPaths)) {
+    if (!isRecord(rawItem)) continue;
+    const pathParams = Array.isArray(rawItem.parameters)
+      ? rawItem.parameters
+      : [];
+    for (const m of HTTP_METHODS) {
+      const rawOp = rawItem[m];
+      if (!isRecord(rawOp)) continue;
+      const method = m.toUpperCase();
+      docOps.push({
+        key: `${method} ${routePath}`,
+        method,
+        routePath,
+        op: rawOp,
+        pathParams,
+      });
+    }
+  }
+  const docSet = new Set(docOps.map((o) => o.key));
+  const opByKey = new Map(docOps.map((o) => [o.key, o]));
+
+  if (liveSet.size !== expectedTotal) {
+    errors.push(
+      `${modeLabel}: expected ${expectedTotal} live routes, found ${liveSet.size}`,
+    );
+  }
+  if (docSet.size !== expectedTotal) {
+    errors.push(
+      `${modeLabel}: expected ${expectedTotal} documented operations, found ${docSet.size}`,
+    );
+  }
+
+  if (metricsEnabled) {
+    if (!liveSet.has("GET /metrics") || !docSet.has("GET /metrics")) {
+      errors.push(
+        `${modeLabel}: GET /metrics must exist in both live and OpenAPI`,
+      );
+    }
+  } else if (
+    liveSet.has("GET /metrics") ||
+    docSet.has("GET /metrics") ||
+    contractNativeSet.has("GET /metrics")
+  ) {
+    errors.push(
+      `${modeLabel}: GET /metrics must be absent from live, contract+native, and OpenAPI`,
+    );
+  }
+
+  errors.push(
+    ...diffSets(
+      liveSet,
+      contractNativeSet,
+      "live",
+      "contract+native",
+      modeLabel,
+    ),
+    ...diffSets(
+      contractNativeSet,
+      docSet,
+      "contract+native",
+      "openapi",
+      modeLabel,
+    ),
+    ...diffSets(liveSet, docSet, "live", "openapi", modeLabel),
+  );
+
+  for (const key of BODYLESS_MUTATION_ROUTES) {
+    if (!docSet.has(key)) {
+      errors.push(
+        `${modeLabel}: BODYLESS_MUTATION_ROUTES entry ${key} not found in OpenAPI`,
+      );
+    }
+  }
+  for (const key of Object.keys(EXPECTED_NON_200_SUCCESS_STATUSES)) {
+    if (!docSet.has(key)) {
+      errors.push(
+        `${modeLabel}: EXPECTED_NON_200_SUCCESS_STATUSES entry ${key} not found in OpenAPI`,
+      );
+    }
+  }
+  for (const key of declaredStatusesByOp.keys()) {
+    if (!docSet.has(key)) {
+      errors.push(
+        `${modeLabel}: declaredStatusesByOp entry ${key} not found in OpenAPI`,
+      );
+    }
+  }
+
+  const securitySchemes = isRecord(components.securitySchemes)
+    ? components.securitySchemes
+    : {};
+  const referencedSchemes = new Set<string>();
+  const collectSecurityRefs = (sec: unknown) => {
+    if (!Array.isArray(sec)) return;
+    for (const req of sec) {
+      if (!isRecord(req)) continue;
+      for (const schemeName of Object.keys(req)) {
+        referencedSchemes.add(schemeName);
+      }
+    }
+  };
+  collectSecurityRefs(doc.security);
+  for (const { op } of docOps) {
+    collectSecurityRefs(op.security);
+  }
+  for (const schemeName of referencedSchemes) {
+    if (!Object.hasOwn(securitySchemes, schemeName)) {
+      errors.push(
+        `${modeLabel}: referenced security scheme "${schemeName}" missing from components.securitySchemes`,
+      );
+    }
+  }
+  for (const schemeName of Object.keys(securitySchemes)) {
+    if (!referencedSchemes.has(schemeName)) {
+      errors.push(
+        `${modeLabel}: unused security scheme components.securitySchemes.${schemeName}`,
+      );
+    }
+  }
+
+  const seenOpIds = new Map<string, string>();
+  for (const { key, method, routePath, op, pathParams } of docOps) {
+    const opId =
+      typeof op.operationId === "string" ? op.operationId.trim() : "";
+    if (!opId) {
+      errors.push(`${modeLabel}: ${key} missing operationId`);
+    } else if (seenOpIds.has(opId)) {
+      errors.push(
+        `${modeLabel}: duplicate operationId "${opId}" on ${seenOpIds.get(opId)} and ${key}`,
+      );
+    } else {
+      seenOpIds.set(opId, key);
+    }
+
+    const responses = isRecord(op.responses) ? op.responses : {};
+    const actualTwoXx = Object.keys(responses)
+      .filter((code) => /^2\d\d$/u.test(code))
+      .sort();
+    const expectedTwoXx = [
+      ...(EXPECTED_NON_200_SUCCESS_STATUSES[key] ?? ["200"]),
+    ].sort();
+    if (actualTwoXx.join(",") !== expectedTwoXx.join(",")) {
+      errors.push(
+        `${modeLabel}: ${key} expected 2xx statuses [${expectedTwoXx.join(", ")}], found [${actualTwoXx.join(", ")}]`,
+      );
+    }
+    const declaredStatuses = declaredStatusesByOp.get(key);
+    if (!declaredStatuses || declaredStatuses.size === 0) {
+      errors.push(`${modeLabel}: ${key} missing declared response statuses`);
+    } else {
+      const actualStatuses = new Set(Object.keys(responses));
+      const missingStatuses = [...declaredStatuses]
+        .filter((status) => !actualStatuses.has(status))
+        .sort();
+      const extraStatuses = [...actualStatuses]
+        .filter((status) => !declaredStatuses.has(status))
+        .sort();
+      for (const status of missingStatuses) {
+        errors.push(
+          `${modeLabel}: ${key} missing declared response status ${status}`,
+        );
+      }
+      for (const status of extraStatuses) {
+        errors.push(
+          `${modeLabel}: ${key} declares unexpected response status ${status}`,
+        );
+      }
+    }
+    for (const [status, rawResp] of Object.entries(responses)) {
+      if (!isRecord(rawResp)) {
+        errors.push(`${modeLabel}: ${key} ${status} invalid response object`);
+        continue;
+      }
+      const isBodyless =
+        status === "304" || BODYLESS_RESPONSE_KEYS.has(`${key} ${status}`);
+      const content = isRecord(rawResp.content) ? rawResp.content : undefined;
+      const mediaEntries = content ? Object.entries(content) : [];
+      if (isBodyless) {
+        if (rawResp.content !== undefined) {
+          errors.push(
+            `${modeLabel}: ${key} ${status} must be bodyless (no content)`,
+          );
+        }
+      } else if (mediaEntries.length === 0) {
+        errors.push(
+          `${modeLabel}: ${key} ${status} missing response content schema`,
+        );
+      } else {
+        for (const [mt, media] of mediaEntries) {
+          if (
+            !isRecord(media) ||
+            !isConcreteSchema(media.schema, componentsSchemas)
+          ) {
+            errors.push(
+              `${modeLabel}: ${key} ${status} (${mt}) has empty or non-concrete response schema`,
+            );
+          }
+        }
+      }
+    }
+
+    if (BODY_METHODS.has(method)) {
+      if (BODYLESS_MUTATION_ROUTES.has(key)) {
+        if (op.requestBody !== undefined) {
+          errors.push(
+            `${modeLabel}: bodyless mutation ${key} must not declare requestBody`,
+          );
+        }
+      } else if (op.requestBody === undefined) {
+        errors.push(
+          `${modeLabel}: body-bearing mutation ${key} is missing OpenAPI requestBody`,
+        );
+      }
+    }
+
+    if (op.requestBody !== undefined) {
+      const rb = isRecord(op.requestBody) ? op.requestBody : undefined;
+      const content = rb && isRecord(rb.content) ? rb.content : undefined;
+      const mediaEntries = content ? Object.entries(content) : [];
+      if (mediaEntries.length === 0) {
+        errors.push(`${modeLabel}: ${key} has empty requestBody.content`);
+      }
+      for (const [mt, media] of mediaEntries) {
+        if (
+          !isRecord(media) ||
+          !isConcreteSchema(media.schema, componentsSchemas)
+        ) {
+          errors.push(
+            `${modeLabel}: ${key} requestBody (${mt}) has empty or non-concrete schema`,
+          );
+        }
+      }
+    }
+
+    const placeholders = [...routePath.matchAll(/\{([^}]+)\}/gu)].map(
+      (m) => m[1]!,
+    );
+    const placeholderSet = new Set(placeholders);
+    const opParams = Array.isArray(op.parameters) ? op.parameters : [];
+    const allParams = [...pathParams, ...opParams];
+    for (const rawParam of allParams) {
+      if (!isRecord(rawParam)) {
+        errors.push(`${modeLabel}: ${key} has non-object parameter`);
+        continue;
+      }
+      const pName =
+        typeof rawParam.name === "string" ? rawParam.name.trim() : "";
+      const pIn = typeof rawParam.in === "string" ? rawParam.in : "";
+      if (!pName || !pIn) {
+        errors.push(`${modeLabel}: ${key} has parameter missing name or in`);
+        continue;
+      }
+      if (!isConcreteSchema(rawParam.schema, componentsSchemas)) {
+        errors.push(
+          `${modeLabel}: ${key} ${pIn} parameter "${pName}" has empty or non-concrete schema`,
+        );
+      }
+    }
+    const declaredPathParams = allParams.filter(
+      (p): p is JsonRecord => isRecord(p) && p.in === "path",
+    );
+    const seenPathParamNames = new Set<string>();
+    for (const p of declaredPathParams) {
+      const name = typeof p.name === "string" ? p.name : "";
+      if (!name || !placeholderSet.has(name)) {
+        errors.push(`${modeLabel}: ${key} has stray path parameter "${name}"`);
+      } else if (seenPathParamNames.has(name)) {
+        errors.push(
+          `${modeLabel}: ${key} has duplicate path parameter "${name}"`,
+        );
+      }
+      seenPathParamNames.add(name);
+      if (p.required !== true) {
+        errors.push(
+          `${modeLabel}: ${key} path parameter "${name}" must have required: true`,
+        );
+      }
+    }
+    for (const name of placeholders) {
+      if (!seenPathParamNames.has(name)) {
+        errors.push(
+          `${modeLabel}: ${key} missing in:"path" parameter for "{${name}}"`,
+        );
+      }
+    }
+
+    if (routePath.startsWith("/api/v1/")) {
+      const errResps = Object.entries(responses).filter(([code]) =>
+        /^[45]\d\d$/u.test(code),
+      );
+      if (errResps.length === 0) {
+        errors.push(`${modeLabel}: ${key} missing 4xx/5xx error responses`);
+      }
+      for (const [code, rawResp] of errResps) {
+        const content =
+          isRecord(rawResp) && isRecord(rawResp.content)
+            ? rawResp.content
+            : undefined;
+        const jsonMedia =
+          content && isRecord(content["application/json"])
+            ? content["application/json"]
+            : undefined;
+        const schema = jsonMedia?.schema;
+        const hasStdRef =
+          isRecord(schema) && schema.$ref === STANDARD_ERROR_REF;
+        if (!hasStdRef) {
+          errors.push(
+            `${modeLabel}: ${key} ${code} error response must reference ${STANDARD_ERROR_REF}`,
+          );
+        }
+      }
+      if (TIMEOUT_EXEMPT_V1_ROUTES.has(key)) {
+        if ("504" in responses) {
+          errors.push(
+            `${modeLabel}: timeout-exempt ${key} must not declare 504`,
+          );
+        }
+      } else if (!("504" in responses)) {
+        errors.push(
+          `${modeLabel}: timeout-eligible ${key} missing 504 response`,
+        );
+      }
+      if (!NON_BODY_V1_METHODS.has(method) && !("413" in responses)) {
+        errors.push(
+          `${modeLabel}: non-GET/HEAD/OPTIONS ${key} missing 413 response`,
+        );
+      }
+    }
+  }
+
+  for (const key of IDEMPOTENT_POST_ROUTES) {
+    const entry = opByKey.get(key);
+    if (!entry) {
+      errors.push(`${modeLabel}: idempotent route ${key} missing from OpenAPI`);
+      continue;
+    }
+    const allParams = [
+      ...entry.pathParams,
+      ...(Array.isArray(entry.op.parameters) ? entry.op.parameters : []),
+    ];
+    const keyHeader = findHeaderParam(allParams, "Idempotency-Key");
+    if (!keyHeader || !isConcreteSchema(keyHeader.schema, componentsSchemas)) {
+      errors.push(
+        `${modeLabel}: ${key} missing in:"header" parameter "Idempotency-Key" with concrete schema`,
+      );
+    }
+    const responses = isRecord(entry.op.responses) ? entry.op.responses : {};
+    for (const [status, rawResp] of Object.entries(responses)) {
+      if (!/^\d{3}$/u.test(status) || !isRecord(rawResp)) continue;
+      const code = Number(status);
+      const replayHeader = findResponseHeader(rawResp, "Idempotency-Replayed");
+      if (code >= 200 && code < 500) {
+        if (
+          !replayHeader ||
+          !isConcreteSchema(replayHeader.schema, componentsSchemas)
+        ) {
+          errors.push(
+            `${modeLabel}: ${key} ${status} missing response header "Idempotency-Replayed" with concrete schema`,
+          );
+        }
+      } else if (code >= 500 && replayHeader !== undefined) {
+        errors.push(
+          `${modeLabel}: ${key} ${status} must not declare response header "Idempotency-Replayed"`,
+        );
+      }
+    }
+  }
+
+  for (const key of CONDITIONAL_GET_ROUTES) {
+    const entry = opByKey.get(key);
+    if (!entry) {
+      errors.push(
+        `${modeLabel}: conditional GET route ${key} missing from OpenAPI`,
+      );
+      continue;
+    }
+    const allParams = [
+      ...entry.pathParams,
+      ...(Array.isArray(entry.op.parameters) ? entry.op.parameters : []),
+    ];
+    const ifNoneMatch = findHeaderParam(allParams, "If-None-Match");
+    if (
+      !ifNoneMatch ||
+      !isConcreteSchema(ifNoneMatch.schema, componentsSchemas)
+    ) {
+      errors.push(
+        `${modeLabel}: ${key} missing in:"header" parameter "If-None-Match" with concrete schema`,
+      );
+    }
+    const responses = isRecord(entry.op.responses) ? entry.op.responses : {};
+    for (const status of ["200", "304"] as const) {
+      const rawResp = responses[status];
+      if (!isRecord(rawResp)) {
+        errors.push(
+          `${modeLabel}: ${key} missing required conditional response status ${status}`,
+        );
+        continue;
+      }
+      if (status === "304" && rawResp.content !== undefined) {
+        errors.push(`${modeLabel}: ${key} 304 must be bodyless (no content)`);
+      }
+      const etagHeader = findResponseHeader(rawResp, "ETag");
+      if (
+        !etagHeader ||
+        !isConcreteSchema(etagHeader.schema, componentsSchemas)
+      ) {
+        errors.push(
+          `${modeLabel}: ${key} ${status} missing response header "ETag" with concrete schema`,
+        );
+      }
+    }
+  }
+
+  for (const key of UPSTREAM_502_ROUTES) {
+    const entry = opByKey.get(key);
+    if (!entry) {
+      errors.push(
+        `${modeLabel}: upstream-calling route ${key} missing from OpenAPI`,
+      );
+      continue;
+    }
+    const responses = isRecord(entry.op.responses) ? entry.op.responses : {};
+    const resp502 = responses["502"];
+    const content =
+      isRecord(resp502) && isRecord(resp502.content)
+        ? resp502.content
+        : undefined;
+    const jsonMedia =
+      content && isRecord(content["application/json"])
+        ? content["application/json"]
+        : undefined;
+    if (
+      !isRecord(jsonMedia?.schema) ||
+      jsonMedia.schema.$ref !== STANDARD_ERROR_REF
+    ) {
+      errors.push(
+        `${modeLabel}: upstream-calling ${key} missing 502 response referencing ${STANDARD_ERROR_REF}`,
+      );
+    }
+  }
+
+  for (const [key, rule] of Object.entries(REQUIRED_OPERATION_RULES)) {
+    if (rule.onlyWhenMetricsEnabled && !metricsEnabled) continue;
+    const entry = opByKey.get(key);
+    if (!entry) {
+      errors.push(
+        `${modeLabel}: required operation ${key} missing from OpenAPI`,
+      );
+      continue;
+    }
+    const allParams = [
+      ...entry.pathParams,
+      ...(Array.isArray(entry.op.parameters) ? entry.op.parameters : []),
+    ];
+    for (const hdrCheck of rule.requiredRequestHeaders ?? []) {
+      const matched = findHeaderParam(allParams, hdrCheck.name);
+      if (!matched || !isConcreteSchema(matched.schema, componentsSchemas)) {
+        errors.push(
+          `${modeLabel}: ${key} missing in:"header" parameter "${hdrCheck.name}" with concrete schema`,
+        );
+      } else if (hdrCheck.required && matched.required !== true) {
+        errors.push(
+          `${modeLabel}: ${key} header parameter "${hdrCheck.name}" must have required: true`,
+        );
+      }
+    }
+    for (const forbiddenHeader of rule.forbiddenRequestHeaders ?? []) {
+      if (findHeaderParam(allParams, forbiddenHeader) !== undefined) {
+        errors.push(
+          `${modeLabel}: ${key} must not declare header parameter "${forbiddenHeader}"`,
+        );
+      }
+    }
+    if (
+      rule.requiredRequestMediaTypes &&
+      rule.requiredRequestMediaTypes.length > 0
+    ) {
+      const rb = isRecord(entry.op.requestBody)
+        ? entry.op.requestBody
+        : undefined;
+      const rbContent = rb && isRecord(rb.content) ? rb.content : undefined;
+      for (const mt of rule.requiredRequestMediaTypes) {
+        const media = rbContent?.[mt];
+        if (
+          !isRecord(media) ||
+          !isConcreteSchema(media.schema, componentsSchemas)
+        ) {
+          errors.push(
+            `${modeLabel}: ${key} requestBody missing concrete ${mt} schema`,
+          );
+        }
+      }
+    }
+    const responses = isRecord(entry.op.responses) ? entry.op.responses : {};
+    for (const forbidden of rule.forbiddenStatuses ?? []) {
+      if (forbidden in responses) {
+        errors.push(
+          `${modeLabel}: ${key} must not declare status ${forbidden}`,
+        );
+      }
+    }
+    for (const check of rule.required) {
+      const rawResp = responses[check.status];
+      if (!isRecord(rawResp)) {
+        errors.push(
+          `${modeLabel}: ${key} missing required response status ${check.status}`,
+        );
+        continue;
+      }
+      const content = isRecord(rawResp.content) ? rawResp.content : undefined;
+      const mediaEntries = content ? Object.entries(content) : [];
+      if (check.bodyless) {
+        if (rawResp.content !== undefined) {
+          errors.push(
+            `${modeLabel}: ${key} ${check.status} must be bodyless (no content)`,
+          );
+        }
+      } else {
+        if (mediaEntries.length === 0) {
+          errors.push(
+            `${modeLabel}: ${key} ${check.status} missing required response content`,
+          );
+        }
+        for (const mt of check.mediaTypes ?? []) {
+          const media = content?.[mt];
+          if (
+            !isRecord(media) ||
+            !isConcreteSchema(media.schema, componentsSchemas)
+          ) {
+            errors.push(
+              `${modeLabel}: ${key} ${check.status} missing concrete ${mt} schema`,
+            );
+          }
+        }
+        for (const [mt, media] of mediaEntries) {
+          if (
+            !isRecord(media) ||
+            !isConcreteSchema(media.schema, componentsSchemas)
+          ) {
+            errors.push(
+              `${modeLabel}: ${key} ${check.status} (${mt}) has non-concrete schema`,
+            );
+          }
+        }
+        if (check.requiredRef) {
+          const jsonMedia =
+            content && isRecord(content["application/json"])
+              ? content["application/json"]
+              : undefined;
+          if (
+            !isRecord(jsonMedia?.schema) ||
+            jsonMedia.schema.$ref !== check.requiredRef
+          ) {
+            errors.push(
+              `${modeLabel}: ${key} ${check.status} must reference ${check.requiredRef}`,
+            );
+          }
+        }
+        if (check.requiredUnionRefs && check.requiredUnionRefs.length > 0) {
+          const jsonMedia =
+            content && isRecord(content["application/json"])
+              ? content["application/json"]
+              : undefined;
+          const schema = jsonMedia?.schema;
+          const isUnion =
+            isRecord(schema) &&
+            (Array.isArray(schema.anyOf) || Array.isArray(schema.oneOf));
+          const unionRefs = new Set<string>();
+          if (isUnion) collectUnionRefs(schema, unionRefs);
+          if (
+            !isUnion ||
+            !isConcreteSchema(schema, componentsSchemas) ||
+            !check.requiredUnionRefs.every((ref) => unionRefs.has(ref))
+          ) {
+            errors.push(
+              `${modeLabel}: ${key} ${check.status} must be a concrete union containing ${check.requiredUnionRefs.join(" and ")}`,
+            );
+          }
+        }
+      }
+      for (const expectedHeader of check.headers ?? []) {
+        const headerObj = findResponseHeader(rawResp, expectedHeader);
+        if (
+          !headerObj ||
+          !isConcreteSchema(headerObj.schema, componentsSchemas)
+        ) {
+          errors.push(
+            `${modeLabel}: ${key} ${check.status} missing response header "${expectedHeader}" with concrete schema`,
+          );
+        }
+      }
+    }
+  }
+
+  return { errors, schemaCount };
+}
+
+function diffSets(
+  a: Set<string>,
+  b: Set<string>,
+  la: string,
+  lb: string,
+  prefix: string,
+): string[] {
+  const onlyA = [...a].filter((x) => !b.has(x)).sort();
+  const onlyB = [...b].filter((x) => !a.has(x)).sort();
+  return [
+    ...(onlyA.length
+      ? [`${prefix}: only in ${la} (${onlyA.length}): ${onlyA.join(", ")}`]
+      : []),
+    ...(onlyB.length
+      ? [`${prefix}: only in ${lb} (${onlyB.length}): ${onlyB.join(", ")}`]
+      : []),
+  ];
+}
+
+function collectRefs(
+  value: unknown,
+  trail: string,
+  out: Array<{ ref: string; trail: string }>,
+): void {
+  if (Array.isArray(value)) {
+    value.forEach((item, idx) => collectRefs(item, `${trail}[${idx}]`, out));
+    return;
+  }
+  if (!isRecord(value)) return;
+  for (const [k, v] of Object.entries(value)) {
+    if (k === "$ref" && typeof v === "string") {
+      out.push({ ref: v, trail });
+    } else {
+      collectRefs(v, `${trail}.${k}`, out);
+    }
+  }
+}
+
+async function checkOpenApiRouteParity() {
+  const errors: string[] = [];
+  const resolvedWorkspacePaths: string[] = [];
+  const distLoadedPaths: string[] = [];
+
+  Bun.plugin({
+    name: "arch-guard-workspace-src",
+    setup(build) {
+      build.onResolve({ filter: /^@okf-kb\//u }, (args) => {
+        const target = WORKSPACE_SRC_MAP[args.path];
+        if (!target) return undefined;
+        resolvedWorkspacePaths.push(target);
+        return { path: target };
+      });
+      build.onLoad({ filter: WORKSPACE_DIST_RE }, (args) => {
+        distLoadedPaths.push(args.path);
+        return undefined;
+      });
+    },
+  });
+
+  const serverDir = path.join(ROOT, "apps/server");
+  const [
+    appMod,
+    configMod,
+    openapiMod,
+    contractMod,
+    openapiPkg,
+    serverPkg,
+    zodPkg,
+  ] = await Promise.all([
+    import("../apps/server/src/app.ts"),
+    import("../apps/server/src/config.ts"),
+    import("../apps/server/src/openapi.ts"),
+    import("../packages/shared/src/contract/index.ts"),
+    import(Bun.resolveSync("@orpc/openapi", serverDir)) as Promise<{
+      getOpenAPIMeta: (proc: unknown) => OpenApiMetaLike | undefined;
+    }>,
+    import(Bun.resolveSync("@orpc/server", serverDir)) as Promise<{
+      walkProcedureContractsSync: (
+        router: unknown,
+        cb: (proc: unknown, path: readonly string[]) => void,
+      ) => void;
+    }>,
+    import(Bun.resolveSync("@orpc/zod", serverDir)) as Promise<{
+      ZodToJsonSchemaConverter: new (options: {
+        cache: boolean;
+        unrepresentable: "throw";
+      }) => {
+        convert: (
+          schema: unknown,
+          strategy: "input" | "output",
+        ) => [unknown, boolean];
+      };
+    }>,
+  ]);
+
+  if (resolvedWorkspacePaths.length === 0) {
+    errors.push(
+      "workspace source plugin did not intercept any @okf-kb/* imports",
+    );
+  }
+  const distResolutions = resolvedWorkspacePaths.filter((p) =>
+    p.includes(`${path.sep}dist${path.sep}`),
+  );
+  if (distResolutions.length > 0) {
+    errors.push(
+      `workspace imports resolved to dist/: ${[...new Set(distResolutions)].join(", ")}`,
+    );
+  }
+  if (distLoadedPaths.length > 0) {
+    errors.push(
+      `workspace imports loaded from dist/: ${[...new Set(distLoadedPaths)].join(", ")}`,
+    );
+  }
+
+  const orpcStatusMap = contractMod.ORPC_ERROR_STATUSES as Readonly<
+    Record<string, number>
+  >;
+  const schemaConverter = new zodPkg.ZodToJsonSchemaConverter({
+    cache: true,
+    unrepresentable: "throw",
+  });
+  const walkContract = (router: unknown, label: string): ContractEntry[] => {
+    const entries: ContractEntry[] = [];
+    serverPkg.walkProcedureContractsSync(router, (proc, segs) => {
+      const meta = openapiPkg.getOpenAPIMeta(proc);
+      const segName = segs.join(".");
+      if (!meta?.path || !meta.method) {
+        errors.push(
+          `${label} procedure "${segName}" missing OpenAPI method/path`,
+        );
+        return;
+      }
+      const method = meta.method.toUpperCase();
+      const routePath = joinHttpPath(meta.prefix, meta.path);
+      const rawOrpc = isRecord(proc) ? proc["~orpc"] : undefined;
+      const declaredStatuses: string[] = [];
+      if (meta.outputStructure === "detailed") {
+        const outputSchemas =
+          isRecord(rawOrpc) && Array.isArray(rawOrpc.outputSchemas)
+            ? rawOrpc.outputSchemas
+            : isRecord(rawOrpc) && rawOrpc.outputSchema !== undefined
+              ? [rawOrpc.outputSchema]
+              : [];
+        const detailedStatuses = extractDetailedOutputStatuses(
+          outputSchemas,
+          (schema) => schemaConverter.convert(schema, "output"),
+        );
+        if (detailedStatuses.length === 0) {
+          errors.push(
+            `${label} detailed procedure "${segName}" (${method} ${routePath}) must declare concrete numeric status literals in its output schema`,
+          );
+        } else {
+          declaredStatuses.push(...detailedStatuses);
+        }
+      } else {
+        declaredStatuses.push(String(meta.successStatus ?? 200));
+      }
+      const errMap =
+        isRecord(rawOrpc) && isRecord(rawOrpc.errorMap)
+          ? rawOrpc.errorMap
+          : undefined;
+      if (errMap) {
+        for (const code of Object.keys(errMap)) {
+          const statusNum = orpcStatusMap[code];
+          if (statusNum === undefined) {
+            errors.push(
+              `${label} procedure "${segName}" uses unmapped error code "${code}"`,
+            );
+          } else {
+            declaredStatuses.push(String(statusNum));
+          }
+        }
+      }
+      entries.push({
+        segs: segName,
+        key: `${method} ${routePath}`,
+        method,
+        routePath,
+        operationId: meta.operationId ?? segName,
+        declaredStatuses,
+      });
+    });
+    return entries;
+  };
+
+  const orpcEntries = walkContract(contractMod.orpcContract, "orpcContract");
+  const cachedEntries = walkContract(
+    contractMod.cachedKbReadContract,
+    "cachedKbReadContract",
+  );
+  const clientEntries = walkContract(
+    contractMod.clientContract,
+    "clientContract",
+  );
+
+  if (orpcEntries.length !== EXPECTED_ORPC_COUNT) {
+    errors.push(
+      `expected ${EXPECTED_ORPC_COUNT} orpcContract procedures, found ${orpcEntries.length}`,
+    );
+  }
+  if (cachedEntries.length !== EXPECTED_CACHED_COUNT) {
+    errors.push(
+      `expected ${EXPECTED_CACHED_COUNT} cachedKbReadContract procedures, found ${cachedEntries.length}`,
+    );
+  }
+  if (clientEntries.length !== EXPECTED_CLIENT_COUNT) {
+    errors.push(
+      `expected ${EXPECTED_CLIENT_COUNT} clientContract procedures, found ${clientEntries.length}`,
+    );
+  }
+  if (
+    contractMod.NATIVE_VERSIONED_OPERATIONS.length !==
+    EXPECTED_NATIVE_VERSIONED_COUNT
+  ) {
+    errors.push(
+      `expected ${EXPECTED_NATIVE_VERSIONED_COUNT} NATIVE_VERSIONED_OPERATIONS, found ${contractMod.NATIVE_VERSIONED_OPERATIONS.length}`,
+    );
+  }
+
+  const cachedNativeOps = contractMod.NATIVE_VERSIONED_OPERATIONS.filter((op) =>
+    Boolean(op.cachedContractKey),
+  );
+  const nonCachedNativeVersionedOps =
+    contractMod.NATIVE_VERSIONED_OPERATIONS.filter(
+      (op) => !op.cachedContractKey,
+    );
+
+  if (cachedNativeOps.length !== EXPECTED_CACHED_COUNT) {
+    errors.push(
+      `expected ${EXPECTED_CACHED_COUNT} cached NATIVE_VERSIONED_OPERATIONS, found ${cachedNativeOps.length}`,
+    );
+  }
+  if (
+    nonCachedNativeVersionedOps.length !==
+    EXPECTED_NON_CACHED_NATIVE_VERSIONED_COUNT
+  ) {
+    errors.push(
+      `expected ${EXPECTED_NON_CACHED_NATIVE_VERSIONED_COUNT} non-cached NATIVE_VERSIONED_OPERATIONS, found ${nonCachedNativeVersionedOps.length}`,
+    );
+  }
+
+  errors.push(
+    ...diffSets(
+      new Set([...orpcEntries, ...cachedEntries].map((e) => e.key)),
+      new Set(clientEntries.map((e) => e.key)),
+      "orpcContract+cachedKbReadContract",
+      "clientContract",
+      "client-contract-parity",
+    ),
+    ...diffSets(
+      new Set(cachedEntries.map((e) => `${e.key} (${e.operationId})`)),
+      new Set(
+        cachedNativeOps.map(
+          (op) => `${op.method} ${op.path} (${op.operationId})`,
+        ),
+      ),
+      "cachedKbReadContract",
+      "NATIVE_VERSIONED_OPERATIONS(cached)",
+      "cached-read-parity",
+    ),
+  );
+
+  const versionedTotal =
+    clientEntries.length + nonCachedNativeVersionedOps.length;
+  if (versionedTotal !== EXPECTED_VERSIONED_TOTAL) {
+    errors.push(
+      `expected ${EXPECTED_VERSIONED_TOTAL} versioned operations, found ${versionedTotal}`,
+    );
+  }
+
+  const docsHtml = openapiMod.renderOpenApiDocsHtml();
+  if (!docsHtml.includes("/openapi.json")) {
+    errors.push("renderOpenApiDocsHtml() must reference /openapi.json");
+  }
+  if (!docsHtml.includes('redirect: "error"')) {
+    errors.push('renderOpenApiDocsHtml() must set redirect: "error"');
+  }
+  if (!docsHtml.includes("resolved.href")) {
+    errors.push("renderOpenApiDocsHtml() must fetch resolved.href");
+  }
+  if (docsHtml.includes("innerHTML")) {
+    errors.push("renderOpenApiDocsHtml() must not use innerHTML");
+  }
+  if (docsHtml.includes("okf_dev_local_key")) {
+    errors.push("renderOpenApiDocsHtml() must not embed okf_dev_local_key");
+  }
+
+  let schemaCount = 0;
+  let unversionedWithMetrics = 0;
+  let unversionedWithoutMetrics = 0;
+
+  for (const metricsEnabled of [true, false]) {
+    const modeLabel = `metricsEnabled=${String(metricsEnabled)}`;
+    const expectedTotal = metricsEnabled
+      ? EXPECTED_TOTAL_WITH_METRICS
+      : EXPECTED_TOTAL_WITHOUT_METRICS;
+
+    const deps: HttpAppAssemblyDeps = {
+      config: configMod.loadConfig({
+        DATABASE_URL: "postgres://localhost:5432/arch_guard",
+        METRICS_ENABLED: String(metricsEnabled),
+      }),
+      logger: stubService(),
+      metrics: stubService(),
+      db: stubService(),
+      authService: stubService(),
+      objectStore: stubService(),
+      jobQueue: {
+        pingRedis: async () => ({ ok: true, configured: false }),
+        getRedisClient: () => null,
+      },
+      kbService: stubService(),
+      chatService: stubService(),
+      syncService: stubService(),
+    };
+    const app = appMod.assembleHttpApp(deps);
+    const liveCheck = validateLiveRoutes(app.routes, modeLabel);
+    errors.push(...liveCheck.errors);
+
+    const unversionedOps = contractMod.NATIVE_UNVERSIONED_OPERATIONS.filter(
+      (op) => metricsEnabled || !op.requiresMetrics,
+    );
+    if (metricsEnabled) unversionedWithMetrics = unversionedOps.length;
+    else unversionedWithoutMetrics = unversionedOps.length;
+    const combinedKeys = [
+      ...clientEntries.map((e) => e.key),
+      ...nonCachedNativeVersionedOps.map((op) => `${op.method} ${op.path}`),
+      ...unversionedOps.map((op) => `${op.method} ${op.path}`),
+    ];
+
+    const contractNativeSet = new Set<string>();
+    for (const key of combinedKeys) {
+      if (contractNativeSet.has(key)) {
+        errors.push(`${modeLabel}: duplicate contract+native route ${key}`);
+      }
+      contractNativeSet.add(key);
+    }
+
+    if (contractNativeSet.size !== expectedTotal) {
+      errors.push(
+        `${modeLabel}: expected ${expectedTotal} contract+native ops, found ${contractNativeSet.size}`,
+      );
+    }
+
+    const declaredStatusesByOp = new Map<string, Set<string>>();
+    const addDeclaredStatuses = (key: string, statuses: Iterable<string>) => {
+      let bucket = declaredStatusesByOp.get(key);
+      if (!bucket) {
+        bucket = new Set<string>();
+        declaredStatusesByOp.set(key, bucket);
+      }
+      for (const s of statuses) bucket.add(s);
+    };
+    for (const entry of clientEntries) {
+      addDeclaredStatuses(entry.key, entry.declaredStatuses);
+    }
+    for (const op of [
+      ...cachedNativeOps,
+      ...nonCachedNativeVersionedOps,
+      ...unversionedOps,
+    ]) {
+      const key = `${op.method} ${op.path}`;
+      addDeclaredStatuses(key, Object.keys(op.responses));
+      addDeclaredStatuses(
+        key,
+        (op.errorStatuses ?? []).map((code) => String(orpcStatusMap[code])),
+      );
+    }
+
+    const doc = await openapiMod.buildOpenApiSpec("http://localhost:3001", {
+      metricsEnabled,
+    });
+    const docCheck = validateOpenApiDocument(doc, {
+      modeLabel,
+      metricsEnabled,
+      expectedTotal,
+      liveSet: liveCheck.liveSet,
+      contractNativeSet,
+      declaredStatusesByOp,
+    });
+    errors.push(...docCheck.errors);
+    if (metricsEnabled) {
+      schemaCount = docCheck.schemaCount;
+    }
+  }
+
+  return {
+    name: "openapi-route-parity",
+    detail: `${EXPECTED_TOTAL_WITH_METRICS}/${EXPECTED_TOTAL_WITHOUT_METRICS} ops (${orpcEntries.length} orpc + ${cachedEntries.length} cached + ${nonCachedNativeVersionedOps.length} native v1 + ${unversionedWithMetrics}/${unversionedWithoutMetrics} unversioned) == live == OpenAPI 3.1.0 (${schemaCount} schemas)`,
+    errors,
+  };
+}
+
+if (import.meta.main) {
+  const t0 = performance.now();
+  const web = await Promise.all(
+    (await glob("apps/web/src/**/*.{ts,tsx}")).map(async (p) => ({
+      path: p,
+      text: await read(p),
+    })),
+  );
+  const scan = (re: RegExp, label: string) =>
+    web.flatMap((f) =>
+      [...f.text.matchAll(re)].map(
+        (m) => `${f.path}: forbidden ${label} "${m[1]}"`,
+      ),
+    );
+  const strs = (s: string) =>
+    new Set(
+      [...s.matchAll(STR_RE)].map((m) => m[1] ?? m[2] ?? "").filter(Boolean),
+    );
+
+  const [pkg, css, schema, pg, pSrc, lSrc, cfg, ex, openApiParity] =
+    await Promise.all([
+      Bun.file(path.join(ROOT, "apps/web/package.json")).json() as Promise<
+        Record<string, unknown>
+      >,
+      read("apps/web/src/styles.css"),
+      read("apps/server/src/db/schema/postgres.ts"),
+      tables("apps/server/migrations/postgres/*.sql"),
+      read("packages/shared/src/proposal.ts"),
+      read("packages/okf-core/src/linter.ts"),
+      read("apps/server/src/config.ts"),
+      read(".env.example"),
+      checkOpenApiRouteParity(),
+    ]);
+
+  const radixErrs = scan(RADIX_RE, "Radix import");
+  for (const sec of "dependencies devDependencies peerDependencies optionalDependencies".split(
+    " ",
+  )) {
+    const deps = pkg[sec];
+    if (deps && typeof deps === "object")
+      for (const d of Object.keys(deps))
+        if (d === "radix-ui" || d.startsWith("@radix-ui/"))
+          radixErrs.push(
+            `apps/web/package.json (${sec}): forbidden dependency "${d}"`,
+          );
+  }
+
+  const cssExp = '@import "@ui-sdk/core/layer.css";';
+  const cssL1 = (css.split(/\r?\n/u, 1)[0] ?? "").replace(/^\uFEFF/u, "");
+  const sh = strs(
+    /export\s+const\s+OKF_LINT_WARNING_CODES\s*=\s*\[([\s\S]*?)\]\s*as\s+const/u.exec(
+      pSrc,
+    )?.[1] ?? "",
+  );
+  const co = strs(
+    /export\s+type\s+OkfLintWarningCode\s*=\s*([\s\S]*?);/u.exec(lSrc)?.[1] ??
+      "",
+  );
+  const sk = envKeys(cfg);
+  const ek = new Set(
+    ex
+      .split(/\r?\n/u)
+      .map((l) => ENV_RE.exec(l)?.[1])
+      .filter((k): k is string => Boolean(k)),
+  );
+  const miss = [...sk].filter((k) => !ek.has(k) && !ENV_ALLOW.has(k)).sort();
+
+  const results = [
+    {
+      name: "zero-radix",
+      detail: `scanned ${web.length} web files + apps/web/package.json`,
+      errors: radixErrs,
+    },
+    {
+      name: "ui-sdk-css-layer",
+      detail: "verified line 1 of apps/web/src/styles.css",
+      errors:
+        cssL1 === cssExp
+          ? []
+          : [`apps/web/src/styles.css:1 must be '${cssExp}', found '${cssL1}'`],
+    },
+    {
+      name: "web-server-boundary",
+      detail: `scanned ${web.length} web files`,
+      errors: scan(SERVER_RE, "server import"),
+    },
+    parity(
+      "migration-table-parity",
+      new Set([...schema.matchAll(/pgTable\(\s*"(\w+)"/gu)].map((m) => m[1]!)),
+      pg,
+      "postgres schema",
+      "postgres migrations",
+      "tables",
+    ),
+    parity(
+      "okf-lint-code-parity",
+      sh,
+      co,
+      "packages/shared/src/proposal.ts",
+      "packages/okf-core/src/linter.ts",
+      "codes",
+    ),
+    {
+      name: "env-example-parity",
+      detail: `${sk.size} schema keys checked against ${ek.size} .env.example keys`,
+      errors: [
+        ...(!sk.size
+          ? ["failed to parse EnvSchema keys from apps/server/src/config.ts"]
+          : []),
+        ...(!ek.size ? ["failed to parse env keys from .env.example"] : []),
+        ...(miss.length
+          ? [`EnvSchema keys missing from .env.example: ${miss.join(", ")}`]
+          : []),
+      ],
+    },
+    openApiParity,
+  ];
+
+  const ms = Math.round(performance.now() - t0);
+  for (const r of results) {
+    if (!r.errors.length) console.log(`[PASS] ${r.name} (${r.detail})`);
+    else {
+      console.error(`[FAIL] ${r.name}`);
+      for (const e of r.errors) console.error(`  - ${e}`);
+    }
+  }
+  const failed = results.filter((r) => r.errors.length > 0).length;
+  if (failed) {
+    console.error(
+      `arch-guard failed: ${failed}/${results.length} rules failed (${ms}ms)`,
+    );
+    process.exit(1);
+  }
+  console.log(
+    `arch-guard passed: ${results.length}/${results.length} rules passed (${ms}ms)`,
+  );
+}

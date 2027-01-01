@@ -10,6 +10,11 @@
     ],
     "catalog": {
       "@modelcontextprotocol/server": "^2.6.0",
+      "@orpc/client": "2.0.1",
+      "@orpc/contract": "2.0.1",
+      "@orpc/openapi": "2.0.1",
+      "@orpc/server": "2.0.1",
+      "@orpc/zod": "2.0.1",
       "@types/node": "^24.0.0",
       "ai": "^7.1.21",
       "typescript": "^7.1.2",
@@ -45,7 +50,7 @@
     "test:e2e:system": "E2E_TELEMETRY_DISABLED=1 bun --bun --env-file=.env --env-file=.env.local ./node_modules/.bin/e2e run --target system",
     "test:e2e:web": "E2E_TELEMETRY_DISABLED=1 bun --bun --env-file=.env --env-file=.env.local ./node_modules/.bin/e2e run --target web --exclude-tag agent",
     "test:e2e:strict": "E2E_TELEMETRY_DISABLED=1 bun --bun --env-file=.env --env-file=.env.local ./node_modules/.bin/e2e run --strict-cache --exclude-tag agent",
-    "test:e2e:agent": "E2E_TELEMETRY_DISABLED=1 E2E_ACP_AGENT=claude-code E2E_ACP_MODEL=opus bun --bun --env-file=.env --env-file=.env.local ./node_modules/.bin/e2e run --target web --no-cache tests/e2e/web/livex-agent.e2e.ts",
+    "test:e2e:agent": "E2E_TELEMETRY_DISABLED=1 bun --bun --env-file=.env --env-file=.env.local ./node_modules/.bin/e2e run --target web --no-cache tests/e2e/web/livex-agent.e2e.ts",
     "bench": "bun run scripts/bench.ts",
     "eval:retrieval": "bun scripts/eval-retrieval.ts"
   },

@@ -296,9 +296,10 @@ export const RecordLedgerEventInputSchema = dUni("op", [
   o("chainId:t120? path:s1? reason:t1000 evidenceRef:s1?", {
     op: lit("exclude_path"),
   }),
-  o("target:s1", {
+  obj({
     op: lit("mark_visited"),
     targetKind: ew("scenario resource"),
+    target: s.trim().min(1),
   }),
   o("id:s1? claimA:t1000 claimB:t1000 resourceA:s1? resourceB:s1?", {
     op: lit("record_contradiction"),
