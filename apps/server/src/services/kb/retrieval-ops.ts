@@ -457,13 +457,11 @@ export async function searchInner(
 
   const kbNameById = new Map(accessibleKbs.map((kb) => [kb.id, kb.name]));
   const sorted = [...accessibleKbs].sort((a, b) => a.id.localeCompare(b.id));
+  const digests = await svc.db.getKbSourcesDigests(sorted.map((kb) => kb.id));
   const vParts = await Promise.all(
     sorted.map(async (kb) => {
-      const [vt, sd] = await Promise.all([
-        svc.getKbVersionTag(kb),
-        svc.db.getKbSourcesDigest(kb.id),
-      ]);
-      return `${kb.id}:${vt}:${sd}`;
+      const vt = await svc.getKbVersionTag(kb);
+      return `${kb.id}:${vt}:${digests.get(kb.id) ?? "empty"}`;
     }),
   );
   const qHash = u

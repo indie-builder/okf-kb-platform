@@ -10,7 +10,10 @@ const logger = createLogger({
   role: config.serverRole,
   version: "0.1.0",
 });
-const db = createDatabaseStore(config);
+const db = createDatabaseStore({
+  ...config,
+  databaseUrl: config.migrationDatabaseUrl ?? config.databaseUrl,
+});
 
 let firstError: unknown;
 let hasError = false;

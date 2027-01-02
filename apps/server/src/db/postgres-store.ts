@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type * as S from "@okf-kb/shared";
 import { SQL, type TransactionSQL } from "bun";
 import { BaseDatabaseStore } from "./base-store.js";
@@ -8,7 +9,8 @@ import type * as T from "./types.js";
 
 const PG_CJK_RE =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-const PG_PARAM_RE = /'(?:''|[^'])*'|\?/g;
+const PG_PARAM_RE =
+  /'(?:''|[^'])*'|--[^\n]*|\/\*[\s\S]*?\*\/|\$([a-zA-Z_][a-zA-Z0-9_]*)?\$[\s\S]*?\$\1\$|\?([|&])?/g;
 const REWRITE_CACHE_MAX = 512;
 const REWRITE_CACHE_MAX_LEN = 4_096;
 const rewriteCache = new Map<string, string>();
@@ -98,9 +100,13 @@ function createAdvisorySql(source: SQL | TransactionSQL): SQL {
     ...(opts.database !== undefined ? { database: opts.database } : {}),
     ...(opts.channelBinding ? { channelBinding: opts.channelBinding } : {}),
     ...(hasCustomTls ? { tls: opts.tls } : sslMode ? { tls: sslMode } : {}),
-    max: Math.max(2, Math.min(poolMax, 4)),
+    max: Math.max(2, Math.min(poolMax, 16)),
     idleTimeout: 30,
     connectionTimeout: 10,
+    maxLifetime: 1800,
+    connection: {
+      application_name: "okf-kb-advisory",
+    },
   });
 }
 
@@ -149,11 +155,13 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
   async init(
     seed?: (db: T.DatabaseStore) => Promise<void>,
   ): Promise<MigrationResult> {
-    const migrationResult = await this.sqlClient.begin(async (tx) => {
-      const result = await applyPostgresMigrations(tx);
-      if (seed) await seed(new PostgresDatabaseStore(tx, this.advisorySql));
-      return result;
-    });
+    const migrationResult = await applyPostgresMigrations(this.sqlClient);
+    if (seed) {
+      await this.sqlClient.begin(async (tx) => {
+        await tx`SELECT pg_advisory_xact_lock(7061502)`;
+        await seed(new PostgresDatabaseStore(tx, this.advisorySql));
+      });
+    }
     const idx = await this.sqlClient.unsafe<Array<{ exists: boolean }>>(
       "SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE tablename = 'wiki_sections' AND indexname = 'idx_wiki_sections_bm25') AS exists",
     );
@@ -330,21 +338,38 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
     });
   }
 
-  claimNextPendingCompileJob() {
-    return this.inTx(async (tx) => {
-      const candidate = await tx.one<{ id: string }>(
-        "SELECT id FROM compile_jobs WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED",
-      );
-      if (!candidate) return null;
-      const now = new Date().toISOString();
-      const updated = await tx.one(
-        `UPDATE compile_jobs SET status = 'planning', progress = 5, current_step = 'planning',
-         message = 'Claimed by compile worker', started_at = ?, updated_at = ?
-         WHERE id = ? RETURNING *`,
-        [now, now, candidate.id],
-      );
-      return updated ? M.mapCompileJob(updated) : null;
-    });
+  async claimNextPendingCompileJob(
+    leaseSec = 900,
+  ): Promise<T.ClaimedCompileJobRecord | null> {
+    const claimToken = randomUUID();
+    const safeLeaseSec = Math.max(60, Math.min(86_400, Math.trunc(leaseSec)));
+    const now = new Date().toISOString();
+    const rows = await this.sqlClient.unsafe<DbRow[]>(
+      `WITH next_job AS (
+         SELECT id
+         FROM compile_jobs
+         WHERE status = 'pending' AND attempts < max_attempts
+         ORDER BY created_at ASC, id ASC
+         FOR UPDATE SKIP LOCKED
+         LIMIT 1
+       )
+       UPDATE compile_jobs j
+       SET status = 'planning',
+           progress = 5,
+           current_step = 'planning',
+           message = 'Claimed by compile worker',
+           claim_token = $1,
+           locked_until = now() + ($2::integer * interval '1 second'),
+           attempts = j.attempts + 1,
+           started_at = COALESCE(j.started_at, $3),
+           updated_at = $3
+       FROM next_job
+       WHERE j.id = next_job.id
+       RETURNING j.*`,
+      [claimToken, safeLeaseSec, now],
+    );
+    const updated = rows[0];
+    return updated ? { job: M.mapCompileJob(updated), claimToken } : null;
   }
 
   private replaceSectionsInternal(
@@ -367,13 +392,16 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
         existing.map((r) => [`${r.page}\0${r.section}`, r.content_hash]),
       );
       const nextKeys = new Set(entries.map((e) => `${e.page}\0${e.section}`));
-      for (const r of existing) {
-        if (!nextKeys.has(`${r.page}\0${r.section}`)) {
-          await tx.run(
-            "DELETE FROM wiki_sections WHERE kb_id = ? AND page = ? AND section = ?",
-            [kbId, r.page, r.section],
-          );
-        }
+      const toDelete = existing.filter(
+        (r) => !nextKeys.has(`${r.page}\0${r.section}`),
+      );
+      for (let i = 0; i < toDelete.length; i += 200) {
+        const batch = toDelete.slice(i, i + 200);
+        const tuples = batch.map(() => "(?, ?)").join(", ");
+        await tx.run(
+          `DELETE FROM wiki_sections WHERE kb_id = ? AND (page, section) IN (${tuples})`,
+          [kbId, ...batch.flatMap((r) => [r.page, r.section])],
+        );
       }
       const toUpsert = entries.filter((e) => {
         const hash = existingMap.get(`${e.page}\0${e.section}`);
@@ -483,8 +511,22 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
       filters.push("lower(page) NOT IN ('purpose.md','gemini.md')");
       if (!search.includeRaw) filters.push("page NOT ILIKE 'raw/%'");
       if (search.eligiblePages) {
-        params.push(this.sqlClient.array([...search.eligiblePages], "TEXT"));
-        filters.push(`(kb_id || '/' || page) = ANY($${params.length})`);
+        const epKbs: string[] = [];
+        const epPages: string[] = [];
+        for (const entry of search.eligiblePages) {
+          const slash = entry.indexOf("/");
+          if (slash > 0) {
+            epKbs.push(entry.slice(0, slash));
+            epPages.push(entry.slice(slash + 1));
+          }
+        }
+        params.push(this.sqlClient.array(epKbs, "TEXT"));
+        const kbParam = params.length;
+        params.push(this.sqlClient.array(epPages, "TEXT"));
+        const pageParam = params.length;
+        filters.push(
+          `(kb_id, page) IN (SELECT * FROM UNNEST($${kbParam}::text[], $${pageParam}::text[]))`,
+        );
       }
     }
     if (search.workspaceId) {
@@ -511,7 +553,7 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
                 ds.name AS source_name, ds.uri AS source_uri, sc.chunk_index, sc.content,
                 ts_rank_cd(setweight(to_tsvector('english', ds.name), 'A') || setweight(to_tsvector('english', sc.content), 'C'), plainto_tsquery('english', $1))::double precision AS score
          FROM source_chunks sc JOIN data_sources ds ON ds.id = sc.source_id JOIN knowledge_bases kb ON kb.id = sc.kb_id
-         WHERE to_tsvector('english', ds.name || ' ' || sc.content) @@ plainto_tsquery('english', $1) ${scopeSql}
+         WHERE (to_tsvector('english', ds.name) @@ plainto_tsquery('english', $1) OR to_tsvector('english', sc.content) @@ plainto_tsquery('english', $1)) ${scopeSql}
          ORDER BY score DESC, sc.chunk_index ASC LIMIT $${params.length}`,
         params,
       );

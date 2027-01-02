@@ -213,7 +213,7 @@ export function QaSessionSidebar(p: {
                           >
                             {s.title}
                           </span>
-                          {s.shareToken && (
+                          {(s.hasShareLink || s.shareToken) && (
                             <I.Link2
                               size={11}
                               className={`shrink-0 ${active ? "text-accent-foreground" : "text-muted-foreground"}`}

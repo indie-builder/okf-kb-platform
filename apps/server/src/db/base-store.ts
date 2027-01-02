@@ -39,7 +39,7 @@ const C = {
     "status syncRunId compileJobId evaluatedRevisionSha evalEvaluationRunId evalBenchmarkRunId generatedDomainCount generatedScenarioCount proposalCount errorMessage traceId updatedAt finishedAt",
   slog: "id connectionId kbId workspaceId status trigger syncMode itemsAdded itemsUpdated itemsDeleted itemsSkipped compileJobId driftIssueCount errorMessage traceId startedAt finishedAt",
   csess:
-    "id workspaceId actorKeyId actorUserId title activeProfile pinned shareToken shareExpiresAt messageCount lastMessageAt createdAt updatedAt",
+    "id workspaceId actorKeyId actorUserId title activeProfile pinned shareExpiresAt messageCount lastMessageAt createdAt updatedAt",
   cmsg: "id parentMessageId role plainText mode profileUsed inputTokens outputTokens latencyMs ttftMs aborted traceId createdAt",
   cfb: "id workspaceId sessionId messageId actorKeyId actorUserId rating comment targetKbId targetPage governanceStatus createdAt updatedAt",
   prop: "id kbId workspaceId path title summary status baseVersionHash proposedMarkdown diffText proposerUserId proposerEmail proposerKeyId proposerKind reviewerUserId reviewerEmail reviewNote appliedCommitSha candidateBranch candidateCommitSha candidateBaseSha rebasedFromSha reverifiedAt createdAt updatedAt reviewedAt",
@@ -85,7 +85,9 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     chunks: readonly T.SourceChunkRecord[],
     syncState?: { connectionId: string; markNeedsCompile?: boolean },
   ): Promise<void>;
-  abstract claimNextPendingCompileJob(): Promise<S.CompileJob | null>;
+  abstract claimNextPendingCompileJob(
+    leaseSec?: number,
+  ): Promise<T.ClaimedCompileJobRecord | null>;
   abstract replacePageSections(
     kbId: string,
     page: string,
@@ -331,8 +333,11 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     return m.userId;
   }
 
-  private csRow = (s: S.ChatSession) =>
-    this.pickRow(s, C.csess, { kb_ids_json: js(s.kbIds) });
+  private csRow = (s: S.ChatSession, shareTokenHash: string | null = null) =>
+    this.pickRow(s, C.csess, {
+      kb_ids_json: js(s.kbIds),
+      share_token_hash: shareTokenHash,
+    });
   private cmRow = (m: S.ChatMessage, sid: string) =>
     this.pickRow(m, C.cmsg, {
       session_id: sid,
@@ -343,7 +348,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   listWorkspaces() {
     return this.listBy(
       "workspaces",
-      "ORDER BY created_at ASC",
+      "ORDER BY created_at ASC, id ASC",
       [],
       M.mapWorkspace,
     );
@@ -411,11 +416,12 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
         : o?.sortBy === "name"
           ? "name"
           : "created_at";
+    const dir = o?.sortOrder === "asc" ? "ASC" : "DESC";
     return this.page(
       "users",
       q ? `(${this.ilike("email")} OR ${this.ilike("name")})` : "",
       q ? [this.likePat(q), this.likePat(q)] : [],
-      `${col} ${o?.sortOrder === "asc" ? "ASC" : "DESC"}`,
+      `${col} ${dir}, id ${dir}`,
       M.clampLimit(o?.limit),
       M.clampOffset(o?.offset),
       (r) => M.mapUser(r).user,
@@ -458,9 +464,11 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   }
   updateUserAdminSafe(id: string, p: P<"updateUserAdminSafe">[1]) {
     return this.inTx(async (tx) => {
-      const row = await tx.one("SELECT * FROM users WHERE id = ? LIMIT 1", [
-        id,
-      ]);
+      await tx.run("SELECT pg_advisory_xact_lock(7061503)");
+      const row = await tx.one(
+        "SELECT * FROM users WHERE id = ? LIMIT 1 FOR NO KEY UPDATE",
+        [id],
+      );
       if (!row) return null;
       const nextStatus = p.status ?? (String(row.status) as S.UserStatus);
       const nextRole =
@@ -481,15 +489,32 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       }
       if (nextStatus === "disabled" && row.status !== "disabled") {
         const owned = await tx.all<{ workspace_id: string }>(
-          "SELECT workspace_id FROM workspace_members WHERE user_id = ? AND role = 'owner'",
+          "SELECT workspace_id FROM workspace_members WHERE user_id = ? AND role = 'owner' ORDER BY workspace_id ASC",
           [id],
         );
-        for (const m of owned) {
-          await this.assertNotLastOwner(
-            tx,
-            m.workspace_id,
-            `Cannot disable user because they are the sole owner of workspace "${m.workspace_id}".`,
+        if (owned.length > 0) {
+          const wsIds = [...new Set(owned.map((m) => m.workspace_id))].sort();
+          await tx.all(
+            `SELECT id FROM workspaces WHERE id IN (${ph(wsIds.length)}) ORDER BY id ASC FOR NO KEY UPDATE`,
+            wsIds,
           );
+          const ownerCounts = await tx.all<{
+            workspace_id: string;
+            cnt: number | string;
+          }>(
+            `SELECT workspace_id, count(*) AS cnt FROM workspace_members WHERE workspace_id IN (${ph(wsIds.length)}) AND role = 'owner' GROUP BY workspace_id`,
+            wsIds,
+          );
+          const countByWs = new Map(
+            ownerCounts.map((r) => [r.workspace_id, Number(r.cnt ?? 0)]),
+          );
+          for (const wsId of wsIds) {
+            if ((countByWs.get(wsId) ?? 0) <= 1) {
+              throw conflict(
+                `Cannot disable user because they are the sole owner of workspace "${wsId}".`,
+              );
+            }
+          }
         }
       }
       const u = await tx.one(
@@ -595,7 +620,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   listUserSessions(userId: string) {
     return this.listBy(
       "sessions",
-      "WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY last_seen_at DESC",
+      "WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY last_seen_at DESC, id DESC LIMIT 200",
       [userId, new Date().toISOString()],
       M.mapSession,
     );
@@ -629,12 +654,16 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     ).length;
   }
   async pruneExpiredSessions(nowIso: string) {
-    return (
-      await this.queryAll(
-        "DELETE FROM sessions WHERE expires_at <= ? RETURNING id",
+    let total = 0;
+    while (true) {
+      const batch = await this.queryAll<{ id: string }>(
+        "DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE expires_at <= ? LIMIT 1000) RETURNING id",
         [nowIso],
-      )
-    ).length;
+      );
+      total += batch.length;
+      if (batch.length < 1000) break;
+    }
+    return total;
   }
 
   async createWorkspaceInvitation(rec: T.StoredWorkspaceInvitationRecord) {
@@ -651,7 +680,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   listWorkspaceInvitations(wsId: string, includeClosed = false) {
     return this.listBy(
       "workspace_invitations",
-      `WHERE workspace_id = ?${includeClosed ? "" : " AND accepted_at IS NULL AND revoked_at IS NULL"} ORDER BY created_at DESC`,
+      `WHERE workspace_id = ?${includeClosed ? "" : " AND accepted_at IS NULL AND revoked_at IS NULL"} ORDER BY created_at DESC, id DESC`,
       [wsId],
       (r) => M.mapInvitation(r).invitation,
     );
@@ -682,15 +711,10 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     const email = i.user.email.trim().toLowerCase();
     return this.inTx(async (tx) => {
       const inv = await tx.one(
-        "SELECT * FROM workspace_invitations WHERE id = ? LIMIT 1",
-        [i.invitationId],
+        "UPDATE workspace_invitations SET accepted_at = ? WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ? RETURNING *",
+        [i.acceptedAt, i.invitationId, i.acceptedAt],
       );
-      if (
-        !inv ||
-        inv.revoked_at ||
-        inv.accepted_at ||
-        Date.parse(String(inv.expires_at)) <= Date.now()
-      ) {
+      if (!inv) {
         throw conflict("Invitation is expired, revoked, or already accepted.");
       }
       const user: S.User = { ...i.user, email };
@@ -733,10 +757,6 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
         await this.ins("workspace_members", this.pickRow(member, C.mem), {
           tx,
         });
-      await tx.run(
-        "UPDATE workspace_invitations SET accepted_at = ? WHERE id = ?",
-        [i.acceptedAt, i.invitationId],
-      );
       const fresh = await tx.one("SELECT * FROM users WHERE id = ? LIMIT 1", [
         user.id,
       ]);
@@ -746,7 +766,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
 
   listWorkspaceMembers(wsId: string) {
     return this.all(
-      `${MEM_JOIN} WHERE wm.workspace_id = ? ORDER BY wm.created_at ASC`,
+      `${MEM_JOIN} WHERE wm.workspace_id = ? ORDER BY wm.created_at ASC, wm.id ASC`,
       [wsId],
       M.mapWorkspaceMember,
     );
@@ -816,8 +836,11 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     updatedAt: string,
   ) {
     return this.inTx(async (tx) => {
+      await tx.one("SELECT id FROM workspaces WHERE id = ? FOR NO KEY UPDATE", [
+        wsId,
+      ]);
       const cur = await tx.one(
-        "SELECT * FROM workspace_members WHERE workspace_id = ? AND id = ? LIMIT 1",
+        "SELECT * FROM workspace_members WHERE workspace_id = ? AND id = ? LIMIT 1 FOR UPDATE",
         [wsId, id],
       );
       if (!cur) return null;
@@ -856,8 +879,11 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   }
   deleteWorkspaceMemberSafe(wsId: string, id: string) {
     return this.inTx(async (tx) => {
+      await tx.one("SELECT id FROM workspaces WHERE id = ? FOR NO KEY UPDATE", [
+        wsId,
+      ]);
       const cur = await tx.one(
-        "SELECT * FROM workspace_members WHERE workspace_id = ? AND id = ? LIMIT 1",
+        "SELECT * FROM workspace_members WHERE workspace_id = ? AND id = ? LIMIT 1 FOR UPDATE",
         [wsId, id],
       );
       if (!cur) return false;
@@ -885,17 +911,18 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     updatedAt: string,
   ) {
     return this.inTx(async (tx) => {
-      const from = await tx.one(
-        "SELECT * FROM workspace_members WHERE workspace_id = ? AND id = ? LIMIT 1",
-        [wsId, fromId],
+      await tx.one("SELECT id FROM workspaces WHERE id = ? FOR NO KEY UPDATE", [
+        wsId,
+      ]);
+      const pair = await tx.all(
+        "SELECT * FROM workspace_members WHERE workspace_id = ? AND id IN (?, ?) ORDER BY id ASC FOR UPDATE",
+        [wsId, fromId, targetId],
       );
+      const from = pair.find((r) => r.id === fromId);
       if (!from) throw notFound(`Member "${fromId}" not found.`);
       if (from.role !== "owner")
         throw forbidden("Only an existing owner can transfer ownership.");
-      const target = await tx.one(
-        "SELECT * FROM workspace_members WHERE workspace_id = ? AND id = ? LIMIT 1",
-        [wsId, targetId],
-      );
+      const target = pair.find((r) => r.id === targetId);
       if (!target) throw notFound(`Member "${targetId}" not found.`);
       if (from.id === target.id)
         throw conflict("Target member is already the current owner.");
@@ -915,7 +942,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       );
       return (
         await tx.all(
-          `${MEM_JOIN} WHERE wm.workspace_id = ? ORDER BY wm.created_at ASC`,
+          `${MEM_JOIN} WHERE wm.workspace_id = ? ORDER BY wm.created_at ASC, wm.id ASC`,
           [wsId],
         )
       ).map(M.mapWorkspaceMember);
@@ -925,7 +952,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   listApiKeys(wsId: string) {
     return this.listBy(
       "api_keys",
-      "WHERE workspace_id = ? AND revoked_at IS NULL ORDER BY created_at DESC",
+      "WHERE workspace_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, id DESC",
       [wsId],
       (r) => M.mapApiKey(r).apiKey,
     );
@@ -963,7 +990,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   listKnowledgeBases(wsId?: string) {
     return this.listBy(
       "knowledge_bases",
-      `${wsId ? "WHERE workspace_id = ? " : ""}ORDER BY created_at DESC`,
+      `${wsId ? "WHERE workspace_id = ? " : ""}ORDER BY created_at DESC, id DESC`,
       wsId ? [wsId] : [],
       M.mapKnowledgeBase,
     );
@@ -1085,6 +1112,41 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
         [kbId],
       ),
     );
+  }
+  async getKbSourcesDigests(kbIds: readonly string[]) {
+    const out = new Map<string, string>();
+    const unique = [...new Set(kbIds)];
+    if (unique.length === 0) return out;
+    const rows = await this.queryAll(
+      `SELECT kb_id, id, content_hash, updated_at FROM data_sources WHERE kb_id IN (${ph(unique.length)}) ORDER BY kb_id ASC, id ASC`,
+      unique,
+    );
+    const byKb = new Map<string, DbRow[]>();
+    for (const r of rows) {
+      const kbId = String(r.kb_id);
+      const list = byKb.get(kbId) ?? [];
+      list.push(r);
+      byKb.set(kbId, list);
+    }
+    for (const kbId of unique) {
+      out.set(kbId, M.computeSourcesDigest(byKb.get(kbId) ?? []));
+    }
+    return out;
+  }
+  async listDataSourcesByKbs(kbIds: readonly string[]) {
+    const out = new Map<string, S.DataSource[]>();
+    const unique = [...new Set(kbIds)];
+    if (unique.length === 0) return out;
+    for (const kbId of unique) out.set(kbId, []);
+    const rows = await this.queryAll(
+      `SELECT * FROM data_sources WHERE kb_id IN (${ph(unique.length)}) ORDER BY kb_id ASC, created_at DESC, id DESC`,
+      unique,
+    );
+    for (const r of rows) {
+      const mapped = M.mapDataSource(r);
+      out.get(mapped.kbId)?.push(mapped);
+    }
+    return out;
   }
   getDataSource(kbId: string, id: string) {
     return this.by(
@@ -1389,6 +1451,42 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     });
     return j;
   }
+  updateCompileJobFenced(j: S.CompileJob, claimToken: string, leaseSec = 900) {
+    const safeLeaseSec = Math.max(60, Math.min(86_400, Math.trunc(leaseSec)));
+    return this.retBool(
+      `UPDATE compile_jobs
+       SET status = ?,
+           progress = ?,
+           total_pages = ?,
+           completed_pages = ?,
+           current_step = ?,
+           message = ?,
+           error = ?,
+           started_at = ?,
+           finished_at = ?,
+           locked_until = now() + (?::integer * interval '1 second'),
+           updated_at = ?
+       WHERE id = ?
+         AND claim_token = ?
+         AND status IN ('running', 'planning', 'generating', 'finalizing')
+       RETURNING id`,
+      [
+        j.status,
+        j.progress,
+        j.totalPages ?? null,
+        j.completedPages ?? null,
+        j.currentStep ?? null,
+        j.message ?? null,
+        j.error ?? null,
+        j.startedAt ?? null,
+        j.finishedAt ?? null,
+        safeLeaseSec,
+        j.updatedAt,
+        j.id,
+        claimToken,
+      ],
+    );
+  }
   createCompileJobWithOptions(
     job: S.CompileJob,
     options: T.CompileJobOptions,
@@ -1459,13 +1557,50 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     workspaceId?: string,
     opId?: string,
     opMutator?: (op: S.ProvisioningOperation) => S.ProvisioningOperation | null,
+    claimToken?: string,
   ) {
     return this.inTx(async (tx) => {
-      await this.ins("compile_jobs", this.pickRow(job, C.job), {
-        conflict: "id",
-        noUp: ["kb_id", "workspace_id", "type", "created_at"],
-        tx,
-      });
+      if (claimToken) {
+        const fenced = await tx.all<{ id: string }>(
+          `UPDATE compile_jobs
+           SET status = ?,
+               progress = ?,
+               total_pages = ?,
+               completed_pages = ?,
+               current_step = ?,
+               message = ?,
+               error = ?,
+               started_at = ?,
+               finished_at = ?,
+               locked_until = NULL,
+               updated_at = ?
+           WHERE id = ?
+             AND claim_token = ?
+             AND status IN ('running', 'planning', 'generating', 'finalizing')
+           RETURNING id`,
+          [
+            job.status,
+            job.progress,
+            job.totalPages ?? null,
+            job.completedPages ?? null,
+            job.currentStep ?? null,
+            job.message ?? null,
+            job.error ?? null,
+            job.startedAt ?? null,
+            job.finishedAt ?? null,
+            job.updatedAt,
+            job.id,
+            claimToken,
+          ],
+        );
+        if (fenced.length === 0) return null;
+      } else {
+        await this.ins("compile_jobs", this.pickRow(job, C.job), {
+          conflict: "id",
+          noUp: ["kb_id", "workspace_id", "type", "created_at"],
+          tx,
+        });
+      }
       if (!workspaceId || !opId || !opMutator) return null;
       const row = await tx.one(
         "SELECT * FROM sync_provisioning_operations WHERE workspace_id = ? AND id = ? LIMIT 1 FOR UPDATE",
@@ -1513,7 +1648,18 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     const recoveredJobs = await this.inTx(async (tx) => {
       const now = new Date().toISOString();
       const recovered = await tx.all<{ id: string }>(
-        "UPDATE compile_jobs SET status = 'failed', error = ?, finished_at = ?, updated_at = ? WHERE status IN ('running', 'planning', 'generating', 'finalizing') AND updated_at < ? RETURNING id",
+        `UPDATE compile_jobs
+         SET status = 'failed',
+             error = ?,
+             finished_at = ?,
+             locked_until = NULL,
+             updated_at = ?
+         WHERE status IN ('running', 'planning', 'generating', 'finalizing')
+           AND (
+             (locked_until IS NOT NULL AND locked_until <= now())
+             OR (locked_until IS NULL AND updated_at < ?)
+           )
+         RETURNING id`,
         [errorMessage, now, now, staleBeforeIso],
       );
       const recoveredIds = new Set(recovered.map((r) => r.id));
@@ -1629,16 +1775,13 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
         `sync:conn:${connectionId}`,
         () =>
           this.inTx(async (tx) => {
+            if (logIds.length === 0) return 0;
             const now = new Date().toISOString();
-            let count = 0;
-            for (const logId of logIds) {
-              const updated = await tx.all<{ id: string }>(
-                "UPDATE sync_run_logs SET status = 'failed', error_message = ?, finished_at = ? WHERE id = ? AND status = 'running' RETURNING id",
-                [errorMessage, now, logId],
-              );
-              count += updated.length;
-            }
-            return count;
+            const updated = await tx.all<{ id: string }>(
+              `UPDATE sync_run_logs SET status = 'failed', error_message = ?, finished_at = ? WHERE id IN (${ph(logIds.length)}) AND status = 'running' RETURNING id`,
+              [errorMessage, now, ...logIds],
+            );
+            return updated.length;
           }),
       );
       if (locked.acquired) recoveredLogs += locked.value;
@@ -2018,8 +2161,8 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     return this.upd(
       "sync_provisioning_operations",
       this.pickRow(op, C.provOpUpd, { stages_json: js(op.stages) }),
-      "id = ?",
-      [op.id],
+      "workspace_id = ? AND id = ?",
+      [op.workspaceId, op.id],
       { jb: ["stages_json"] },
     );
   }
@@ -2486,8 +2629,8 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
         l,
         "status itemsAdded itemsUpdated itemsDeleted itemsSkipped compileJobId driftIssueCount errorMessage finishedAt",
       ),
-      "id = ?",
-      [l.id],
+      "workspace_id = ? AND id = ?",
+      [l.workspaceId, l.id],
     );
     return l;
   }
@@ -2534,7 +2677,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       "chat_sessions",
       conds.join(" AND "),
       p,
-      "pinned DESC, COALESCE(last_message_at, updated_at) DESC, created_at DESC",
+      "pinned DESC, COALESCE(last_message_at, updated_at) DESC, created_at DESC, id DESC",
       M.clampLimit(o.limit),
       M.clampOffset(o.offset),
       M.mapChatSession,
@@ -2543,29 +2686,41 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   getChatSession(id: string) {
     return this.by("chat_sessions", "id = ?", [id], M.mapChatSession);
   }
-  getChatSessionByShareToken(tok: string) {
-    return this.by("chat_sessions", "share_token = ?", [tok], M.mapChatSession);
+  getChatSessionByShareTokenHash(tokHash: string) {
+    return this.by(
+      "chat_sessions",
+      "share_token_hash = ?",
+      [tokHash],
+      M.mapChatSession,
+    );
   }
   async createChatSession(s: S.ChatSession) {
-    await this.ins("chat_sessions", this.csRow(s), { jb: ["kb_ids_json"] });
+    await this.ins("chat_sessions", this.csRow(s, null), {
+      jb: ["kb_ids_json"],
+    });
     return s;
   }
   async updateChatSession(id: string, patch: P<"updateChatSession">[1]) {
-    const cur = await this.getChatSession(id);
-    if (!cur) return null;
-    const next: S.ChatSession = { ...cur, ...M.pickDefined(patch) };
-    await this.upd(
-      "chat_sessions",
-      this.pickRow(
-        next,
-        "title pinned activeProfile shareToken shareExpiresAt messageCount lastMessageAt updatedAt",
-        { kb_ids_json: js(next.kbIds) },
-      ),
-      "id = ?",
-      [id],
-      { jb: ["kb_ids_json"] },
-    );
-    return next;
+    const cols: Record<string, SqlParam | undefined> = {
+      updated_at: patch.updatedAt,
+    };
+    if (patch.title !== undefined) cols.title = patch.title;
+    if (patch.pinned !== undefined) cols.pinned = patch.pinned;
+    if (patch.kbIds !== undefined) cols.kb_ids_json = js(patch.kbIds);
+    if (patch.activeProfile !== undefined)
+      cols.active_profile = patch.activeProfile;
+    if (patch.shareTokenHash !== undefined)
+      cols.share_token_hash = patch.shareTokenHash;
+    if (patch.shareExpiresAt !== undefined)
+      cols.share_expires_at = patch.shareExpiresAt;
+    if (patch.messageCount !== undefined)
+      cols.message_count = patch.messageCount;
+    if (patch.lastMessageAt !== undefined)
+      cols.last_message_at = patch.lastMessageAt;
+    const row = await this.updRet("chat_sessions", cols, "id = ?", [id], {
+      jb: ["kb_ids_json"],
+    });
+    return row ? M.mapChatSession(row) : null;
   }
   deleteChatSession(id: string) {
     return this.del("chat_sessions", "id = ?", [id]);
@@ -2618,88 +2773,132 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   async importChatSessions(
     entries: Array<{ session: S.ChatSession; messages: S.ChatMessage[] }>,
   ) {
+    if (entries.length === 0) return { imported: [], skippedCount: 0 };
     const imported: S.ChatSession[] = [];
     let skippedCount = 0;
     await this.inTx(async (tx) => {
+      const ids = [...new Set(entries.map((e) => e.session.id))];
+      const existingRows = await tx.all<{ id: string }>(
+        `SELECT id FROM chat_sessions WHERE id IN (${ph(ids.length)})`,
+        ids,
+      );
+      const seen = new Set(existingRows.map((r) => r.id));
+      const newSessions: S.ChatSession[] = [];
+      const newMessages: Array<{ msg: S.ChatMessage; sid: string }> = [];
       for (const e of entries) {
-        if (
-          await tx.one("SELECT id FROM chat_sessions WHERE id = ? LIMIT 1", [
-            e.session.id,
-          ])
-        ) {
+        if (seen.has(e.session.id)) {
           skippedCount += 1;
           continue;
         }
+        seen.add(e.session.id);
         const stored: S.ChatSession = {
           ...e.session,
+          hasShareLink: false,
+          shareToken: null,
           messageCount: e.messages.length,
           lastMessageAt:
             e.messages.at(-1)?.createdAt ?? e.session.lastMessageAt ?? null,
         };
-        await this.ins("chat_sessions", this.csRow(stored), {
-          jb: ["kb_ids_json"],
-          tx,
-        });
+        newSessions.push(stored);
         for (const msg of e.messages) {
-          await this.ins("chat_messages", this.cmRow(msg, stored.id), {
-            jb: ["parts_json", "citations_json"],
-            tx,
-          });
+          newMessages.push({ msg, sid: stored.id });
         }
         imported.push(stored);
+      }
+      for (let i = 0; i < newSessions.length; i += 200) {
+        const batch = newSessions.slice(i, i + 200);
+        const sample = this.csRow(batch[0]!, null);
+        const cols = Object.keys(sample);
+        const tuple = `(${cols.map((c) => (c === "kb_ids_json" ? "?::text::jsonb" : "?")).join(", ")})`;
+        const params: SqlParam[] = [];
+        for (const s of batch) {
+          const row = this.csRow(s, null);
+          for (const c of cols) params.push(row[c]!);
+        }
+        await tx.run(
+          `INSERT INTO chat_sessions (${cols.join(", ")}) VALUES ${batch.map(() => tuple).join(", ")}`,
+          params,
+        );
+      }
+      for (let i = 0; i < newMessages.length; i += 200) {
+        const batch = newMessages.slice(i, i + 200);
+        const sample = this.cmRow(batch[0]!.msg, batch[0]!.sid);
+        const cols = Object.keys(sample);
+        const jbs = new Set(["parts_json", "citations_json"]);
+        const tuple = `(${cols.map((c) => (jbs.has(c) ? "?::text::jsonb" : "?")).join(", ")})`;
+        const params: SqlParam[] = [];
+        for (const { msg, sid } of batch) {
+          const row = this.cmRow(msg, sid);
+          for (const c of cols) params.push(row[c]!);
+        }
+        await tx.run(
+          `INSERT INTO chat_messages (${cols.join(", ")}) VALUES ${batch.map(() => tuple).join(", ")}`,
+          params,
+        );
       }
     });
     return { imported, skippedCount };
   }
 
   async upsertChatFeedback(fb: S.ChatFeedback) {
-    const actor = fb.actorUserId
-      ? "actor_user_id = ?"
-      : fb.actorKeyId
-        ? "actor_key_id = ?"
-        : "actor_user_id IS NULL AND actor_key_id IS NULL";
-    const cur = await this.queryOne(
-      `SELECT * FROM chat_feedback WHERE message_id = ? AND ${actor} LIMIT 1`,
-      fb.actorUserId
-        ? [fb.messageId, fb.actorUserId]
-        : fb.actorKeyId
-          ? [fb.messageId, fb.actorKeyId]
-          : [fb.messageId],
-    );
     const updatedAt = fb.updatedAt ?? fb.createdAt;
-    if (cur) {
-      const next: S.ChatFeedback = {
-        ...M.mapChatFeedback(cur),
-        rating: fb.rating,
-        tags: fb.tags,
-        comment: fb.comment ?? null,
-        targetKbId: fb.targetKbId ?? null,
-        targetPage: fb.targetPage ?? null,
-        governanceStatus: fb.governanceStatus,
-        updatedAt,
-      };
-      await this.upd(
-        "chat_feedback",
-        this.pickRow(
-          next,
-          "rating comment targetKbId targetPage governanceStatus updatedAt",
-          { tags_json: js(next.tags) },
-        ),
-        "id = ?",
-        [String(cur.id)],
-        { jb: ["tags_json"] },
+    const rowData = this.pickRow(fb, C.cfb, {
+      tags_json: js(fb.tags),
+      updated_at: updatedAt,
+    });
+    const cols = Object.keys(rowData);
+    const vals = cols.map((c) => (c === "tags_json" ? "?::text::jsonb" : "?"));
+    const params = cols.map((c) => rowData[c]!);
+    const conflictTarget = fb.actorUserId
+      ? "(message_id, actor_user_id) WHERE actor_user_id IS NOT NULL"
+      : fb.actorKeyId
+        ? "(message_id, actor_key_id) WHERE actor_key_id IS NOT NULL AND actor_user_id IS NULL"
+        : null;
+    if (conflictTarget) {
+      const saved = await this.queryOne(
+        `INSERT INTO chat_feedback (${cols.join(", ")}) VALUES (${vals.join(", ")})
+         ON CONFLICT ${conflictTarget} DO UPDATE SET
+           rating = excluded.rating,
+           tags_json = excluded.tags_json,
+           comment = excluded.comment,
+           target_kb_id = excluded.target_kb_id,
+           target_page = excluded.target_page,
+           governance_status = excluded.governance_status,
+           updated_at = excluded.updated_at
+         RETURNING *`,
+        params,
       );
-      return next;
+      return saved ? M.mapChatFeedback(saved) : { ...fb, updatedAt };
     }
-    await this.ins(
-      "chat_feedback",
-      this.pickRow(fb, C.cfb, {
-        tags_json: js(fb.tags),
-        updated_at: updatedAt,
-      }),
-      { jb: ["tags_json"] },
-    );
-    return { ...fb, updatedAt };
+    return this.inTx(async (tx) => {
+      await tx.run("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", [
+        `chat-fb:${fb.messageId}`,
+      ]);
+      const cur = await tx.one(
+        "SELECT * FROM chat_feedback WHERE message_id = ? AND actor_user_id IS NULL AND actor_key_id IS NULL LIMIT 1",
+        [fb.messageId],
+      );
+      if (cur) {
+        const saved = await this.updRet(
+          "chat_feedback",
+          {
+            rating: fb.rating,
+            tags_json: js(fb.tags),
+            comment: fb.comment ?? null,
+            target_kb_id: fb.targetKbId ?? null,
+            target_page: fb.targetPage ?? null,
+            governance_status: fb.governanceStatus,
+            updated_at: updatedAt,
+          },
+          "id = ?",
+          [String(cur.id)],
+          { jb: ["tags_json"], tx },
+        );
+        return saved ? M.mapChatFeedback(saved) : { ...fb, updatedAt };
+      }
+      await this.ins("chat_feedback", rowData, { jb: ["tags_json"], tx });
+      return { ...fb, updatedAt };
+    });
   }
   getChatFeedbackById(id: string) {
     return this.by("chat_feedback", "id = ?", [id], M.mapChatFeedback);
@@ -2750,31 +2949,18 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     id: string,
     patch: P<"updateChatFeedbackGovernance">[2],
   ) {
-    const cur = await this.queryOne(
-      "SELECT * FROM chat_feedback WHERE id = ? AND target_kb_id = ? LIMIT 1",
+    const cols: Record<string, SqlParam | undefined> = {
+      governance_status: patch.governanceStatus,
+      updated_at: patch.updatedAt,
+    };
+    if (patch.comment !== undefined) cols.comment = patch.comment;
+    const row = await this.updRet(
+      "chat_feedback",
+      cols,
+      "id = ? AND target_kb_id = ?",
       [id, kbId],
     );
-    if (!cur) return null;
-    const comment =
-      patch.comment !== undefined
-        ? patch.comment
-        : ((cur.comment as string | null) ?? null);
-    await this.upd(
-      "chat_feedback",
-      {
-        governance_status: patch.governanceStatus,
-        comment,
-        updated_at: patch.updatedAt,
-      },
-      "id = ?",
-      [id],
-    );
-    return M.mapChatFeedback({
-      ...cur,
-      governance_status: patch.governanceStatus,
-      comment,
-      updated_at: patch.updatedAt,
-    });
+    return row ? M.mapChatFeedback(row) : null;
   }
 
   async createKbProposal(
@@ -3015,6 +3201,92 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       },
     );
     return ledger;
+  }
+  openVerificationLedgerAtomic(
+    kbId: string,
+    taskKey: string,
+    buildNew: () => S.VerificationLedger,
+    updateExisting?: (
+      existing: S.VerificationLedger,
+    ) => S.VerificationLedger | null,
+  ) {
+    return this.inTx(async (tx) => {
+      const fresh = buildNew();
+      const inserted = await tx.one(
+        `INSERT INTO verification_ledgers (
+           id, kb_id, workspace_id, task_key, scenario_path,
+           status, actor, ledger_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?::text::jsonb, ?, ?)
+         ON CONFLICT (kb_id, task_key) WHERE status = 'open' DO NOTHING
+         RETURNING *`,
+        [
+          fresh.id,
+          fresh.kbId,
+          fresh.workspaceId,
+          fresh.taskKey,
+          fresh.scenarioPath ?? null,
+          fresh.status,
+          fresh.actor,
+          js(fresh),
+          fresh.createdAt,
+          fresh.updatedAt,
+        ],
+      );
+      if (inserted) return M.mapVerificationLedger(inserted);
+      const curRow = await tx.one(
+        "SELECT * FROM verification_ledgers WHERE kb_id = ? AND task_key = ? AND status = 'open' ORDER BY updated_at DESC, id DESC LIMIT 1 FOR UPDATE",
+        [kbId, taskKey],
+      );
+      if (!curRow) return fresh;
+      const existing = M.mapVerificationLedger(curRow);
+      const next = updateExisting?.(existing);
+      if (!next) return existing;
+      const updated = await this.updRet(
+        "verification_ledgers",
+        {
+          scenario_path: next.scenarioPath ?? null,
+          status: next.status,
+          ledger_json: js(next),
+          updated_at: next.updatedAt,
+        },
+        "kb_id = ? AND id = ?",
+        [kbId, existing.id],
+        { jb: ["ledger_json"], tx },
+      );
+      return updated ? M.mapVerificationLedger(updated) : next;
+    });
+  }
+  updateVerificationLedgerAtomic<R>(
+    kbId: string,
+    ledgerId: string,
+    mutator: (
+      current: S.VerificationLedger,
+    ) =>
+      | Promise<{ ledger: S.VerificationLedger; result: R }>
+      | { ledger: S.VerificationLedger; result: R },
+  ) {
+    return this.inTx(async (tx) => {
+      const row = await tx.one(
+        "SELECT * FROM verification_ledgers WHERE kb_id = ? AND id = ? LIMIT 1 FOR UPDATE",
+        [kbId, ledgerId],
+      );
+      if (!row) return null;
+      const current = M.mapVerificationLedger(row);
+      const { ledger, result } = await mutator(current);
+      await this.upd(
+        "verification_ledgers",
+        {
+          scenario_path: ledger.scenarioPath ?? null,
+          status: ledger.status,
+          ledger_json: js(ledger),
+          updated_at: ledger.updatedAt,
+        },
+        "kb_id = ? AND id = ?",
+        [kbId, ledgerId],
+        { jb: ["ledger_json"], tx },
+      );
+      return result;
+    });
   }
   getVerificationLedger(kbId: string, id: string) {
     return this.by(
@@ -3377,6 +3649,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
         similar_questions_json: js(f.similarQuestions),
         tags_json: js(f.tags),
       }),
+      { jb: ["similar_questions_json", "tags_json"] },
     );
     return (await this.getKbFaq(f.kbId, f.id)) ?? f;
   }
@@ -3397,10 +3670,10 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       vals,
       [
         "question",
-        "similar_questions_json",
+        "similar_questions_json::text",
         "answer",
-        "tags_json",
-        "source_page",
+        "tags_json::text",
+        "coalesce(source_page, '')",
       ],
       p.q,
     );
@@ -3415,8 +3688,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     );
   }
   async updateKbFaq(kbId: string, id: string, patch: Partial<S.KbFaq>) {
-    if (!(await this.getKbFaq(kbId, id))) return null;
-    await this.upd(
+    const row = await this.updRet(
       "kb_faqs",
       {
         updated_at: patch.updatedAt ?? new Date().toISOString(),
@@ -3438,8 +3710,9 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       },
       "kb_id = ? AND id = ?",
       [kbId, id],
+      { jb: ["similar_questions_json", "tags_json"] },
     );
-    return this.getKbFaq(kbId, id);
+    return row ? M.mapKbFaq(row) : null;
   }
   deleteKbFaq(kbId: string, id: string) {
     return this.del("kb_faqs", "kb_id = ? AND id = ?", [kbId, id]);
@@ -3463,21 +3736,25 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   recordUsageEvent(e: T.UsageEventRecord) {
     const inp = Math.max(0, Math.trunc(e.inputTokens));
     const out = Math.max(0, Math.trunc(e.outputTokens));
-    return this.ins("usage_events", {
-      id: e.id,
-      workspace_id: e.workspaceId,
-      kb_id: e.kbId ?? null,
-      kind: e.kind,
-      model: e.model ?? null,
-      input_tokens: inp,
-      output_tokens: out,
-      total_tokens:
-        e.totalTokens !== undefined
-          ? Math.max(0, Math.trunc(e.totalTokens))
-          : inp + out,
-      metadata_json: js(e.metadata ?? {}),
-      created_at: e.createdAt,
-    });
+    return this.ins(
+      "usage_events",
+      {
+        id: e.id,
+        workspace_id: e.workspaceId,
+        kb_id: e.kbId ?? null,
+        kind: e.kind,
+        model: e.model ?? null,
+        input_tokens: inp,
+        output_tokens: out,
+        total_tokens:
+          e.totalTokens !== undefined
+            ? Math.max(0, Math.trunc(e.totalTokens))
+            : inp + out,
+        metadata_json: js(e.metadata ?? {}),
+        created_at: e.createdAt,
+      },
+      { jb: ["metadata_json"] },
+    );
   }
   async getWorkspaceUsageSummary(p: P<"getWorkspaceUsageSummary">[0]) {
     const [kindRows, kbRows] = await Promise.all([
@@ -3491,6 +3768,114 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       ),
     ]);
     return M.buildWorkspaceUsageSummary(p, kindRows, kbRows);
+  }
+  checkWorkspaceTokenQuotaSerialized(
+    p: P<"checkWorkspaceTokenQuotaSerialized">[0],
+  ) {
+    return this.inTx(async (tx) => {
+      await tx.run("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", [
+        `ws-quota:${p.workspaceId}`,
+      ]);
+      const kindRows = await tx.all(
+        "SELECT kind, count(*) AS count, coalesce(sum(input_tokens), 0) AS input_tokens, coalesce(sum(output_tokens), 0) AS output_tokens, coalesce(sum(total_tokens), 0) AS total_tokens FROM usage_events WHERE workspace_id = ? AND created_at >= ? GROUP BY kind",
+        [p.workspaceId, p.sinceIso],
+      );
+      const kbRows = await tx.all(
+        "SELECT kb_id, count(*) AS total_events, coalesce(sum(total_tokens), 0) AS total_tokens FROM usage_events WHERE workspace_id = ? AND created_at >= ? AND kb_id IS NOT NULL GROUP BY kb_id ORDER BY coalesce(sum(total_tokens), 0) DESC, kb_id ASC",
+        [p.workspaceId, p.sinceIso],
+      );
+      return M.buildWorkspaceUsageSummary(p, kindRows, kbRows);
+    });
+  }
+
+  claimIdempotencyKey(p: P<"claimIdempotencyKey">[0]) {
+    const safeLock = Math.max(5, Math.min(300, Math.trunc(p.lockSec)));
+    const safeTtl = Math.max(10, Math.min(86_400 * 7, Math.trunc(p.ttlSec)));
+    return this.inTx(async (tx): Promise<T.IdempotencyClaimResult> => {
+      await tx.run(
+        "DELETE FROM idempotency_keys WHERE scope = ? AND path = ? AND idempotency_key = ? AND expires_at <= now()",
+        [p.scope, p.path, p.key],
+      );
+      const inserted = await tx.one(
+        `INSERT INTO idempotency_keys (
+           scope, path, idempotency_key, fingerprint,
+           locked_until, expires_at
+         ) VALUES (
+           ?, ?, ?, ?,
+           now() + (?::integer * interval '1 second'),
+           now() + (?::integer * interval '1 second')
+         )
+         ON CONFLICT (scope, path, idempotency_key) DO NOTHING
+         RETURNING idempotency_key`,
+        [p.scope, p.path, p.key, p.fingerprint, safeLock, safeTtl],
+      );
+      if (inserted) return { state: "claimed" };
+      const existing = await tx.one<{
+        fingerprint: string;
+        status: number | null;
+        content_type: string | null;
+        response_body: string | null;
+        lock_expired: boolean;
+      }>(
+        `SELECT fingerprint, status, content_type, response_body,
+                (locked_until <= now()) AS lock_expired
+         FROM idempotency_keys
+         WHERE scope = ? AND path = ? AND idempotency_key = ?
+         FOR UPDATE`,
+        [p.scope, p.path, p.key],
+      );
+      if (!existing) return { state: "in_progress" };
+      if (existing.fingerprint !== p.fingerprint) {
+        return { state: "conflict" };
+      }
+      if (existing.status !== null) {
+        return {
+          state: "replay",
+          status: Number(existing.status),
+          contentType: existing.content_type ?? "application/json",
+          body: existing.response_body ?? "",
+        };
+      }
+      if (existing.lock_expired) {
+        await tx.run(
+          `UPDATE idempotency_keys
+           SET locked_until = now() + (?::integer * interval '1 second'),
+               expires_at = now() + (?::integer * interval '1 second')
+           WHERE scope = ? AND path = ? AND idempotency_key = ? AND status IS NULL`,
+          [safeLock, safeTtl, p.scope, p.path, p.key],
+        );
+        return { state: "claimed" };
+      }
+      return { state: "in_progress" };
+    });
+  }
+  async completeIdempotencyKey(p: P<"completeIdempotencyKey">[0]) {
+    const safeTtl = Math.max(10, Math.min(86_400 * 7, Math.trunc(p.ttlSec)));
+    await this.execSql(
+      `UPDATE idempotency_keys
+       SET status = ?,
+           content_type = ?,
+           response_body = ?,
+           locked_until = now(),
+           expires_at = now() + (?::integer * interval '1 second')
+       WHERE scope = ? AND path = ? AND idempotency_key = ? AND fingerprint = ?`,
+      [
+        p.status,
+        p.contentType,
+        p.body,
+        safeTtl,
+        p.scope,
+        p.path,
+        p.key,
+        p.fingerprint,
+      ],
+    );
+  }
+  async releaseIdempotencyKey(p: P<"releaseIdempotencyKey">[0]) {
+    await this.execSql(
+      "DELETE FROM idempotency_keys WHERE scope = ? AND path = ? AND idempotency_key = ? AND fingerprint = ? AND status IS NULL",
+      [p.scope, p.path, p.key, p.fingerprint],
+    );
   }
 
   recordComputationReceiptImmutable(receipt: S.ComputationReceiptRecord) {

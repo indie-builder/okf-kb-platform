@@ -9,6 +9,7 @@ import {
   pgTable,
   primaryKey,
   text,
+  timestamp,
   unique,
   uniqueIndex as uix,
 } from "drizzle-orm/pg-core";
@@ -199,11 +200,21 @@ export const compileJobs = pgTable(
     error: text("error"),
     startedAt: text("started_at"),
     finishedAt: text("finished_at"),
+    claimToken: text("claim_token"),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    attempts: int0("attempts"),
+    maxAttempts: integer("max_attempts").notNull().default(3),
     ...ts(),
   },
   (t) => [
     ix("idx_compile_jobs_status_created").on(t.status, t.createdAt),
     ix("idx_compile_jobs_kb_created").on(t.kbId, t.createdAt),
+    ix("idx_compile_jobs_ws_kb_created").on(
+      t.workspaceId,
+      t.kbId,
+      t.createdAt.desc(),
+      t.id.desc(),
+    ),
   ],
 );
 
@@ -241,9 +252,9 @@ export const pageClaims = pgTable(
 export const wikiSections = pgTable(
   "wiki_sections",
   {
-    id: bigserial("id", { mode: "number" }).primaryKey(),
+    id: bigserial("id", { mode: "bigint" }).primaryKey(),
     kbId: kbFk(),
-    workspaceId: req("workspace_id"),
+    workspaceId: wsFk(),
     page: req("page"),
     section: req("section"),
     ref: req("ref"),
@@ -269,7 +280,7 @@ export const auditLogs = pgTable(
   "audit_logs",
   {
     id: pk(),
-    workspaceId: wsFk(),
+    workspaceId: req("workspace_id"),
     actorKeyId: text("actor_key_id"),
     actorUserId: text("actor_user_id"),
     actorEmail: text("actor_email"),
@@ -414,7 +425,7 @@ export const chatSessions = pgTable(
     kbIdsJson: jbArr<string>("kb_ids_json"),
     activeProfile: req("active_profile").default("cross-kb"),
     pinned: boolF("pinned"),
-    shareToken: text("share_token").unique(),
+    shareTokenHash: text("share_token_hash"),
     shareExpiresAt: text("share_expires_at"),
     messageCount: int0("message_count"),
     lastMessageAt: text("last_message_at"),
@@ -640,10 +651,10 @@ export const kbFaqs = pgTable(
     kbId: kbFk(),
     workspaceId: wsFk(),
     question: req("question"),
-    similarQuestionsJson: req("similar_questions_json").default("[]"),
+    similarQuestionsJson: jbArr<string>("similar_questions_json"),
     answer: req("answer"),
     sourcePage: text("source_page"),
-    tagsJson: req("tags_json").default("[]"),
+    tagsJson: jbArr<string>("tags_json"),
     enabled: boolean("enabled").notNull().default(true),
     hitCount: int0("hit_count"),
     createdBy: text("created_by"),
@@ -656,14 +667,14 @@ export const usageEvents = pgTable(
   "usage_events",
   {
     id: pk(),
-    workspaceId: wsFk(),
+    workspaceId: req("workspace_id"),
     kbId: text("kb_id"),
     kind: req("kind"),
     model: text("model"),
     inputTokens: int0("input_tokens"),
     outputTokens: int0("output_tokens"),
     totalTokens: int0("total_tokens"),
-    metadataJson: req("metadata_json").default("{}"),
+    metadataJson: jbRec("metadata_json"),
     createdAt: req("created_at"),
   },
   (t) => [
@@ -676,8 +687,8 @@ export const attestedComputationReceipts = pgTable(
   "attested_computation_receipts",
   {
     id: pk(),
-    workspaceId: wsFk(),
-    kbId: kbFk(),
+    workspaceId: req("workspace_id").references(() => workspaces.id, RES),
+    kbId: req("kb_id").references(() => knowledgeBases.id, RES),
     runtime: req("runtime"),
     jobId: req("job_id"),
     pagePath: text("page_path"),
@@ -709,8 +720,8 @@ export const attestedComputationApprovals = pgTable(
   "attested_computation_approvals",
   {
     id: pk(),
-    workspaceId: wsFk(),
-    kbId: kbFk(),
+    workspaceId: req("workspace_id").references(() => workspaces.id, RES),
+    kbId: req("kb_id").references(() => knowledgeBases.id, RES),
     pagePath: req("page_path"),
     revisionSha: req("revision_sha"),
     contractDigest: req("contract_digest"),
@@ -726,6 +737,28 @@ export const attestedComputationApprovals = pgTable(
       t.pagePath,
       t.approvedAt.desc(),
     ),
+  ],
+);
+
+export const idempotencyKeys = pgTable(
+  "idempotency_keys",
+  {
+    scope: req("scope"),
+    path: req("path"),
+    idempotencyKey: req("idempotency_key"),
+    fingerprint: req("fingerprint"),
+    status: integer("status"),
+    contentType: text("content_type"),
+    responseBody: text("response_body"),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.scope, t.path, t.idempotencyKey] }),
+    ix("idx_idempotency_keys_expires_at").on(t.expiresAt),
   ],
 );
 
@@ -762,4 +795,5 @@ export const postgresSchema = {
   usageEvents,
   attestedComputationReceipts,
   attestedComputationApprovals,
+  idempotencyKeys,
 };

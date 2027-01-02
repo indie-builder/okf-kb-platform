@@ -111,13 +111,13 @@ export class CompileWorker {
       while (this.running) {
         const claimed = await this.deps.kbService.claimNextPendingJob();
         if (!claimed) break;
-        const { job, options } = claimed;
+        const { job, options, claimToken } = claimed;
         this.deps.logger.info("compile_job_claimed", {
           jobId: job.id,
           kbId: job.kbId,
         });
         this.deps.jobQueue.enqueue(job.kbId, job.id, () =>
-          this.deps.kbService.runClaimedCompileJob(job, options),
+          this.deps.kbService.runClaimedCompileJob(job, options, claimToken),
         );
       }
     } catch (e) {

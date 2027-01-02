@@ -47,7 +47,7 @@ const DEV_KEY = "okf_dev_e2e_key";
 const WS = "/api/v1/workspaces/ws-default";
 const kb = (id: string, sub = "") => `/api/v1/kbs/${id}${sub}`;
 const MIGRATIONS =
-  "0001_initial 0002_paradedb_indexes 0003_audit_logs 0004_audit_trace_id 0005_performance_indexes 0006_external_sync 0007_cjk_and_chunk_search 0008_users_auth_rbac 0009_chat_and_qa_profile 0010_kb_proposals 0011_hybrid_embeddings 0012_faq_usage 0013_drop_embeddings 0014_normalize_jsonb 0015_knowledge_requests 0016_scenario_evaluations 0017_livex_capabilities 0018_auto_provisioning 0019_eval_suites 0020_attested_computations".split(
+  "0001_initial 0002_paradedb_indexes 0003_audit_logs 0004_audit_trace_id 0005_performance_indexes 0006_external_sync 0007_cjk_and_chunk_search 0008_users_auth_rbac 0009_chat_and_qa_profile 0010_kb_proposals 0011_hybrid_embeddings 0012_faq_usage 0013_drop_embeddings 0014_normalize_jsonb 0015_knowledge_requests 0016_scenario_evaluations 0017_livex_capabilities 0018_auto_provisioning 0019_eval_suites 0020_attested_computations 0021_db_hardening_schema 0022_db_hardening_indexes 0023_db_hardening_validate".split(
     " ",
   );
 const MCP_TOOLS =

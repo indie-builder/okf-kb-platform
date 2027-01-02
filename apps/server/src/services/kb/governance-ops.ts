@@ -291,19 +291,21 @@ export async function resolveChatScopeProfileImpl(
       qaConfig: p.qaConfig,
     };
   }
-  const kbBadges = await Promise.all(
-    kbs.slice(0, 20).map(async (kb) =>
-      u.clean({
-        id: kb.id,
-        name: kb.name,
-        mode: kb.mode,
-        dominantSource: u.computeKbSourceStats(
-          kb.mode,
-          await s.db.listDataSources(kb.id),
-          [],
-        ).dominantSource,
-      }),
-    ),
+  const subset = kbs.slice(0, 20);
+  const sourcesByKb = await s.db.listDataSourcesByKbs(
+    subset.map((kb) => kb.id),
+  );
+  const kbBadges = subset.map((kb) =>
+    u.clean({
+      id: kb.id,
+      name: kb.name,
+      mode: kb.mode,
+      dominantSource: u.computeKbSourceStats(
+        kb.mode,
+        sourcesByKb.get(kb.id) ?? [],
+        [],
+      ).dominantSource,
+    }),
   );
   return { profile: "cross-kb", kbBadges };
 }

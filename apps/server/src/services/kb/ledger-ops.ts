@@ -205,50 +205,49 @@ export async function openVerificationLedgerImpl(
     ? u.normalizePagePath(input.scenarioPath)
     : undefined;
   const environment = input.environment?.trim() || undefined;
-  const existing = await s.db.findVerificationLedgerByTaskKey(
+  return s.db.openVerificationLedgerAtomic(
     kb.id,
     taskKey,
-    "open",
+    () => {
+      const now = new Date().toISOString();
+      return u.clean({
+        id: u.makeId("ldg"),
+        kbId: kb.id,
+        workspaceId: kb.workspaceId,
+        taskKey,
+        scenarioPath,
+        environment,
+        status: "open" as const,
+        actor: requesterId(auth),
+        visitedScenarios: [],
+        visitedResources: [],
+        confirmedFacts: [],
+        unconfirmedLeads: [],
+        excludedPaths: [],
+        contradictions: [],
+        uncoveredScope: [],
+        gapRequestIds: [],
+        stopRecommended: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+    },
+    (existing) => {
+      const nextScenarioPath = scenarioPath ?? existing.scenarioPath;
+      const nextEnvironment = environment ?? existing.environment;
+      if (
+        nextScenarioPath === existing.scenarioPath &&
+        nextEnvironment === existing.environment
+      )
+        return null;
+      return u.clean({
+        ...existing,
+        scenarioPath: nextScenarioPath,
+        environment: nextEnvironment,
+        updatedAt: u.nextUpdatedAt(existing.updatedAt),
+      });
+    },
   );
-  if (existing) {
-    const nextScenarioPath = scenarioPath ?? existing.scenarioPath;
-    const nextEnvironment = environment ?? existing.environment;
-    if (
-      nextScenarioPath === existing.scenarioPath &&
-      nextEnvironment === existing.environment
-    )
-      return existing;
-    const updated: S.VerificationLedger = u.clean({
-      ...existing,
-      scenarioPath: nextScenarioPath,
-      environment: nextEnvironment,
-      updatedAt: u.nextUpdatedAt(existing.updatedAt),
-    });
-    return s.db.upsertVerificationLedger(updated);
-  }
-  const now = new Date().toISOString();
-  const ledger: S.VerificationLedger = u.clean({
-    id: u.makeId("ldg"),
-    kbId: kb.id,
-    workspaceId: kb.workspaceId,
-    taskKey,
-    scenarioPath,
-    environment,
-    status: "open" as const,
-    actor: requesterId(auth),
-    visitedScenarios: [],
-    visitedResources: [],
-    confirmedFacts: [],
-    unconfirmedLeads: [],
-    excludedPaths: [],
-    contradictions: [],
-    uncoveredScope: [],
-    gapRequestIds: [],
-    stopRecommended: false,
-    createdAt: now,
-    updatedAt: now,
-  });
-  return s.db.upsertVerificationLedger(ledger);
 }
 
 export async function getVerificationLedgerImpl(
@@ -308,296 +307,322 @@ export async function recordLedgerEventImpl(
   input: S.RecordLedgerEventInput,
 ): Promise<S.LedgerEventResponse> {
   await s.requireKbPermission(auth, kbId, "kb:read");
-  const current = await s.db.getVerificationLedger(kbId, ledgerId);
-  if (!current) throw notFound(`Verification ledger "${ledgerId}" not found.`);
-
-  const now = u.nextUpdatedAt(current.updatedAt);
-  const visitedScenarios = [...current.visitedScenarios];
-  const visitedResources = [...current.visitedResources];
-  const confirmedFacts = current.confirmedFacts.map((f) => ({ ...f }));
-  let unconfirmedLeads = current.unconfirmedLeads.map((f) => ({ ...f }));
-  const excludedPaths = current.excludedPaths.map((p) => ({ ...p }));
-  const contradictions = current.contradictions.map((c) => ({ ...c }));
-  const uncoveredScope = [...current.uncoveredScope];
-  const gapRequestIds = [...current.gapRequestIds];
-  let status = current.status;
-  let stopRecommended = current.stopRecommended;
-  let stopReason = current.stopReason;
-  let deduplicated = false;
-  let createdRequestId: string | undefined;
-
-  const appendContradiction = (entry: {
-    id?: string;
-    claimA: string;
-    claimB: string;
-    resourceA?: string;
-    resourceB?: string;
-    resolutionStatus?: S.LedgerContradictionStatus;
-  }) => {
-    const pairA = normText(entry.claimA);
-    const pairB = normText(entry.claimB);
-    const dup = contradictions.find(
-      (c) =>
-        (entry.id && c.id === entry.id) ||
-        (normText(c.claimA) === pairA && normText(c.claimB) === pairB) ||
-        (normText(c.claimA) === pairB && normText(c.claimB) === pairA),
+  let preCreatedRequestId: string | undefined;
+  if (input.op === "report_gap") {
+    const initial = await s.db.getVerificationLedger(kbId, ledgerId);
+    if (!initial)
+      throw notFound(`Verification ledger "${ledgerId}" not found.`);
+    const scope = input.scope?.trim() || undefined;
+    const questionParts = [input.question.trim()];
+    if (scope && !input.question.includes(scope))
+      questionParts.push(`[scope: ${scope}]`);
+    if (initial.scenarioPath && !input.question.includes(initial.scenarioPath))
+      questionParts.push(`[scenario: ${initial.scenarioPath}]`);
+    const { request } = await s.submitKnowledgeRequest(
+      auth,
+      kbId,
+      questionParts.join(" ").slice(0, 2000),
     );
-    if (dup) {
-      if (entry.resolutionStatus) dup.resolutionStatus = entry.resolutionStatus;
-      if (entry.resourceA) dup.resourceA = entry.resourceA;
-      if (entry.resourceB) dup.resourceB = entry.resourceB;
-      return true;
-    }
-    contradictions.push(
-      u.clean({
-        id: entry.id ?? u.makeId("ctr"),
-        claimA: entry.claimA,
-        claimB: entry.claimB,
-        resourceA: entry.resourceA,
-        resourceB: entry.resourceB,
-        resolutionStatus: entry.resolutionStatus ?? "open",
-      }),
-    );
-    return false;
-  };
-
-  switch (input.op) {
-    case "mark_visited": {
-      const target = input.target.trim();
-      const bucket =
-        input.targetKind === "scenario" ? visitedScenarios : visitedResources;
-      if (bucket.includes(target)) {
-        deduplicated = true;
-        if (
-          current.stopReason?.startsWith("Duplicate visit") ||
-          visitedResources.length >= MAX_EVIDENCE_READS
-        ) {
-          stopRecommended = true;
-          stopReason = `Repeated duplicate visit to ${input.targetKind} "${target}".`;
-        } else if (!stopReason) {
-          stopReason = `Duplicate visit skipped for ${input.targetKind} "${target}".`;
-        }
-      } else {
-        bucket.push(target);
-        if (visitedResources.length >= MAX_EVIDENCE_READS) {
-          stopRecommended = true;
-          stopReason = `Evidence read cap reached (${MAX_EVIDENCE_READS}).`;
-        }
-      }
-      break;
-    }
-
-    case "confirm_fact":
-    case "add_lead": {
-      const statement = input.statement.trim();
-      const chainId = input.chainId?.trim() || undefined;
-      const resource = input.resource?.trim() || undefined;
-      const revision = input.revision?.trim() || undefined;
-      const lineRange = input.lineRange?.trim() || undefined;
-      const environment =
-        input.environment?.trim() || current.environment || undefined;
-      const isConfirm = input.op === "confirm_fact";
-      const list = isConfirm ? confirmedFacts : unconfirmedLeads;
-      const normalizedStmt = normText(statement);
-      const matchIdx = list.findIndex(
-        (f) =>
-          (input.id && f.id === input.id) ||
-          (normText(f.statement) === normalizedStmt &&
-            (f.chainId ?? "") === (chainId ?? "") &&
-            normResource(f.resource) === normResource(resource)),
-      );
-      const existingEntry = matchIdx >= 0 ? list[matchIdx] : undefined;
-      const entryId = input.id?.trim() || existingEntry?.id || u.makeId("fct");
-
-      const conflicting = confirmedFacts.filter(
-        (f) =>
-          f.id !== entryId &&
-          factsShareScope(f, { chainId, resource, environment }) &&
-          statementsConflict(f.statement, statement),
-      );
-      const nextFactStatus: S.VerificationFactStatus = conflicting.length
-        ? "contradicted"
-        : isConfirm
-          ? "confirmed"
-          : "unconfirmed_lead";
-
-      const nextFact: S.VerificationFact = u.clean({
-        id: entryId,
-        statement,
-        chainId,
-        resource,
-        revision,
-        lineRange,
-        environment,
-        status: nextFactStatus,
-        verifiedAt: now,
-      });
-
-      if (matchIdx >= 0) {
-        if (
-          normText(existingEntry!.statement) === normalizedStmt &&
-          existingEntry!.revision === revision &&
-          existingEntry!.lineRange === lineRange &&
-          existingEntry!.status === nextFactStatus
-        ) {
-          deduplicated = true;
-        }
-        list[matchIdx] = nextFact;
-      } else {
-        list.push(nextFact);
-      }
-
-      if (isConfirm) {
-        unconfirmedLeads = unconfirmedLeads.filter(
-          (l) => l.id !== entryId && normText(l.statement) !== normalizedStmt,
-        );
-      }
-
-      if (conflicting.length) {
-        for (const prior of conflicting) {
-          prior.status = "contradicted";
-          appendContradiction({
-            claimA: prior.statement,
-            claimB: statement,
-            resourceA: prior.resource,
-            resourceB: resource,
-            resolutionStatus: "open",
-          });
-        }
-        stopRecommended = true;
-        stopReason = `Contradiction detected against confirmed fact on ${chainId ?? resource ?? "task"}: "${conflicting[0]!.statement}" vs "${statement}".`;
-      }
-      break;
-    }
-
-    case "exclude_path": {
-      const entry: S.ExcludedPath = u.clean({
-        chainId: input.chainId?.trim() || undefined,
-        path: input.path?.trim() || undefined,
-        reason: input.reason.trim(),
-        evidenceRef: input.evidenceRef?.trim() || undefined,
-      });
-      const existing = excludedPaths.find(
-        (p) =>
-          (p.chainId ?? "") === (entry.chainId ?? "") &&
-          (p.path ?? "") === (entry.path ?? "") &&
-          normText(p.reason) === normText(entry.reason),
-      );
-      if (existing) {
-        deduplicated = true;
-        if (entry.evidenceRef) existing.evidenceRef = entry.evidenceRef;
-      } else {
-        excludedPaths.push(entry);
-      }
-      break;
-    }
-
-    case "record_contradiction": {
-      const claimA = input.claimA.trim();
-      const claimB = input.claimB.trim();
-      const resourceA = input.resourceA?.trim() || undefined;
-      const resourceB = input.resourceB?.trim() || undefined;
-      deduplicated = appendContradiction({
-        id: input.id?.trim() || undefined,
-        claimA,
-        claimB,
-        resourceA,
-        resourceB,
-        resolutionStatus: input.resolutionStatus ?? "open",
-      });
-      const normA = normText(claimA);
-      const normB = normText(claimB);
-      for (const fact of [...confirmedFacts, ...unconfirmedLeads]) {
-        const nf = normText(fact.statement);
-        if (nf === normA || nf === normB) fact.status = "contradicted";
-      }
-      stopRecommended = true;
-      stopReason = `Contradiction recorded: "${claimA}" vs "${claimB}".`;
-      status = "blocked";
-      break;
-    }
-
-    case "add_uncovered": {
-      const scope = input.scope.trim();
-      if (uncoveredScope.some((item) => normText(item) === normText(scope))) {
-        deduplicated = true;
-      } else {
-        uncoveredScope.push(scope);
-      }
-      break;
-    }
-
-    case "report_gap": {
-      const scope = input.scope?.trim() || undefined;
-      if (
-        scope &&
-        !uncoveredScope.some((item) => normText(item) === normText(scope))
-      ) {
-        uncoveredScope.push(scope);
-      }
-      const questionParts = [input.question.trim()];
-      if (scope && !input.question.includes(scope))
-        questionParts.push(`[scope: ${scope}]`);
-      if (
-        current.scenarioPath &&
-        !input.question.includes(current.scenarioPath)
-      )
-        questionParts.push(`[scenario: ${current.scenarioPath}]`);
-      const { request } = await s.submitKnowledgeRequest(
-        auth,
-        kbId,
-        questionParts.join(" ").slice(0, 2000),
-      );
-      createdRequestId = request.id;
-      if (!gapRequestIds.includes(request.id)) gapRequestIds.push(request.id);
-      status = "gap_reported";
-      break;
-    }
-
-    case "finalize": {
-      const hasOpenContradictions = contradictions.some(
-        (c) => c.resolutionStatus === "open",
-      );
-      const hasUncovered = uncoveredScope.length > 0;
-      if (input.status === "blocked" || hasOpenContradictions || hasUncovered) {
-        status = "blocked";
-        stopRecommended = true;
-        stopReason =
-          input.note?.trim() ||
-          stopReason ||
-          (hasOpenContradictions
-            ? "Finalized as blocked due to open contradictions."
-            : hasUncovered
-              ? "Finalized as blocked due to uncovered scope."
-              : "Finalized as blocked.");
-      } else {
-        status = "verified";
-        if (input.note?.trim() && !stopReason) stopReason = input.note.trim();
-      }
-      break;
-    }
+    preCreatedRequestId = request.id;
   }
 
-  const ledger: S.VerificationLedger = u.clean({
-    ...current,
-    status,
-    visitedScenarios,
-    visitedResources,
-    confirmedFacts,
-    unconfirmedLeads,
-    excludedPaths,
-    contradictions,
-    uncoveredScope,
-    gapRequestIds,
-    stopRecommended,
-    stopReason,
-    updatedAt: now,
-  });
-  await s.db.upsertVerificationLedger(ledger);
-  return u.clean({
-    ledger,
-    deduplicated,
-    stopRecommended,
-    createdRequestId,
-  });
+  const out = await s.db.updateVerificationLedgerAtomic(
+    kbId,
+    ledgerId,
+    (current) => {
+      const now = u.nextUpdatedAt(current.updatedAt);
+      const visitedScenarios = [...current.visitedScenarios];
+      const visitedResources = [...current.visitedResources];
+      const confirmedFacts = current.confirmedFacts.map((f) => ({ ...f }));
+      let unconfirmedLeads = current.unconfirmedLeads.map((f) => ({ ...f }));
+      const excludedPaths = current.excludedPaths.map((p) => ({ ...p }));
+      const contradictions = current.contradictions.map((c) => ({ ...c }));
+      const uncoveredScope = [...current.uncoveredScope];
+      const gapRequestIds = [...current.gapRequestIds];
+      let status = current.status;
+      let stopRecommended = current.stopRecommended;
+      let stopReason = current.stopReason;
+      let deduplicated = false;
+      const createdRequestId = preCreatedRequestId;
+
+      const appendContradiction = (entry: {
+        id?: string;
+        claimA: string;
+        claimB: string;
+        resourceA?: string;
+        resourceB?: string;
+        resolutionStatus?: S.LedgerContradictionStatus;
+      }) => {
+        const pairA = normText(entry.claimA);
+        const pairB = normText(entry.claimB);
+        const dup = contradictions.find(
+          (c) =>
+            (entry.id && c.id === entry.id) ||
+            (normText(c.claimA) === pairA && normText(c.claimB) === pairB) ||
+            (normText(c.claimA) === pairB && normText(c.claimB) === pairA),
+        );
+        if (dup) {
+          if (entry.resolutionStatus)
+            dup.resolutionStatus = entry.resolutionStatus;
+          if (entry.resourceA) dup.resourceA = entry.resourceA;
+          if (entry.resourceB) dup.resourceB = entry.resourceB;
+          return true;
+        }
+        contradictions.push(
+          u.clean({
+            id: entry.id ?? u.makeId("ctr"),
+            claimA: entry.claimA,
+            claimB: entry.claimB,
+            resourceA: entry.resourceA,
+            resourceB: entry.resourceB,
+            resolutionStatus: entry.resolutionStatus ?? "open",
+          }),
+        );
+        return false;
+      };
+
+      switch (input.op) {
+        case "mark_visited": {
+          const target = input.target.trim();
+          const bucket =
+            input.targetKind === "scenario"
+              ? visitedScenarios
+              : visitedResources;
+          if (bucket.includes(target)) {
+            deduplicated = true;
+            if (
+              current.stopReason?.startsWith("Duplicate visit") ||
+              visitedResources.length >= MAX_EVIDENCE_READS
+            ) {
+              stopRecommended = true;
+              stopReason = `Repeated duplicate visit to ${input.targetKind} "${target}".`;
+            } else if (!stopReason) {
+              stopReason = `Duplicate visit skipped for ${input.targetKind} "${target}".`;
+            }
+          } else {
+            bucket.push(target);
+            if (visitedResources.length >= MAX_EVIDENCE_READS) {
+              stopRecommended = true;
+              stopReason = `Evidence read cap reached (${MAX_EVIDENCE_READS}).`;
+            }
+          }
+          break;
+        }
+
+        case "confirm_fact":
+        case "add_lead": {
+          const statement = input.statement.trim();
+          const chainId = input.chainId?.trim() || undefined;
+          const resource = input.resource?.trim() || undefined;
+          const revision = input.revision?.trim() || undefined;
+          const lineRange = input.lineRange?.trim() || undefined;
+          const environment =
+            input.environment?.trim() || current.environment || undefined;
+          const isConfirm = input.op === "confirm_fact";
+          const list = isConfirm ? confirmedFacts : unconfirmedLeads;
+          const normalizedStmt = normText(statement);
+          const matchIdx = list.findIndex(
+            (f) =>
+              (input.id && f.id === input.id) ||
+              (normText(f.statement) === normalizedStmt &&
+                (f.chainId ?? "") === (chainId ?? "") &&
+                normResource(f.resource) === normResource(resource)),
+          );
+          const existingEntry = matchIdx >= 0 ? list[matchIdx] : undefined;
+          const entryId =
+            input.id?.trim() || existingEntry?.id || u.makeId("fct");
+
+          const conflicting = confirmedFacts.filter(
+            (f) =>
+              f.id !== entryId &&
+              factsShareScope(f, { chainId, resource, environment }) &&
+              statementsConflict(f.statement, statement),
+          );
+          const nextFactStatus: S.VerificationFactStatus = conflicting.length
+            ? "contradicted"
+            : isConfirm
+              ? "confirmed"
+              : "unconfirmed_lead";
+
+          const nextFact: S.VerificationFact = u.clean({
+            id: entryId,
+            statement,
+            chainId,
+            resource,
+            revision,
+            lineRange,
+            environment,
+            status: nextFactStatus,
+            verifiedAt: now,
+          });
+
+          if (matchIdx >= 0) {
+            if (
+              normText(existingEntry!.statement) === normalizedStmt &&
+              existingEntry!.revision === revision &&
+              existingEntry!.lineRange === lineRange &&
+              existingEntry!.status === nextFactStatus
+            ) {
+              deduplicated = true;
+            }
+            list[matchIdx] = nextFact;
+          } else {
+            list.push(nextFact);
+          }
+
+          if (isConfirm) {
+            unconfirmedLeads = unconfirmedLeads.filter(
+              (l) =>
+                l.id !== entryId && normText(l.statement) !== normalizedStmt,
+            );
+          }
+
+          if (conflicting.length) {
+            for (const prior of conflicting) {
+              prior.status = "contradicted";
+              appendContradiction({
+                claimA: prior.statement,
+                claimB: statement,
+                resourceA: prior.resource,
+                resourceB: resource,
+                resolutionStatus: "open",
+              });
+            }
+            stopRecommended = true;
+            stopReason = `Contradiction detected against confirmed fact on ${chainId ?? resource ?? "task"}: "${conflicting[0]!.statement}" vs "${statement}".`;
+          }
+          break;
+        }
+
+        case "exclude_path": {
+          const entry: S.ExcludedPath = u.clean({
+            chainId: input.chainId?.trim() || undefined,
+            path: input.path?.trim() || undefined,
+            reason: input.reason.trim(),
+            evidenceRef: input.evidenceRef?.trim() || undefined,
+          });
+          const existing = excludedPaths.find(
+            (p) =>
+              (p.chainId ?? "") === (entry.chainId ?? "") &&
+              (p.path ?? "") === (entry.path ?? "") &&
+              normText(p.reason) === normText(entry.reason),
+          );
+          if (existing) {
+            deduplicated = true;
+            if (entry.evidenceRef) existing.evidenceRef = entry.evidenceRef;
+          } else {
+            excludedPaths.push(entry);
+          }
+          break;
+        }
+
+        case "record_contradiction": {
+          const claimA = input.claimA.trim();
+          const claimB = input.claimB.trim();
+          const resourceA = input.resourceA?.trim() || undefined;
+          const resourceB = input.resourceB?.trim() || undefined;
+          deduplicated = appendContradiction({
+            id: input.id?.trim() || undefined,
+            claimA,
+            claimB,
+            resourceA,
+            resourceB,
+            resolutionStatus: input.resolutionStatus ?? "open",
+          });
+          const normA = normText(claimA);
+          const normB = normText(claimB);
+          for (const fact of [...confirmedFacts, ...unconfirmedLeads]) {
+            const nf = normText(fact.statement);
+            if (nf === normA || nf === normB) fact.status = "contradicted";
+          }
+          stopRecommended = true;
+          stopReason = `Contradiction recorded: "${claimA}" vs "${claimB}".`;
+          status = "blocked";
+          break;
+        }
+
+        case "add_uncovered": {
+          const scope = input.scope.trim();
+          if (
+            uncoveredScope.some((item) => normText(item) === normText(scope))
+          ) {
+            deduplicated = true;
+          } else {
+            uncoveredScope.push(scope);
+          }
+          break;
+        }
+
+        case "report_gap": {
+          const scope = input.scope?.trim() || undefined;
+          if (
+            scope &&
+            !uncoveredScope.some((item) => normText(item) === normText(scope))
+          ) {
+            uncoveredScope.push(scope);
+          }
+          if (createdRequestId && !gapRequestIds.includes(createdRequestId)) {
+            gapRequestIds.push(createdRequestId);
+          }
+          status = "gap_reported";
+          break;
+        }
+
+        case "finalize": {
+          const hasOpenContradictions = contradictions.some(
+            (c) => c.resolutionStatus === "open",
+          );
+          const hasUncovered = uncoveredScope.length > 0;
+          if (
+            input.status === "blocked" ||
+            hasOpenContradictions ||
+            hasUncovered
+          ) {
+            status = "blocked";
+            stopRecommended = true;
+            stopReason =
+              input.note?.trim() ||
+              stopReason ||
+              (hasOpenContradictions
+                ? "Finalized as blocked due to open contradictions."
+                : hasUncovered
+                  ? "Finalized as blocked due to uncovered scope."
+                  : "Finalized as blocked.");
+          } else {
+            status = "verified";
+            if (input.note?.trim() && !stopReason)
+              stopReason = input.note.trim();
+          }
+          break;
+        }
+      }
+
+      const ledger: S.VerificationLedger = u.clean({
+        ...current,
+        status,
+        visitedScenarios,
+        visitedResources,
+        confirmedFacts,
+        unconfirmedLeads,
+        excludedPaths,
+        contradictions,
+        uncoveredScope,
+        gapRequestIds,
+        stopRecommended,
+        stopReason,
+        updatedAt: now,
+      });
+      return {
+        ledger,
+        result: u.clean({
+          ledger,
+          deduplicated,
+          stopRecommended,
+          createdRequestId,
+        }),
+      };
+    },
+  );
+  if (!out) throw notFound(`Verification ledger "${ledgerId}" not found.`);
+  return out;
 }

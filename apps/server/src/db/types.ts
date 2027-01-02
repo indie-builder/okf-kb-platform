@@ -280,6 +280,22 @@ export interface StoredKbProposalRecord {
   claimOps: S.ClaimOperation[] | null;
 }
 
+export interface ClaimedCompileJobRecord {
+  job: S.CompileJob;
+  claimToken: string;
+}
+
+export type IdempotencyClaimResult =
+  | { state: "claimed" }
+  | { state: "in_progress" }
+  | { state: "conflict" }
+  | {
+      state: "replay";
+      status: number;
+      contentType: string;
+      body: string;
+    };
+
 export interface UsageEventRecord {
   id: string;
   workspaceId: string;
@@ -492,6 +508,10 @@ export interface DatabaseStore {
     options: SqlPaginationOptions,
   ): Promise<{ items: S.DataSource[]; total: number }>;
   getKbSourcesDigest(kbId: string): Promise<string>;
+  getKbSourcesDigests(kbIds: readonly string[]): Promise<Map<string, string>>;
+  listDataSourcesByKbs(
+    kbIds: readonly string[],
+  ): Promise<Map<string, S.DataSource[]>>;
   getDataSource(kbId: string, sourceId: string): Promise<S.DataSource | null>;
   findDataSourceByContentHash(
     kbId: string,
@@ -556,6 +576,11 @@ export interface DatabaseStore {
   ): Promise<Map<string, WorkspaceKbAggregate>>;
   getCompileJob(jobId: string): Promise<S.CompileJob | null>;
   upsertCompileJob(job: S.CompileJob): Promise<S.CompileJob>;
+  updateCompileJobFenced(
+    job: S.CompileJob,
+    claimToken: string,
+    leaseSec?: number,
+  ): Promise<boolean>;
   createCompileJobWithOptions(
     job: S.CompileJob,
     options: CompileJobOptions,
@@ -572,13 +597,16 @@ export interface DatabaseStore {
     workspaceId?: string,
     opId?: string,
     opMutator?: (op: S.ProvisioningOperation) => S.ProvisioningOperation | null,
+    claimToken?: string,
   ): Promise<S.ProvisioningOperation | null>;
   saveCompileJobOptions(
     jobId: string,
     options: CompileJobOptions,
   ): Promise<void>;
   getCompileJobOptions(jobId: string): Promise<CompileJobOptions>;
-  claimNextPendingCompileJob(): Promise<S.CompileJob | null>;
+  claimNextPendingCompileJob(
+    leaseSec?: number,
+  ): Promise<ClaimedCompileJobRecord | null>;
   recoverStaleRunningJobs(
     staleBeforeIso: string,
     errorMessage: string,
@@ -727,7 +755,9 @@ export interface DatabaseStore {
     },
   ): Promise<{ items: S.ChatSession[]; total: number }>;
   getChatSession(sessionId: string): Promise<S.ChatSession | null>;
-  getChatSessionByShareToken(shareToken: string): Promise<S.ChatSession | null>;
+  getChatSessionByShareTokenHash(
+    shareTokenHash: string,
+  ): Promise<S.ChatSession | null>;
   createChatSession(session: S.ChatSession): Promise<S.ChatSession>;
   updateChatSession(
     sessionId: string,
@@ -736,7 +766,7 @@ export interface DatabaseStore {
       pinned?: boolean;
       kbIds?: string[];
       activeProfile?: S.EffectiveQaProfile;
-      shareToken?: string | null;
+      shareTokenHash?: string | null;
       shareExpiresAt?: string | null;
       messageCount?: number;
       lastMessageAt?: string | null;
@@ -858,6 +888,23 @@ export interface DatabaseStore {
   upsertVerificationLedger(
     ledger: S.VerificationLedger,
   ): Promise<S.VerificationLedger>;
+  openVerificationLedgerAtomic(
+    kbId: string,
+    taskKey: string,
+    buildNew: () => S.VerificationLedger,
+    updateExisting?: (
+      existing: S.VerificationLedger,
+    ) => S.VerificationLedger | null,
+  ): Promise<S.VerificationLedger>;
+  updateVerificationLedgerAtomic<R>(
+    kbId: string,
+    ledgerId: string,
+    mutator: (
+      current: S.VerificationLedger,
+    ) =>
+      | Promise<{ ledger: S.VerificationLedger; result: R }>
+      | { ledger: S.VerificationLedger; result: R },
+  ): Promise<R | null>;
   getVerificationLedger(
     kbId: string,
     ledgerId: string,
@@ -962,6 +1009,37 @@ export interface DatabaseStore {
     periodDays: number;
     monthlyQuotaTokens: number;
   }): Promise<S.WorkspaceUsageSummary>;
+  checkWorkspaceTokenQuotaSerialized(params: {
+    workspaceId: string;
+    sinceIso: string;
+    periodDays: number;
+    monthlyQuotaTokens: number;
+  }): Promise<S.WorkspaceUsageSummary>;
+
+  claimIdempotencyKey(params: {
+    scope: string;
+    path: string;
+    key: string;
+    fingerprint: string;
+    lockSec: number;
+    ttlSec: number;
+  }): Promise<IdempotencyClaimResult>;
+  completeIdempotencyKey(params: {
+    scope: string;
+    path: string;
+    key: string;
+    fingerprint: string;
+    status: number;
+    contentType: string;
+    body: string;
+    ttlSec: number;
+  }): Promise<void>;
+  releaseIdempotencyKey(params: {
+    scope: string;
+    path: string;
+    key: string;
+    fingerprint: string;
+  }): Promise<void>;
 
   recordComputationReceiptImmutable(
     receipt: S.ComputationReceiptRecord,

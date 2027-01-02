@@ -373,7 +373,7 @@ export const [CHAT_GOVERNANCE_STATUSES, ChatGovernanceStatusSchema] = E(
 );
 export type ChatGovernanceStatus = I<typeof ChatGovernanceStatusSchema>;
 export const ChatSessionSchema = o(
-  "id:s1 workspaceId:s1 actorKeyId:s~? actorUserId:s~? title:s1 kbIds:s1A pinned:b shareToken:s~? shareExpiresAt:s~? messageCount:nni lastMessageAt:s~? createdAt:s1 updatedAt:s1",
+  "id:s1 workspaceId:s1 actorKeyId:s~? actorUserId:s~? title:s1 kbIds:s1A pinned:b hasShareLink:b? shareToken:s~? shareExpiresAt:s~? messageCount:nni lastMessageAt:s~? createdAt:s1 updatedAt:s1",
   { activeProfile: EffectiveQaProfileSchema },
 );
 export type ChatSession = I<typeof ChatSessionSchema>;

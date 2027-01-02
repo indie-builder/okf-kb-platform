@@ -54,14 +54,26 @@ const postLegacyTables = new Set<
   postgresSchema.evalSuites,
   postgresSchema.attestedComputationReceipts,
   postgresSchema.attestedComputationApprovals,
+  postgresSchema.idempotencyKeys,
 ]);
 
 const tables = Object.values(postgresSchema)
   .filter((table) => !postLegacyTables.has(table))
   .map((table) => {
     const name = getTableName(table);
+    const legacyCols = new Set(
+      source
+        .query<{ name: string }, []>(`PRAGMA table_info("${name}")`)
+        .all()
+        .map((c) => c.name),
+    );
     const columns = Object.values(getTableColumns(table))
-      .filter((col) => col.getSQLType() !== "bigserial")
+      .filter((col) => {
+        if (col.getSQLType() === "bigserial") return false;
+        const src =
+          col.name === "source_paths" ? "source_paths_json" : col.name;
+        return legacyCols.has(src);
+      })
       .map((col) => ({
         name: col.name,
         source: col.name === "source_paths" ? "source_paths_json" : col.name,
@@ -90,8 +102,8 @@ if (!values.apply) {
     throw new Error("Set DATABASE_URL to the empty PostgreSQL database.");
   const sql = new SQL({ url: target.data, max: 1 });
   try {
+    await applyPostgresMigrations(sql);
     await sql.begin(async (tx) => {
-      await applyPostgresMigrations(tx);
       const names = Object.values(postgresSchema).map(
         (t) => `"${getTableName(t)}"`,
       );

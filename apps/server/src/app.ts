@@ -336,6 +336,7 @@ export function assembleHttpApp(
   );
   const idempotencyMiddleware = createIdempotencyMiddleware({
     ttlSec: config.idempotencyTtlSec,
+    db,
     getRedis: () => jobQueue.getRedisClient(),
   });
   const makeOrpcContext = (c: Ctx) => ({

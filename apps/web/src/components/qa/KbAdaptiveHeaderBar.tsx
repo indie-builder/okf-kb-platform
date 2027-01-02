@@ -44,6 +44,9 @@ export function KbAdaptiveHeaderBar(p: {
   const shareUrl = p.activeSession?.shareToken
     ? mkUrl(p.activeSession.shareToken)
     : null;
+  const hasActiveShare = Boolean(
+    p.activeSession?.hasShareLink || p.activeSession?.shareToken,
+  );
   const flash = () => {
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1800);
@@ -113,7 +116,7 @@ export function KbAdaptiveHeaderBar(p: {
                 p.canShare &&
                   p.activeSession && [
                     I.Link2,
-                    shareUrl ? "管理只读分享链接" : "分享只读链接",
+                    hasActiveShare ? "管理只读分享链接" : "分享只读链接",
                     () => setShareOpen(true),
                   ],
                 [I.Download, "导出 Markdown", p.onExportMarkdown],
@@ -175,6 +178,31 @@ export function KbAdaptiveHeaderBar(p: {
               >
                 <I.Unlink2 size={12} aria-hidden />
                 吊销分享链接
+              </Button>
+            </div>
+          </div>
+        ) : hasActiveShare ? (
+          <div className="flex flex-col gap-3">
+            <p className="m-0 rounded-[8px] border border-border-subtle bg-surface-subtle/70 px-3 py-2 text-[12px] leading-relaxed text-text-secondary">
+              当前会话已开启只读分享。出于安全策略，分享链接仅在创建时展示一次；如需新链接可重新生成，或直接吊销现有链接。
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                variant="outline"
+                size="xs"
+                className="border-err-border text-err [@media(hover:hover)_and_(pointer:fine)]:hover:bg-err-bg"
+                onClick={() => setConfirmRevoke(true)}
+              >
+                <I.Unlink2 size={12} aria-hidden />
+                吊销分享链接
+              </Button>
+              <Button
+                size="xs"
+                disabled={sharing}
+                onClick={() => void genShare()}
+              >
+                <I.RefreshCw size={12} aria-hidden />
+                {sharing ? "生成中..." : "重新生成链接"}
               </Button>
             </div>
           </div>

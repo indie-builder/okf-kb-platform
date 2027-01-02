@@ -504,7 +504,7 @@ export class KbService {
     const quota = this.config.workspaceMonthlyTokenQuota;
     if (quota <= 0) return;
     const sinceIso = new Date(Date.now() - 30 * 86400_000).toISOString();
-    const s = await this.db.getWorkspaceUsageSummary({
+    const s = await this.db.checkWorkspaceTokenQuotaSerialized({
       workspaceId,
       sinceIso,
       periodDays: 30,
@@ -951,7 +951,6 @@ export class KbService {
     );
     const kbs = await this.db.listKnowledgeBases(wsId);
     for (const kb of kbs) {
-      await this.db.deleteKbSections(kb.id);
       await this.withKbWriteLock(kb.id, () =>
         this.storageManager.removeKbStorage(kb.id),
       );
@@ -4392,19 +4391,30 @@ export class KbService {
   async claimNextPendingJob(): Promise<{
     job: S.CompileJob;
     options: TriggerCompileParams;
+    claimToken: string;
   } | null> {
-    const job = await this.db.claimNextPendingCompileJob();
-    return job
-      ? { job, options: await this.db.getCompileJobOptions(job.id) }
+    const claimed = await this.db.claimNextPendingCompileJob(
+      this.config.compileJobStaleSec,
+    );
+    return claimed
+      ? {
+          job: claimed.job,
+          claimToken: claimed.claimToken,
+          options: await this.db.getCompileJobOptions(claimed.job.id),
+        }
       : null;
   }
 
-  async runClaimedCompileJob(job: S.CompileJob, params: TriggerCompileParams) {
+  async runClaimedCompileJob(
+    job: S.CompileJob,
+    params: TriggerCompileParams,
+    claimToken?: string,
+  ) {
     const kb = await this.db.getKnowledgeBase(job.kbId);
-    if (kb) return this.executeCompileJob(job, kb, params);
+    if (kb) return this.executeCompileJob(job, kb, params, claimToken);
     const now = new Date().toISOString();
     const err = `Knowledge base "${job.kbId}" not found.`;
-    await this.db.upsertCompileJob({
+    const failedJob: S.CompileJob = {
       ...job,
       status: "failed",
       currentStep: "failed",
@@ -4412,7 +4422,18 @@ export class KbService {
       message: `Compile failed: ${err}`,
       finishedAt: now,
       updatedAt: now,
-    });
+    };
+    if (claimToken) {
+      await this.db.completeCompileJobAndProvisioningOp(
+        failedJob,
+        undefined,
+        undefined,
+        undefined,
+        claimToken,
+      );
+    } else {
+      await this.db.upsertCompileJob(failedJob);
+    }
   }
 
   async listCompileJobs(auth: AuthActor, kbId: string) {
@@ -4461,6 +4482,7 @@ export class KbService {
     initialJob: S.CompileJob,
     kb: S.KnowledgeBase,
     params: TriggerCompileParams,
+    claimToken?: string,
   ) {
     const start = performance.now();
     const span = {
@@ -4469,7 +4491,7 @@ export class KbService {
       mode: params.mode ?? "full",
     };
     return withSpan(this.logger, "kb.compile", span, () =>
-      executeCompileJobInner(this, initialJob, kb, params, start),
+      executeCompileJobInner(this, initialJob, kb, params, start, claimToken),
     );
   }
 
