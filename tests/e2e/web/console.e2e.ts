@@ -13,54 +13,69 @@ describe("web console", { platforms: ["web"] }, () => {
     await cleanupCreatedKbs();
   });
 
-  test("loads workspace knowledge base list without errors", async ({
+  test("loads workspace knowledge base list and creates a knowledge base via web UI", async ({
     app,
     browser,
     screen,
   }) => {
     const api = createApi(app.baseUrl);
     const wsId = await api.defaultWorkspaceId();
-    await app.open("/");
-    await expect(browser).toHaveURL(/\/projects\/[^/]+\/kbs/);
-    await expect(screen.getByRole("heading", { level: 1 })).toBeVisible();
-    await expect(
-      screen.getByRole("button", { name: "新建知识库" }),
-    ).toBeHidden();
-    const provisionCallout = screen.getByRole("region", {
-      name: "外围自动同步接入",
-    });
-    await expect(provisionCallout).toBeVisible();
-    await expect(
-      provisionCallout.getByRole("heading", { name: "外围自动同步接入" }),
-    ).toBeVisible();
-    await expect(
-      provisionCallout.getByText(
-        `okfkb sync provision github --workspace ${wsId} --repo-url <repo> --wait`,
-      ),
-    ).toBeVisible();
-    await expect(
-      provisionCallout.getByText(
-        `okfkb sync provision web-crawl --workspace ${wsId} --seed-url <url> --wait`,
-      ),
-    ).toBeVisible();
-    await expect(screen.getByText("无法连接认证服务")).toBeHidden();
-    await expect(screen.getByText("知识库列表加载失败")).toBeHidden();
+    const kbName = `Web E2E 产品库 ${Date.now()}`;
+    let createdKbId = "";
+    try {
+      await app.open("/");
+      await expect(browser).toHaveURL(/\/projects\/[^/]+\/kbs/);
+      await expect(screen.getByRole("heading", { level: 1 })).toBeVisible();
+      await expect(
+        screen.getByRole("button", { name: /服务运行状态/ }),
+      ).toBeHidden();
+      await expect(screen.getByRole("button", { name: "问 AI" })).toBeHidden();
+      await expect(screen.getByText("无法连接认证服务")).toBeHidden();
+      await expect(screen.getByText("知识库列表加载失败")).toBeHidden();
+
+      const createBtn = screen
+        .getByRole("button", { name: "新建知识库" })
+        .first();
+      await expect(createBtn).toBeVisible();
+      await createBtn.click();
+
+      const createDialog = screen.getByRole("dialog");
+      await expect(createDialog).toBeVisible();
+      await createDialog.getByLabel("知识库名称").fill(kbName);
+      await createDialog.getByRole("button", { name: "创建知识库" }).click();
+
+      await expect(browser).toHaveURL(
+        new RegExp(`/projects/${wsId}/kbs/[^/]+/wiki`),
+      );
+      const url = await browser.url();
+      const match = new RegExp(`/projects/${wsId}/kbs/([^/?#]+)/wiki`).exec(
+        url,
+      );
+      expect(match).not.toBeNull();
+      createdKbId = match![1]!;
+      await expect(
+        screen.getByRole("button", { name: "新建文档" }).first(),
+      ).toBeVisible();
+    } finally {
+      if (createdKbId) {
+        await api.deleteKb(createdKbId);
+      }
+    }
   });
 
-  test("displays API-seeded knowledge base in wiki reader and read-only telemetry views", async ({
+  test("supports web authoring across wiki, sources, sync, and jobs", async ({
     app,
     browser,
     screen,
   }) => {
     const api = createApi(app.baseUrl);
     const wsId = await api.defaultWorkspaceId();
-    const kbName = `Web E2E 只读遥测库 ${Date.now()}`;
+    const stamp = Date.now();
+    const kbName = `Web E2E 协作创作库 ${stamp}`;
     const kbId = await api.createKb(wsId, kbName);
-    await api.putAndVerifyPage(
-      kbId,
-      "docs/overview.md",
-      "---\ntype: Guide\ntitle: 知识库概览\nstatus: stable\n---\n\n# 知识库概览\n\n通过 REST API 预置的只读文档示例。\n",
-    );
+    const initialMarkdown =
+      "---\ntype: Guide\ntitle: 知识库概览\nstatus: stable\n---\n\n# 知识库概览\n\n通过 REST API 预置的初始文档示例。\n";
+    await api.putAndVerifyPage(kbId, "docs/overview.md", initialMarkdown);
 
     await app.open(`/projects/${wsId}/kbs`);
     const kbButton = screen.getByRole("button", { name: kbName });
@@ -76,49 +91,93 @@ describe("web console", { platforms: ["web"] }, () => {
     await expect(
       screen.getByRole("heading", { name: "知识库概览" }),
     ).toBeVisible();
-    await expect(screen.getByRole("button", { name: "新建文档" })).toBeHidden();
-    await expect(screen.getByRole("button", { name: "编辑正文" })).toBeHidden();
+
+    const newDocBtn = screen.getByRole("button", { name: "新建文档" });
+    const editBtn = screen.getByRole("button", { name: "编辑正文" });
+    await expect(newDocBtn).toBeVisible();
+    await expect(editBtn).toBeVisible();
+    await expect(
+      browser.locator('[data-slot="floating-ask-dock"]'),
+    ).toHaveCount(0);
+
+    const updatedPhrase = `Web 端在线保存校验 ${stamp}`;
+    await editBtn.click();
+    const editor = screen.getByLabel("文档正文 Markdown");
+    await expect(editor).toBeVisible();
+    await editor.fill(`${initialMarkdown}\n${updatedPhrase}\n`);
+    await screen.getByRole("button", { name: "保存" }).click();
+    await expect(screen.getByText(updatedPhrase)).toBeVisible();
+
+    await browser.reload();
+    await expect(
+      screen.getByRole("heading", { name: "知识库概览" }),
+    ).toBeVisible();
+    await expect(screen.getByText(updatedPhrase)).toBeVisible();
+
+    const newDocTitle = "Web E2E 新建文档";
+    const newDocPhrase = `新建文档正文校验 ${stamp}`;
+    await screen.getByRole("button", { name: "新建文档" }).click();
+    const createDocDialog = screen.getByRole("dialog");
+    await expect(createDocDialog).toBeVisible();
+    await createDocDialog.getByLabel("文档标题").fill(newDocTitle);
+    await createDocDialog
+      .getByLabel("正文内容（Markdown）")
+      .fill(`# ${newDocTitle}\n\n${newDocPhrase}\n`);
+    await createDocDialog.getByRole("button", { name: "创建文档" }).click();
+    await expect(createDocDialog).toBeHidden();
+    await expect(
+      screen.getByRole("heading", { name: newDocTitle }).first(),
+    ).toBeVisible();
+    await expect(screen.getByText(newDocPhrase)).toBeVisible();
 
     await app.open(`/projects/${wsId}/kbs/${kbId}/sync`);
     await expect(browser).toHaveURL(
       new RegExp(`/projects/${wsId}/kbs/${kbId}/sync`),
     );
     await expect(
-      screen.getByRole("heading", { name: "同步连接" }),
+      screen.getByRole("heading", { name: "数据源连接" }),
     ).toBeVisible();
     await expect(
-      screen.getByRole("region", { name: "CLI 与 MCP 同步接入" }),
+      screen.getByRole("button", { name: "新建连接" }).first(),
     ).toBeVisible();
-    await expect(screen.getByRole("button", { name: "添加连接" })).toBeHidden();
-    await expect(screen.getByRole("button", { name: "新建连接" })).toBeHidden();
-    await expect(screen.getByRole("button", { name: "编辑配置" })).toBeHidden();
 
     await app.open(`/projects/${wsId}/kbs/${kbId}/sources`);
     await expect(browser).toHaveURL(
       new RegExp(`/projects/${wsId}/kbs/${kbId}/sources`),
     );
     await expect(
-      screen.getByRole("heading", { name: "原始资料" }),
+      screen.getByRole("heading", { name: "资料与文件" }),
     ).toBeVisible();
-    await expect(screen.getByText("当前知识库暂无原始资料")).toBeVisible();
-    await expect(screen.getByRole("button", { name: "上传文件" })).toBeHidden();
-    await expect(screen.getByRole("button", { name: "添加资料" })).toBeHidden();
+    const uploadBtn = screen.getByRole("button", { name: "上传文件" }).first();
+    await expect(uploadBtn).toBeVisible();
     await expect(
-      screen.getByRole("button", { name: "立即增量编译" }),
-    ).toBeHidden();
+      screen.getByRole("button", { name: "添加网页" }).first(),
+    ).toBeVisible();
+
+    const uploadedFileName = `web-e2e-upload-${stamp}.md`;
+    await uploadBtn.click();
+    const uploadDialog = screen.getByRole("dialog");
+    await expect(uploadDialog).toBeVisible();
+    await browser.locator('input[type="file"]').setInputFiles({
+      name: uploadedFileName,
+      mimeType: "text/markdown",
+      buffer: Buffer.from(`# ${uploadedFileName}\n\nWeb E2E 上传校验内容。\n`),
+    });
+    await expect(uploadDialog.getByText(uploadedFileName)).toBeVisible();
+    await uploadDialog.getByRole("button", { name: "开始上传 (1)" }).click();
+    await expect(uploadDialog).toBeHidden();
+    await expect(screen.getByText(uploadedFileName)).toBeVisible();
 
     await app.open(`/projects/${wsId}/kbs/${kbId}/jobs`);
     await expect(browser).toHaveURL(
       new RegExp(`/projects/${wsId}/kbs/${kbId}/jobs`),
     );
     await expect(
-      screen.getByRole("heading", { name: "编译任务" }),
+      screen.getByRole("heading", { name: "更新记录" }),
     ).toBeVisible();
-    await expect(screen.getByText("暂无编译任务记录")).toBeVisible();
-    await expect(screen.getByRole("button", { name: "增量编译" })).toBeHidden();
-    await expect(screen.getByRole("button", { name: "全量编译" })).toBeHidden();
-    await expect(screen.getByRole("button", { name: "启动编译" })).toBeHidden();
-    await expect(screen.getByRole("button", { name: "重新编译" })).toBeHidden();
+    await expect(
+      screen.getByRole("button", { name: "立即更新" }).first(),
+    ).toBeVisible();
 
     await screen.getByRole("button", { name: "返回工作区知识库列表" }).click();
     await expect(browser).toHaveURL(new RegExp(`/projects/${wsId}/kbs$`));
@@ -589,7 +648,7 @@ describe("web console", { platforms: ["web"] }, () => {
         ? (snapshot as Array<{ label?: string; confirm?: string }>)
         : [];
       const subNavLabels = Array.from(
-        document.querySelectorAll('nav[aria-label="评测与验证"] a'),
+        document.querySelectorAll('nav[aria-label="设置与高级"] a'),
       ).map((el) => el.textContent?.trim() ?? "");
       return {
         toolNames,
@@ -598,12 +657,15 @@ describe("web console", { platforms: ["web"] }, () => {
       };
     });
     expect(ledgerWebMcp.toolNames).toEqual(["act", "query", "snapshot"]);
+    expect(ledgerWebMcp.subNavLabels.some((t) => t.includes("基础设置"))).toBe(
+      true,
+    );
     expect(
-      ledgerWebMcp.subNavLabels.some((t) => t.includes("评测与基准")),
+      ledgerWebMcp.subNavLabels.some((t) => t.includes("开发者集成")),
     ).toBe(true);
-    expect(
-      ledgerWebMcp.subNavLabels.some((t) => t.includes("自查与漂移")),
-    ).toBe(true);
+    expect(ledgerWebMcp.subNavLabels.some((t) => t.includes("效果评测"))).toBe(
+      true,
+    );
     expect(ledgerWebMcp.subNavLabels.some((t) => t.includes("核验台账"))).toBe(
       true,
     );
@@ -611,7 +673,7 @@ describe("web console", { platforms: ["web"] }, () => {
       ledgerWebMcp.snapshotLabels.some((label) => label.includes("核验台账")),
     ).toBe(true);
     expect(
-      ledgerWebMcp.snapshotLabels.some((label) => label.includes("治理")),
+      ledgerWebMcp.snapshotLabels.some((label) => label.includes("设置与高级")),
     ).toBe(true);
 
     const gapReqButton = screen.getByRole("button", { name: gapRequestId });

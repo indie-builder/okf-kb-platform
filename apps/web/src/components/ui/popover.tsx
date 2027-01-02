@@ -1,6 +1,5 @@
 import {
   Popover as UiPopover,
-  PopoverClose as UiPopoverClose,
   PopoverContent as UiPopoverContent,
   PopoverDescription as UiPopoverDescription,
   PopoverTitle as UiPopoverTitle,
@@ -16,7 +15,6 @@ type P<T extends React.ElementType> = Omit<
 
 export const Popover = UiPopover;
 export const PopoverTrigger = UiPopoverTrigger;
-export const PopoverClose = UiPopoverClose;
 
 export const PopoverContent = ({
   className,
@@ -26,7 +24,7 @@ export const PopoverContent = ({
   <UiPopoverContent
     sideOffset={sideOffset}
     className={cn(
-      "z-50 flex w-[364px] flex-col gap-3 rounded-[12px] border border-border bg-surface p-4 text-foreground shadow-[var(--shadow-popover)] outline-none origin-(--transform-origin) transition-[transform,scale,opacity] duration-[160ms] ease-[var(--ease-out)] data-starting-style:scale-[0.96] data-starting-style:opacity-0 data-ending-style:scale-[0.96] data-ending-style:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100",
+      "z-50 flex w-[364px] flex-col gap-3 rounded-[12px] border border-border bg-surface p-4 text-foreground shadow-[var(--shadow-popover)] outline-none origin-(--transform-origin) transition-[transform,scale,opacity] duration-[160ms] ease-[var(--ease-out)] data-starting-style:scale-[0.96] data-starting-style:opacity-0 data-ending-style:scale-[0.96] data-ending-style:opacity-0 data-ending-style:duration-[120ms] motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100",
       className,
     )}
     {...props}
@@ -51,7 +49,7 @@ export const PopoverDescription = ({
   ...props
 }: P<typeof UiPopoverDescription>) => (
   <UiPopoverDescription
-    className={cn("m-0 text-xs text-muted-foreground", className)}
+    className={cn("m-0 text-[12px] text-muted-foreground", className)}
     {...props}
   />
 );

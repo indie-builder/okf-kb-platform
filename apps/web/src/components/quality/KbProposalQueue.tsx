@@ -897,7 +897,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         type="button"
         variant="ghost"
         size="xs"
-        className="h-6 min-w-[60px] px-1.5 text-[11px] text-muted-foreground hover:bg-surface hover:text-foreground"
+        className="h-6 min-w-[60px] px-1.5 text-[12px] text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
         aria-label={label}
         onClick={() => copyText(key, value)}
       >
@@ -928,9 +928,13 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         <>
           <Button
             type="button"
-            variant={emphasize ? "default" : "outline"}
+            variant={emphasize ? "default" : "ghost"}
             size="xs"
-            className={cn("min-w-[82px]", !emphasize && "bg-surface")}
+            className={cn(
+              "min-w-[82px]",
+              !emphasize &&
+                "text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+            )}
             onClick={() => p.onOpenScenarioPage?.(item.path)}
           >
             <CornerUpLeft size={12} aria-hidden="true" />
@@ -951,12 +955,17 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         </>
       );
     }
+    if (!emphasize && !includeBoth) return null;
     return (
       <Button
         type="button"
-        variant={emphasize ? "default" : "outline"}
+        variant={emphasize ? "default" : "ghost"}
         size="xs"
-        className={cn("min-w-[82px]", !emphasize && "bg-surface")}
+        className={cn(
+          "min-w-[82px]",
+          !emphasize &&
+            "text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+        )}
         onClick={() => p.onNavigateWiki(item.path)}
       >
         <ArrowUpRight size={12} aria-hidden="true" />
@@ -970,7 +979,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       role="status"
       aria-live="polite"
       className={cn(
-        "flex flex-wrap items-center justify-between gap-2.5 border-ok-border bg-ok-bg px-4 py-2.5 text-xs text-ok min-[860px]:px-6",
+        "flex flex-wrap items-center justify-between gap-2.5 border-ok-border bg-ok-bg px-6 py-2.5 text-[12px] text-ok",
         inline ? "border-t" : "border-b",
       )}
     >
@@ -986,7 +995,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         {merged.appliedCommitSha && (
           <span
             title={merged.appliedCommitSha}
-            className="rounded-[6px] border border-ok-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ok tabular-nums"
+            className="rounded-[6px] border border-ok-border bg-surface px-1.5 py-0.5 font-mono text-[12px] text-ok tabular-nums"
           >
             提交 {shortSha(merged.appliedCommitSha)}
           </span>
@@ -998,7 +1007,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
           type="button"
           variant="ghost"
           size="icon-sm"
-          className="size-7 text-ok hover:bg-surface/80 hover:text-foreground"
+          className="size-7 text-ok [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface/80 [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
           aria-label="关闭合入确认提示"
           onClick={() => setRecentMerged(null)}
         >
@@ -1047,7 +1056,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         <div
           role="alert"
           aria-live="polite"
-          className="space-y-1 rounded-[10px] border border-warn-border bg-warn-bg/85 px-3.5 py-2.5 text-xs text-warn"
+          className="space-y-1 rounded-[10px] border border-warn-border bg-warn-bg/85 px-3.5 py-2.5 text-[12px] text-warn"
         >
           <div className="flex flex-wrap items-center gap-2">
             <AlertTriangle
@@ -1056,7 +1065,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
               aria-hidden="true"
             />
             <Badge variant="warning">提案已更新</Badge>
-            <span className="font-mono text-[11px] text-warn">
+            <span className="font-mono text-[12px] text-warn">
               proposal_changed
             </span>
           </div>
@@ -1064,7 +1073,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
             提案内容或候选分支已更新，请先核对最新差异后再批准合入
           </p>
           {(outcome.currentCandidateCommitSha || outcome.currentUpdatedAt) && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-warn tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px] text-warn tabular-nums">
               {outcome.currentCandidateCommitSha && (
                 <span title={outcome.currentCandidateCommitSha}>
                   最新提交 {shortSha(outcome.currentCandidateCommitSha)}
@@ -1086,7 +1095,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         <div
           role="alert"
           aria-live="polite"
-          className="flex flex-wrap items-start justify-between gap-3 rounded-[10px] border border-warn-border bg-warn-bg/85 px-3.5 py-2.5 text-xs text-warn"
+          className="flex flex-wrap items-start justify-between gap-3 rounded-[10px] border border-warn-border bg-warn-bg/85 px-3.5 py-2.5 text-[12px] text-warn"
         >
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -1096,14 +1105,14 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
                 aria-hidden="true"
               />
               <Badge variant="warning">需先变基复核</Badge>
-              <span className="font-mono text-[11px] text-warn">
+              <span className="font-mono text-[12px] text-warn">
                 rebase_required
               </span>
             </div>
             <p className="m-0 leading-relaxed text-warn">
               候选分支基线已落后于当前主干，需先执行变基复核并核对更新后的差异，再批准合入。
             </p>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-warn tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px] text-warn tabular-nums">
               {outcome.candidateBaseSha && (
                 <span title={outcome.candidateBaseSha}>
                   候选基线 {shortSha(outcome.candidateBaseSha)}
@@ -1116,7 +1125,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
               )}
             </div>
             {!outcome.currentHeadSha && outcome.message && (
-              <div className="font-mono text-[11px] wrap-anywhere text-warn">
+              <div className="font-mono text-[12px] wrap-anywhere text-warn">
                 {outcome.message}
               </div>
             )}
@@ -1133,7 +1142,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
                     >
                       <code
                         title={file}
-                        className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground"
+                        className="min-w-0 flex-1 truncate font-mono text-[12px] text-foreground"
                       >
                         {middleTruncate(file, 44)}
                       </code>
@@ -1162,7 +1171,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         <div
           role="alert"
           aria-live="polite"
-          className="space-y-1.5 rounded-[10px] border border-err-border bg-err-bg/85 px-3.5 py-2.5 text-xs text-err"
+          className="space-y-1.5 rounded-[10px] border border-err-border bg-err-bg/85 px-3.5 py-2.5 text-[12px] text-err"
         >
           <div className="flex flex-wrap items-center gap-2">
             <AlertTriangle
@@ -1176,7 +1185,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
                 : "无法直接合入"}
             </Badge>
             {outcome.code && (
-              <span className="font-mono text-[11px] text-err">
+              <span className="font-mono text-[12px] text-err">
                 {outcome.code}
               </span>
             )}
@@ -1193,14 +1202,14 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         <div
           role="status"
           aria-live="polite"
-          className="space-y-1 rounded-[10px] border border-ok-border bg-ok-bg/85 px-3.5 py-2.5 text-xs text-ok"
+          className="space-y-1 rounded-[10px] border border-ok-border bg-ok-bg/85 px-3.5 py-2.5 text-[12px] text-ok"
         >
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="success">变基成功</Badge>
             <Badge variant="success">已复核</Badge>
             <span
               title={outcome.headSha}
-              className="font-mono text-[11px] text-ok tabular-nums"
+              className="font-mono text-[12px] text-ok tabular-nums"
             >
               主干 HEAD {shortSha(outcome.headSha)}
             </span>
@@ -1217,13 +1226,13 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         <div
           role="status"
           aria-live="polite"
-          className="space-y-1.5 rounded-[10px] border border-warn-border bg-warn-bg/85 px-3.5 py-2.5 text-xs text-warn"
+          className="space-y-1.5 rounded-[10px] border border-warn-border bg-warn-bg/85 px-3.5 py-2.5 text-[12px] text-warn"
         >
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="warning">已变基 · 依赖待复核</Badge>
             <span
               title={outcome.headSha}
-              className="font-mono text-[11px] text-warn tabular-nums"
+              className="font-mono text-[12px] text-warn tabular-nums"
             >
               主干 HEAD {shortSha(outcome.headSha)}
             </span>
@@ -1263,7 +1272,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       <div
         role="alert"
         aria-live="polite"
-        className="space-y-2 rounded-[10px] border border-err-border bg-err-bg/85 px-3.5 py-2.5 text-xs text-err"
+        className="space-y-2 rounded-[10px] border border-err-border bg-err-bg/85 px-3.5 py-2.5 text-[12px] text-err"
       >
         <div className="flex flex-wrap items-center gap-2">
           <AlertTriangle
@@ -1274,7 +1283,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
           <Badge variant="destructive">变基冲突</Badge>
           <span
             title={outcome.headSha}
-            className="font-mono text-[11px] text-err tabular-nums"
+            className="font-mono text-[12px] text-err tabular-nums"
           >
             主干 HEAD {shortSha(outcome.headSha)}
           </span>
@@ -1292,7 +1301,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
               >
                 <code
                   title={file}
-                  className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground"
+                  className="min-w-0 flex-1 truncate font-mono text-[12px] text-foreground"
                 >
                   {middleTruncate(file, 44)}
                 </code>
@@ -1367,18 +1376,18 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         key={item.id}
         ref={isSelected ? selectedCardRef : undefined}
         className={cn(
-          "bg-surface transition-colors duration-[160ms] ease-[var(--ease-out)]",
+          "bg-surface transition-colors duration-[140ms] ease-[var(--ease-out)]",
           isSelected &&
-            "bg-accent/55 text-foreground shadow-[inset_2px_0_0_var(--brand-blue),inset_0_0_0_1px_var(--accent-border)]",
+            "bg-surface-subtle text-foreground shadow-[inset_2px_0_0_var(--primary),inset_0_0_0_1px_var(--border-strong)]",
         )}
       >
         {pinned && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-accent-border bg-accent/65 px-4 py-1.5 text-xs text-accent-foreground min-[860px]:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/80 px-6 py-1.5 text-[12px] text-foreground">
             <div className="flex min-w-0 items-center gap-2">
               <span className="font-medium">已定位提案</span>
               <span
                 title={item.id}
-                className="font-mono text-[11px] text-text-secondary tabular-nums"
+                className="font-mono text-[12px] text-text-secondary tabular-nums"
               >
                 {middleTruncate(item.id, 32)}
               </span>
@@ -1388,7 +1397,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
                 type="button"
                 variant="ghost"
                 size="xs"
-                className="h-6 px-2 text-xs text-accent-foreground hover:bg-surface/80"
+                className="h-6 px-2 text-[12px] text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface/80 [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
                 onClick={() => p.onSelectProposalId?.(undefined)}
               >
                 返回列表
@@ -1397,7 +1406,13 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
           </div>
         )}
 
-        <div className={cn(Q.CLS.row, isSelected && "hover:bg-accent/70")}>
+        <div
+          className={cn(
+            Q.CLS.row,
+            isSelected &&
+              "[@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover/80",
+          )}
+        >
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-2">
               {closed ? (
@@ -1411,14 +1426,25 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
                   候选分支隔离提案
                 </Badge>
               )}
+              {item.candidateBranch &&
+                (!outcome || outcome.kind === "proposal_changed") &&
+                (item.reverifiedAt ? (
+                  <Badge variant="success">已复核</Badge>
+                ) : item.rebasedFromSha ? (
+                  <Badge variant="warning">已变基 · 依赖待复核</Badge>
+                ) : (
+                  item.status === "open" && (
+                    <Badge variant="outline">待变基复核</Badge>
+                  )
+                ))}
               {Q.pageLink(
                 title,
                 () => p.onNavigateWiki(item.path),
-                "text-[14px]",
+                "text-[13px]",
               )}
               <span
                 title={item.path}
-                className="truncate font-mono text-xs text-muted-foreground"
+                className="truncate font-mono text-[12px] text-muted-foreground"
               >
                 {middleTruncate(item.path, 48)}
               </span>
@@ -1464,9 +1490,9 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               size="xs"
-              className="min-w-[84px] bg-surface"
+              className="min-w-[84px] text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
               aria-expanded={exp}
               onClick={() => toggle(item.id)}
             >
@@ -1474,7 +1500,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
                 size={12}
                 aria-hidden="true"
                 className={cn(
-                  "transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none",
+                  "transition-transform duration-[140ms] ease-[var(--ease-out)] motion-reduce:transition-none",
                   exp && "rotate-90",
                 )}
               />
@@ -1488,9 +1514,9 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
             {canAct && (
               <Button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 size="xs"
-                className="min-w-[60px] bg-surface text-text-secondary hover:border-err-border hover:bg-err-bg hover:text-err"
+                className="min-w-[60px] text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-err-bg [@media(hover:hover)_and_(pointer:fine)]:hover:text-err"
                 disabled={anyBusy || actionsDisabled}
                 data-agent-confirm={`驳回修订提案「${title}」（${item.path}）`}
                 onClick={() => {
@@ -1526,91 +1552,8 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
           </div>
         </div>
 
-        {item.candidateBranch && (
-          <div className="space-y-2.5 border-t border-border-subtle bg-surface-subtle/60 px-4 py-2.5 text-xs text-text-secondary min-[860px]:px-6">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
-                <span className="inline-flex max-w-full items-center gap-1 rounded-[6px] border border-accent-border bg-accent/80 px-2 py-0.5">
-                  <GitBranch
-                    size={12}
-                    className="shrink-0 text-accent-foreground"
-                    aria-hidden="true"
-                  />
-                  <code
-                    title={item.candidateBranch}
-                    className="truncate font-mono text-[11px] font-medium text-accent-foreground"
-                  >
-                    {middleTruncate(item.candidateBranch, 44)}
-                  </code>
-                </span>
-                {renderCopyButton(
-                  `branch:${item.id}`,
-                  item.candidateBranch,
-                  `复制候选分支 ${item.candidateBranch}`,
-                )}
-                {item.candidateCommitSha && (
-                  <span
-                    title={item.candidateCommitSha}
-                    className="font-mono text-[11px] text-text-secondary tabular-nums"
-                  >
-                    提交 {shortSha(item.candidateCommitSha)}
-                  </span>
-                )}
-                {item.candidateBaseSha && (
-                  <span
-                    title={item.candidateBaseSha}
-                    className="font-mono text-[11px] text-text-secondary tabular-nums"
-                  >
-                    基线 {shortSha(item.candidateBaseSha)}
-                  </span>
-                )}
-                {item.rebasedFromSha && (
-                  <span
-                    title={item.rebasedFromSha}
-                    className="font-mono text-[11px] text-text-secondary tabular-nums"
-                  >
-                    原基线 {shortSha(item.rebasedFromSha)}
-                  </span>
-                )}
-                {item.reverifiedAt && (
-                  <span
-                    title={formatFullTime(item.reverifiedAt)}
-                    className="font-mono text-[11px] text-muted-foreground tabular-nums"
-                  >
-                    复核时间 {formatRelativeTime(item.reverifiedAt)}
-                  </span>
-                )}
-              </div>
-              {(!outcome || outcome.kind === "proposal_changed") && (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {item.reverifiedAt ? (
-                    <Badge variant="success">已复核</Badge>
-                  ) : item.rebasedFromSha ? (
-                    <Badge variant="warning">已变基 · 依赖待复核</Badge>
-                  ) : (
-                    item.status === "open" && (
-                      <Badge variant="outline">待变基复核</Badge>
-                    )
-                  )}
-                </div>
-              )}
-            </div>
-
-            {outcome &&
-              renderOutcomeBanner(
-                item,
-                outcome,
-                canAct,
-                drift,
-                staleCount,
-                unresolvedCount,
-                actionsDisabled,
-              )}
-          </div>
-        )}
-
-        {!item.candidateBranch && outcome && (
-          <div className="border-t border-border-subtle bg-surface-subtle/60 px-4 py-2.5 min-[860px]:px-6">
+        {outcome && (
+          <div className="border-t border-border-subtle bg-surface-subtle/60 px-6 py-2.5">
             {renderOutcomeBanner(
               item,
               outcome,
@@ -1629,8 +1572,62 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
 
         {exp && (
           <div className="border-t border-border-subtle bg-surface">
+            {item.candidateBranch && (
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-border-subtle bg-surface-subtle/60 px-6 py-2 text-[12px] text-text-secondary">
+                <span className="inline-flex max-w-full items-center gap-1 rounded-[6px] border border-accent-border bg-accent/80 px-2 py-0.5">
+                  <GitBranch
+                    size={12}
+                    className="shrink-0 text-accent-foreground"
+                    aria-hidden="true"
+                  />
+                  <code
+                    title={item.candidateBranch}
+                    className="truncate font-mono text-[12px] font-medium text-accent-foreground"
+                  >
+                    {middleTruncate(item.candidateBranch, 44)}
+                  </code>
+                </span>
+                {renderCopyButton(
+                  `branch:${item.id}`,
+                  item.candidateBranch,
+                  `复制候选分支 ${item.candidateBranch}`,
+                )}
+                {item.candidateCommitSha && (
+                  <span
+                    title={item.candidateCommitSha}
+                    className="font-mono text-[12px] text-text-secondary tabular-nums"
+                  >
+                    提交 {shortSha(item.candidateCommitSha)}
+                  </span>
+                )}
+                {item.candidateBaseSha && (
+                  <span
+                    title={item.candidateBaseSha}
+                    className="font-mono text-[12px] text-text-secondary tabular-nums"
+                  >
+                    基线 {shortSha(item.candidateBaseSha)}
+                  </span>
+                )}
+                {item.rebasedFromSha && (
+                  <span
+                    title={item.rebasedFromSha}
+                    className="font-mono text-[12px] text-text-secondary tabular-nums"
+                  >
+                    原基线 {shortSha(item.rebasedFromSha)}
+                  </span>
+                )}
+                {item.reverifiedAt && (
+                  <span
+                    title={formatFullTime(item.reverifiedAt)}
+                    className="font-mono text-[12px] text-muted-foreground tabular-nums"
+                  >
+                    复核时间 {formatRelativeTime(item.reverifiedAt)}
+                  </span>
+                )}
+              </div>
+            )}
             {item.lintWarnings.length > 0 && (
-              <div className="flex flex-col gap-1 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn min-[860px]:px-6">
+              <div className="flex flex-col gap-1 border-b border-warn-border bg-warn-bg px-6 py-2 text-[12px] text-warn">
                 {item.lintWarnings.map((w, i) => (
                   <div
                     key={`${item.id}-${w.code}-${w.target ?? i}`}
@@ -1647,7 +1644,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
               </div>
             )}
             {item.preflightSummary && (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border-subtle bg-surface-subtle/60 px-4 py-1.5 text-xs text-text-secondary tabular-nums min-[860px]:px-6">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border-subtle bg-surface-subtle/60 px-6 py-1.5 text-[12px] text-text-secondary tabular-nums">
                 <span>声明预检：共 {item.preflightSummary.totalClaims} 条</span>
                 <span
                   className={
@@ -1672,7 +1669,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
             {isItemDetailError && detailQ && (
               <div
                 role="alert"
-                className="flex flex-wrap items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn min-[860px]:px-6"
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-6 py-2 text-[12px] text-warn"
               >
                 <span className="min-w-0 truncate">
                   {isItemDetailTerminal
@@ -1693,7 +1690,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
               </div>
             )}
             <div
-              className={`flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-4 py-1.5 text-muted-foreground min-[860px]:px-6 ${Q.CLS.mono}`}
+              className={`flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-6 py-1.5 text-muted-foreground ${Q.CLS.mono}`}
             >
               <span title={item.path} className="truncate">
                 {item.path}
@@ -1702,7 +1699,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
                 {isItemDetailFetching && (
                   <span
                     role="status"
-                    className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+                    className="inline-flex items-center gap-1 text-[12px] text-muted-foreground"
                   >
                     <Loader2
                       size={11}
@@ -1719,7 +1716,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
               lines={diffLines}
               keyPrefix={item.id}
               lineNums
-              cls="max-h-[380px] py-1.5 text-xs leading-relaxed"
+              cls="max-h-[380px] py-1.5 text-[12px] leading-relaxed"
               empty="无文本差异内容。"
             />
           </div>
@@ -1770,26 +1767,31 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
     showTopMergedBanner,
   );
 
+  const statusSelect = Q.filterSelect(
+    filter,
+    setFilter,
+    [
+      ["open", "待审批"],
+      ["all", "全部状态"],
+      ["approved", "已合并"],
+      ["rejected", "已驳回"],
+      ["superseded", "已替代"],
+    ],
+    "按状态筛选修订提案",
+  );
+  const isCalmEmpty =
+    !queue.failure &&
+    !permissionError &&
+    !deepPermissionDenied &&
+    !hasTopContext &&
+    !queue.query.trim() &&
+    listItems.length === 0 &&
+    queue.data?.pagination?.total === 0;
+  const hideToolbar = isCalmEmpty && filter === "open";
+
   return (
     <>
-      {queue.toolbar(
-        Q.filterSelect(
-          filter,
-          setFilter,
-          [
-            ["open", "待审批"],
-            ["all", "全部状态"],
-            ["approved", "已合并"],
-            ["rejected", "已驳回"],
-            ["superseded", "已替代"],
-          ],
-          "按状态筛选修订提案",
-          "h-8 w-30",
-        ),
-        <span className="hidden text-xs text-muted-foreground min-[960px]:inline">
-          核对差异后合入或驳回；「事实纠偏」可批量生成提案
-        </span>,
-      )}
+      {hideToolbar ? queue.refreshWarning : queue.toolbar(statusSelect)}
 
       {showTopMergedBanner &&
         activeRecentMerged &&
@@ -1798,7 +1800,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       {showDeepLoading && (
         <div
           role="status"
-          className="flex items-center gap-2 border-b border-accent-border bg-accent/65 px-4 py-3 text-xs text-accent-foreground min-[860px]:px-6"
+          className="flex items-center gap-2 border-b border-border-subtle bg-surface-subtle/80 px-6 py-3 text-[12px] text-foreground"
         >
           <Loader2
             size={14}
@@ -1812,7 +1814,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       {showDeepError && selectedProposalId && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 border-b border-warn-border bg-warn-bg px-4 py-3.5 text-xs text-warn min-[860px]:px-6"
+          className="flex flex-wrap items-center justify-between gap-3 border-b border-warn-border bg-warn-bg px-6 py-3.5 text-[12px] text-warn"
         >
           <div className="flex min-w-0 items-start gap-2.5">
             <AlertTriangle
@@ -1827,7 +1829,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-warn">
                 <span
                   title={selectedProposalId}
-                  className="font-mono text-[11px] tabular-nums"
+                  className="font-mono text-[12px] tabular-nums"
                 >
                   提案 ID：{middleTruncate(selectedProposalId, 36)}
                 </span>
@@ -1884,7 +1886,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       {showDeepRefreshWarning && (
         <div
           role="alert"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn min-[860px]:px-6"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-6 py-2 text-[12px] text-warn"
         >
           <span className="min-w-0 truncate" title={deepErrorMessage}>
             定位提案刷新失败，当前保留上次内容
@@ -1902,8 +1904,15 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       )}
 
       {pinnedDeepProposal && (
-        <div className="border-b border-border-subtle">
-          {renderItem(pinnedDeepProposal, true)}
+        <div
+          className={cn(
+            "bg-surface-subtle/40 px-6 pt-5",
+            listItems.length === 0 && "pb-5",
+          )}
+        >
+          <div className="overflow-hidden rounded-[12px] border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(15,39,92,0.03)]">
+            {renderItem(pinnedDeepProposal, true)}
+          </div>
         </div>
       )}
 
@@ -1920,11 +1929,13 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       ) : !queue.data && queue.loading ? (
         <PageLoading label="正在加载修订提案" />
       ) : listItems.length > 0 ? (
-        <div className="divide-y divide-border-subtle">
-          {listItems.map((it) => renderItem(it, false))}
+        <div className="bg-surface-subtle/40 px-6 py-5">
+          <div className="divide-y divide-border-subtle overflow-hidden rounded-[12px] border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(15,39,92,0.03)]">
+            {listItems.map((it) => renderItem(it, false))}
+          </div>
         </div>
       ) : hasTopContext ? (
-        <div className="flex flex-col items-center gap-2 px-4 py-6 text-center text-xs text-muted-foreground min-[860px]:px-6">
+        <div className="flex flex-col items-center gap-2 px-6 py-6 text-center text-[12px] text-muted-foreground">
           <span>
             {queue.query
               ? "当前搜索条件下没有其他修订提案"
@@ -1943,6 +1954,27 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
             </Button>
           )}
         </div>
+      ) : !queue.query && queue.data?.pagination?.total === 0 ? (
+        <PageState
+          className="min-h-72"
+          icon={<GitBranch size={20} aria-hidden />}
+          title={filter === "open" ? "暂无待审批提案" : "当前状态下没有提案"}
+          description={
+            filter === "open"
+              ? "当协作者或自动同步提交文档修订时，待审批变更将汇总于此。"
+              : "当前筛选状态下暂无修订提案记录。"
+          }
+        >
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
+            onClick={() => setFilter(filter === "open" ? "all" : "open")}
+          >
+            {filter === "open" ? "查看全部历史提案" : "返回待审批"}
+          </Button>
+        </PageState>
       ) : (
         queue.state
       )}
@@ -2021,13 +2053,16 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
               <FieldLabel>驳回说明（可选）</FieldLabel>
               <Textarea
                 rows={3}
+                className="resize-none"
+                autoFocus
+                data-autofocus=""
                 value={activeReject ? rejectNote : ""}
                 disabled={busy !== null}
                 onValueChange={setRejectNote}
                 placeholder="填写需要补充或修正的原因..."
               />
             </Field>
-            <div className="mt-1 flex justify-end gap-2">
+            <div className="mt-1 flex justify-end gap-2 border-t border-border-subtle pt-4">
               <D.DialogClose
                 render={
                   <Button variant="ghost" size="sm" disabled={busy !== null} />

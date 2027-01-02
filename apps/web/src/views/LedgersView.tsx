@@ -261,9 +261,6 @@ export function LedgersView({
     selectedLedgerId,
   );
   const [detailTab, setDetailTab] = useState<DetailSectionTab>("all");
-  const [mobilePane, setMobilePane] = useState<"list" | "detail">(
-    selectedLedgerId ? "detail" : "list",
-  );
 
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const prevKbIdRef = useRef(kb.id);
@@ -320,7 +317,6 @@ export function LedgersView({
     });
     setLocalSelectedId(selectedLedgerId);
     setDetailTab("all");
-    setMobilePane(selectedLedgerId ? "detail" : "list");
   }, [kb.id, normalizedInitialScenario, selectedLedgerId]);
 
   useEffect(() => {
@@ -328,7 +324,6 @@ export function LedgersView({
     prevSelectedPropRef.current = selectedLedgerId;
     setLocalSelectedId(selectedLedgerId);
     setDetailTab("all");
-    if (selectedLedgerId) setMobilePane("detail");
   }, [selectedLedgerId]);
 
   useEffect(() => {
@@ -610,8 +605,6 @@ export function LedgersView({
   const selectLedger = (ledgerId?: string, replace?: boolean) => {
     setLocalSelectedId(ledgerId);
     setDetailTab("all");
-    if (ledgerId) setMobilePane("detail");
-    else setMobilePane("list");
     onSyncRoute?.({ ledgerId, scenarioPath: scenarioFilter }, replace);
   };
 
@@ -632,7 +625,6 @@ export function LedgersView({
 
   const handleReturnToList = () => {
     setLocalSelectedId(undefined);
-    setMobilePane("list");
     onSyncRoute?.({ ledgerId: undefined, scenarioPath: scenarioFilter }, true);
   };
 
@@ -653,14 +645,26 @@ export function LedgersView({
     ? listPagination.hasNext
     : currentPage < totalPages;
 
-  const headerCount = listLoaded
+  const rawHeaderCount = listLoaded
     ? hasActiveServerFilters
       ? listTotal
       : Math.max(listTotal, visibleLedgers.length)
     : undefined;
+  const headerCount = rawHeaderCount || undefined;
 
   const initialSplitLoading =
     listLoading && !listLoaded && !activeDetail && !detailError;
+  const isTrulyEmpty =
+    !initialSplitLoading &&
+    !(
+      listError &&
+      !visibleLedgers.length &&
+      !activeDetail &&
+      !selectedLedgerId
+    ) &&
+    !visibleLedgers.length &&
+    !selectedLedgerId &&
+    !hasActiveFilters;
 
   const visitedResources = useMemo(
     () => (activeDetail ? [...new Set(activeDetail.visitedResources)] : []),
@@ -687,31 +691,29 @@ export function LedgersView({
     const anchorLabel = extractAnchorLabel(resource);
 
     return (
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         <span
           title={resource}
-          className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-[5px] border border-border bg-surface-subtle px-2 py-0.5 font-mono text-[11.5px] text-text-secondary"
+          className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono text-[12px] text-muted-foreground"
         >
           <I.FileCode2
-            size={11}
+            size={12}
             className="shrink-0 text-muted-foreground"
             aria-hidden
           />
           <span className="truncate">{middleTruncate(resource, maxLen)}</span>
         </span>
         {anchorLabel && (
-          <Badge
-            variant="outline"
-            className="font-mono text-[11px] tabular-nums"
-          >
+          <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
             {anchorLabel}
-          </Badge>
+          </span>
         )}
         {openable && (
           <Button
             type="button"
             size="xs"
-            variant="outline"
+            variant="ghost"
+            className="text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent"
             onClick={() => openWikiTarget(wikiTarget)}
           >
             {isExternal ? (
@@ -739,33 +741,33 @@ export function LedgersView({
           fact.status === "contradicted"
             ? "bg-err-bg/45 shadow-[inset_2px_0_0_var(--err-dot)]"
             : fact.status === "unconfirmed_lead"
-              ? "shadow-[inset_2px_0_0_var(--warn-dot)] hover:bg-surface-hover/70"
-              : "shadow-[inset_2px_0_0_var(--ok-dot)] hover:bg-surface-hover/70",
+              ? "shadow-[inset_2px_0_0_var(--warn-dot)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover/70"
+              : "shadow-[inset_2px_0_0_var(--ok-dot)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover/70",
         )}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
             {fact.chainId && (
-              <Badge variant="outline" className="font-mono text-[11px]">
+              <span className="font-mono text-[12px] text-muted-foreground">
                 链路 {middleTruncate(fact.chainId, 24)}
-              </Badge>
+              </span>
             )}
             {fact.environment && (
-              <Badge variant="secondary" className="text-[11px]">
+              <span className="font-mono text-[12px] text-muted-foreground">
                 {fact.environment}
-              </Badge>
+              </span>
             )}
             {fact.revision && (
               <span
                 title={fact.revision}
-                className="rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-text-secondary"
+                className="font-mono text-[12px] tabular-nums text-muted-foreground"
               >
                 @{middleTruncate(fact.revision, 14)}
               </span>
             )}
             {lineLabel && (
-              <span className="rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-text-secondary">
+              <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                 {lineLabel}
               </span>
             )}
@@ -773,12 +775,12 @@ export function LedgersView({
           <time
             dateTime={fact.verifiedAt}
             title={formatDateTime(fact.verifiedAt)}
-            className="shrink-0 text-[11px] tabular-nums text-muted-foreground"
+            className="shrink-0 text-[12px] tabular-nums text-muted-foreground"
           >
             {formatRelativeTime(fact.verifiedAt)}
           </time>
         </div>
-        <p className="m-0 break-words text-[13.5px] leading-relaxed text-foreground">
+        <p className="m-0 break-words text-[13px] leading-relaxed text-foreground">
           {fact.statement}
         </p>
         {fact.resource && renderResourceLink(fact.resource)}
@@ -804,15 +806,15 @@ export function LedgersView({
           </div>
           <span
             title={item.id}
-            className="font-mono text-[11px] tabular-nums text-err"
+            className="font-mono text-[12px] tabular-nums text-err"
           >
             #{middleTruncate(item.id, 22)}
           </span>
         </div>
 
-        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] md:items-stretch">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch gap-2.5">
           <div className="flex min-w-0 flex-col gap-2 rounded-[8px] border border-err-border/60 bg-surface p-3.5">
-            <span className="inline-flex w-fit items-center gap-1 rounded-[5px] bg-err-bg px-1.5 py-0.5 text-[11px] font-semibold tracking-normal text-err">
+            <span className="inline-flex w-fit items-center gap-1 rounded-[5px] bg-err-bg px-1.5 py-0.5 text-[12px] font-semibold tracking-normal text-err">
               冲突主张 A
             </span>
             <p className="m-0 break-words text-[13px] leading-relaxed text-foreground">
@@ -820,13 +822,13 @@ export function LedgersView({
             </p>
             {item.resourceA && renderResourceLink(item.resourceA, 42)}
           </div>
-          <div className="flex items-center justify-center md:px-0.5">
-            <span className="rounded-full bg-surface px-2 py-0.5 font-mono text-[10.5px] font-semibold uppercase text-err shadow-[inset_0_0_0_1px_var(--err-border)]">
+          <div className="flex items-center justify-center px-0.5">
+            <span className="rounded-full bg-surface px-2 py-0.5 font-mono text-[12px] font-semibold uppercase text-err shadow-[inset_0_0_0_1px_var(--err-border)]">
               vs
             </span>
           </div>
           <div className="flex min-w-0 flex-col gap-2 rounded-[8px] border border-err-border/60 bg-surface p-3.5">
-            <span className="inline-flex w-fit items-center gap-1 rounded-[5px] bg-err-bg px-1.5 py-0.5 text-[11px] font-semibold tracking-normal text-err">
+            <span className="inline-flex w-fit items-center gap-1 rounded-[5px] bg-err-bg px-1.5 py-0.5 text-[12px] font-semibold tracking-normal text-err">
               冲突主张 B
             </span>
             <p className="m-0 break-words text-[13px] leading-relaxed text-foreground">
@@ -849,17 +851,17 @@ export function LedgersView({
     return (
       <article key={key} className="flex min-w-0 flex-col gap-2 px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <Badge variant="secondary">已排除</Badge>
             {item.chainId && (
-              <Badge variant="outline" className="font-mono text-[11px]">
+              <span className="font-mono text-[12px] text-muted-foreground">
                 链路 {middleTruncate(item.chainId, 24)}
-              </Badge>
+              </span>
             )}
             {item.path && (
               <span
                 title={item.path}
-                className="min-w-0 truncate font-mono text-xs font-medium text-foreground"
+                className="min-w-0 truncate font-mono text-[12px] font-medium text-foreground"
               >
                 {middleTruncate(item.path, 52)}
               </span>
@@ -869,7 +871,8 @@ export function LedgersView({
             <Button
               type="button"
               size="xs"
-              variant="outline"
+              variant="ghost"
+              className="text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent"
               onClick={() => openWikiTarget(pathTarget)}
             >
               {isExternalPath ? (
@@ -886,7 +889,7 @@ export function LedgersView({
         </p>
         {item.evidenceRef && (
           <div className="flex flex-col gap-1">
-            <span className="text-[11px] font-medium text-muted-foreground">
+            <span className="text-[12px] font-medium text-muted-foreground">
               排除依据
             </span>
             {renderResourceLink(item.evidenceRef)}
@@ -917,7 +920,7 @@ export function LedgersView({
           </h3>
           <span
             className={cn(
-              "rounded-[5px] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums",
+              "rounded-[5px] px-1.5 py-0.5 font-mono text-[12px] font-medium tabular-nums",
               ledger.contradictions.length > 0
                 ? "bg-err-bg text-err"
                 : "bg-surface-muted text-muted-foreground",
@@ -932,86 +935,95 @@ export function LedgersView({
           {ledger.contradictions.map(renderContradictionCard)}
         </div>
       ) : (
-        <p className="m-0 rounded-[8px] bg-surface-subtle/55 px-4 py-3 text-xs text-muted-foreground">
+        <p className="m-0 rounded-[8px] bg-surface-subtle/55 px-4 py-3 text-[12px] text-muted-foreground">
           当前未记录事实冲突或证据矛盾。
         </p>
       )}
     </section>
   );
 
-  const renderFactsSection = (ledger: VerificationLedger) => (
+  const renderFactsSection = (
+    ledger: VerificationLedger,
+    omitEmpty = false,
+  ) => (
     <div className="flex flex-col gap-6">
-      <section
-        aria-label="已确认事实"
-        className="flex flex-col gap-2.5 border-t border-border-subtle pt-4"
-      >
-        <div className="flex items-center gap-2">
-          <I.CheckCircle2 size={15} className="text-ok" aria-hidden />
-          <h3 className="m-0 text-[15px] font-semibold tracking-normal text-foreground">
-            已确认事实
-          </h3>
-          <span className="rounded-[5px] bg-ok-bg px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-ok">
-            {ledger.confirmedFacts.length}
-          </span>
-        </div>
-        {ledger.confirmedFacts.length > 0 ? (
-          <div className="divide-y divide-border-subtle overflow-hidden rounded-[10px] bg-surface-subtle/35">
-            {ledger.confirmedFacts.map(renderFactCard)}
+      {(!omitEmpty || ledger.confirmedFacts.length > 0) && (
+        <section
+          aria-label="已确认事实"
+          className="flex flex-col gap-2.5 border-t border-border-subtle pt-4"
+        >
+          <div className="flex items-center gap-2">
+            <I.CheckCircle2 size={15} className="text-ok" aria-hidden />
+            <h3 className="m-0 text-[15px] font-semibold tracking-normal text-foreground">
+              已确认事实
+            </h3>
+            <span className="rounded-[5px] bg-ok-bg px-1.5 py-0.5 font-mono text-[12px] font-medium tabular-nums text-ok">
+              {ledger.confirmedFacts.length}
+            </span>
           </div>
-        ) : (
-          <p className="m-0 rounded-[8px] bg-surface-subtle/55 px-4 py-3 text-xs text-muted-foreground">
-            暂无已确认事实记录。
-          </p>
-        )}
-      </section>
+          {ledger.confirmedFacts.length > 0 ? (
+            <div className="divide-y divide-border-subtle overflow-hidden rounded-[10px] bg-surface-subtle/35">
+              {ledger.confirmedFacts.map(renderFactCard)}
+            </div>
+          ) : (
+            <p className="m-0 rounded-[8px] bg-surface-subtle/55 px-4 py-3 text-[12px] text-muted-foreground">
+              暂无已确认事实记录。
+            </p>
+          )}
+        </section>
+      )}
 
-      <section
-        aria-label="未核实线索"
-        className="flex flex-col gap-2.5 border-t border-border-subtle pt-4"
-      >
-        <div className="flex items-center gap-2">
-          <I.HelpCircle size={15} className="text-warn" aria-hidden />
-          <h3 className="m-0 text-[15px] font-semibold tracking-normal text-foreground">
-            未核实线索
-          </h3>
-          <span className="rounded-[5px] bg-warn-bg px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-warn">
-            {ledger.unconfirmedLeads.length}
-          </span>
-        </div>
-        {ledger.unconfirmedLeads.length > 0 ? (
-          <div className="divide-y divide-border-subtle overflow-hidden rounded-[10px] bg-surface-subtle/35">
-            {ledger.unconfirmedLeads.map(renderFactCard)}
+      {(!omitEmpty || ledger.unconfirmedLeads.length > 0) && (
+        <section
+          aria-label="未核实线索"
+          className="flex flex-col gap-2.5 border-t border-border-subtle pt-4"
+        >
+          <div className="flex items-center gap-2">
+            <I.HelpCircle size={15} className="text-warn" aria-hidden />
+            <h3 className="m-0 text-[15px] font-semibold tracking-normal text-foreground">
+              未核实线索
+            </h3>
+            <span className="rounded-[5px] bg-warn-bg px-1.5 py-0.5 font-mono text-[12px] font-medium tabular-nums text-warn">
+              {ledger.unconfirmedLeads.length}
+            </span>
           </div>
-        ) : (
-          <p className="m-0 rounded-[8px] bg-surface-subtle/55 px-4 py-3 text-xs text-muted-foreground">
-            暂无待进一步核实的线索。
-          </p>
-        )}
-      </section>
+          {ledger.unconfirmedLeads.length > 0 ? (
+            <div className="divide-y divide-border-subtle overflow-hidden rounded-[10px] bg-surface-subtle/35">
+              {ledger.unconfirmedLeads.map(renderFactCard)}
+            </div>
+          ) : (
+            <p className="m-0 rounded-[8px] bg-surface-subtle/55 px-4 py-3 text-[12px] text-muted-foreground">
+              暂无待进一步核实的线索。
+            </p>
+          )}
+        </section>
+      )}
 
-      <section
-        aria-label="已排除路径"
-        className="flex flex-col gap-2.5 border-t border-border-subtle pt-4"
-      >
-        <div className="flex items-center gap-2">
-          <I.Ban size={15} className="text-muted-foreground" aria-hidden />
-          <h3 className="m-0 text-[15px] font-semibold tracking-normal text-foreground">
-            已排除路径
-          </h3>
-          <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
-            {ledger.excludedPaths.length}
-          </span>
-        </div>
-        {ledger.excludedPaths.length > 0 ? (
-          <div className="divide-y divide-border-subtle overflow-hidden rounded-[10px] bg-surface-subtle/55">
-            {ledger.excludedPaths.map(renderExcludedPathCard)}
+      {(!omitEmpty || ledger.excludedPaths.length > 0) && (
+        <section
+          aria-label="已排除路径"
+          className="flex flex-col gap-2.5 border-t border-border-subtle pt-4"
+        >
+          <div className="flex items-center gap-2">
+            <I.Ban size={15} className="text-muted-foreground" aria-hidden />
+            <h3 className="m-0 text-[15px] font-semibold tracking-normal text-foreground">
+              已排除路径
+            </h3>
+            <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[12px] font-medium tabular-nums text-muted-foreground">
+              {ledger.excludedPaths.length}
+            </span>
           </div>
-        ) : (
-          <p className="m-0 rounded-[8px] bg-surface-subtle/55 px-4 py-3 text-xs text-muted-foreground">
-            暂无已排除的调用链路或分支路径。
-          </p>
-        )}
-      </section>
+          {ledger.excludedPaths.length > 0 ? (
+            <div className="divide-y divide-border-subtle overflow-hidden rounded-[10px] bg-surface-subtle/55">
+              {ledger.excludedPaths.map(renderExcludedPathCard)}
+            </div>
+          ) : (
+            <p className="m-0 rounded-[8px] bg-surface-subtle/55 px-4 py-3 text-[12px] text-muted-foreground">
+              暂无已排除的调用链路或分支路径。
+            </p>
+          )}
+        </section>
+      )}
     </div>
   );
 
@@ -1030,7 +1042,7 @@ export function LedgersView({
           <h3 className="m-0 text-[15px] font-semibold tracking-normal text-foreground">
             已访问证据资源
           </h3>
-          <span className="rounded-[5px] bg-accent px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-accent-foreground">
+          <span className="rounded-[5px] bg-accent px-1.5 py-0.5 font-mono text-[12px] font-medium tabular-nums text-accent-foreground">
             {visitedResources.length} / {MAX_EVIDENCE_VISITS}
           </span>
         </div>
@@ -1051,23 +1063,23 @@ export function LedgersView({
             return (
               <div
                 key={resource}
-                className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 shadow-[inset_2px_0_0_var(--brand-blue)] transition-[background-color] duration-[160ms] ease-[var(--ease-out)] hover:bg-accent/35"
+                className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 shadow-[inset_2px_0_0_var(--brand-blue)] transition-[background-color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent/35"
               >
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                  <span className="w-6 shrink-0 font-mono text-[11px] font-medium tabular-nums text-accent-foreground">
+                  <span className="w-6 shrink-0 font-mono text-[12px] font-medium tabular-nums text-accent-foreground">
                     {String(idx + 1).padStart(2, "0")}
                   </span>
-                  <Badge variant="accent" className="shrink-0 text-[11px]">
+                  <Badge variant="accent" className="shrink-0 text-[12px]">
                     {wikiTarget ? "OKF 文档" : evidenceOrigin(resource)}
                   </Badge>
                   <span
                     title={resource}
-                    className="min-w-0 truncate font-mono text-xs text-foreground"
+                    className="min-w-0 truncate font-mono text-[12px] text-foreground"
                   >
                     {middleTruncate(resource, 60)}
                   </span>
                   {anchorLabel && (
-                    <span className="rounded-[5px] bg-surface px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-text-secondary">
+                    <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                       {anchorLabel}
                     </span>
                   )}
@@ -1076,7 +1088,8 @@ export function LedgersView({
                   <Button
                     type="button"
                     size="xs"
-                    variant="outline"
+                    variant="ghost"
+                    className="text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent"
                     onClick={() => openWikiTarget(wikiTarget)}
                   >
                     {isExternal ? (
@@ -1092,14 +1105,14 @@ export function LedgersView({
           })}
         </div>
       ) : (
-        <p className="m-0 rounded-[8px] bg-surface-subtle/55 px-4 py-3 text-xs text-muted-foreground">
+        <p className="m-0 rounded-[8px] bg-surface-subtle/55 px-4 py-3 text-[12px] text-muted-foreground">
           尚未记录已访问的证据资源。
         </p>
       )}
 
       {visitedScenarios.length > 0 && (
         <div className="flex flex-col gap-2 pt-1">
-          <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+          <div className="flex items-center gap-2 text-[12px] font-medium text-muted-foreground">
             <I.Route size={13} aria-hidden />
             <span>已访问业务场景</span>
             <span className="font-mono tabular-nums">
@@ -1143,7 +1156,7 @@ export function LedgersView({
           <h3 className="m-0 text-[15px] font-semibold tracking-normal text-foreground">
             未覆盖与已上报缺口
           </h3>
-          <span className="rounded-[5px] bg-warn-bg px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-warn">
+          <span className="rounded-[5px] bg-warn-bg px-1.5 py-0.5 font-mono text-[12px] font-medium tabular-nums text-warn">
             {uncoveredScope.length + gapRequestIds.length}
           </span>
         </div>
@@ -1159,14 +1172,14 @@ export function LedgersView({
       </div>
 
       {uncoveredScope.length === 0 && gapRequestIds.length === 0 ? (
-        <p className="m-0 rounded-[8px] bg-surface-subtle/55 px-4 py-3 text-xs text-muted-foreground">
+        <p className="m-0 rounded-[8px] bg-surface-subtle/55 px-4 py-3 text-[12px] text-muted-foreground">
           暂无未覆盖范围或已上报的知识缺口工单。
         </p>
       ) : (
         <div className="flex flex-col gap-3">
           {uncoveredScope.length > 0 && (
             <div className="flex flex-col gap-1.5 rounded-[10px] bg-warn-bg/60 p-4 shadow-[inset_2px_0_0_var(--warn-dot)]">
-              <div className="text-xs font-semibold text-warn">
+              <div className="text-[12px] font-semibold text-warn">
                 未覆盖范围（{uncoveredScope.length}）
               </div>
               <ul className="m-0 flex list-disc flex-col gap-1 pl-4 text-[13px] leading-relaxed text-foreground">
@@ -1182,7 +1195,7 @@ export function LedgersView({
           {gapRequestIds.length > 0 && (
             <div className="flex flex-col gap-2.5 rounded-[10px] bg-surface-subtle/60 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-foreground">
+                <span className="text-[12px] font-semibold text-foreground">
                   已创建知识需求工单（{gapRequestIds.length}）
                 </span>
                 <Button
@@ -1203,7 +1216,7 @@ export function LedgersView({
                     size="xs"
                     variant="outline"
                     title={reqId}
-                    className="hover:border-accent-border hover:bg-accent hover:text-accent-foreground"
+                    className="[@media(hover:hover)_and_(pointer:fine)]:hover:border-accent-border [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground"
                     onClick={() => onOpenRequests(false, reqId)}
                   >
                     <I.Ticket size={12} aria-hidden />
@@ -1270,131 +1283,133 @@ export function LedgersView({
         actions={
           <Button
             type="button"
-            size="sm"
-            variant="outline"
-            className="min-w-[84px] justify-center"
+            size="icon-sm"
+            variant="ghost"
+            aria-label="刷新核验台账"
+            title="刷新"
             disabled={listLoading || listRefreshing}
             onClick={handleRefresh}
           >
             <I.RefreshCw
-              size={13}
+              size={14}
               className={cn((listLoading || listRefreshing) && "animate-spin")}
               aria-hidden
             />
-            <span>刷新</span>
           </Button>
         }
       />
 
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-border-subtle bg-surface-subtle/60 px-6 py-2.5 max-[860px]:px-4">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          <Select<LedgerStatusFilter>
-            items={STATUS_FILTER_OPTIONS}
-            value={statusFilter}
-            onValueChange={(val) => {
-              if (val === null) return;
-              setStatusFilter(val);
-              setLocalSelectedId(undefined);
-              onSyncRoute?.(
-                { ledgerId: undefined, scenarioPath: scenarioFilter },
-                true,
-              );
-            }}
-          >
-            <SelectTrigger
-              aria-label="按状态筛选核验台账"
-              className="h-8 w-[132px] bg-surface text-xs"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {STATUS_FILTER_OPTIONS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          <InputGroup className="h-8 w-[260px] bg-surface max-[640px]:w-full">
-            <I.Search
-              size={13}
-              className="shrink-0 text-muted-foreground"
-              aria-hidden
-            />
-            <Input
-              aria-label="搜索核验台账"
-              className="h-8 text-[12.5px]"
-              placeholder="搜索任务标识、场景路径或执行者…"
-              value={searchInput}
-              onValueChange={(next, details) => {
-                setSearchInput(next);
-                if (details.reason === "clear-press" || !next.trim())
-                  setDebouncedQuery("");
+      {listLoaded && !isTrulyEmpty && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-border-subtle bg-surface px-6 py-2.5">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <Select<LedgerStatusFilter>
+              items={STATUS_FILTER_OPTIONS}
+              value={statusFilter}
+              onValueChange={(val) => {
+                if (val === null) return;
+                setStatusFilter(val);
+                setLocalSelectedId(undefined);
+                onSyncRoute?.(
+                  { ledgerId: undefined, scenarioPath: scenarioFilter },
+                  true,
+                );
               }}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing) return;
-                if (event.key === "Enter")
-                  setDebouncedQuery(searchInput.trim());
-                if (event.key === "Escape" && searchInput) {
+            >
+              <SelectTrigger
+                aria-label="按状态筛选核验台账"
+                className="h-8 w-[132px] bg-surface text-[12px]"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {STATUS_FILTER_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <InputGroup className="h-8 w-[240px] bg-surface">
+              <I.Search
+                size={13}
+                className="shrink-0 text-muted-foreground"
+                aria-hidden
+              />
+              <Input
+                aria-label="搜索核验台账"
+                className="h-8 text-[13px]"
+                placeholder="搜索任务标识、场景路径或执行者…"
+                value={searchInput}
+                onValueChange={(next, details) => {
+                  setSearchInput(next);
+                  if (details.reason === "clear-press" || !next.trim())
+                    setDebouncedQuery("");
+                }}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key === "Enter")
+                    setDebouncedQuery(searchInput.trim());
+                  if (event.key === "Escape" && searchInput) {
+                    setSearchInput("");
+                    setDebouncedQuery("");
+                  }
+                }}
+              />
+              <InputClear
+                aria-label="清空搜索关键词"
+                onClick={() => {
                   setSearchInput("");
                   setDebouncedQuery("");
-                }
-              }}
-            />
-            <InputClear
-              aria-label="清空搜索关键词"
-              onClick={() => {
-                setSearchInput("");
-                setDebouncedQuery("");
-              }}
-            >
-              <I.X size={12} aria-hidden />
-            </InputClear>
-          </InputGroup>
-
-          {scenarioFilter && (
-            <div className="inline-flex max-w-full items-center gap-1.5 rounded-[7px] border border-accent-border bg-accent py-0.5 pl-2.5 pr-1 text-xs text-accent-foreground">
-              <I.Route size={12} className="shrink-0" aria-hidden />
-              <span className="shrink-0 font-medium">场景</span>
-              <span
-                title={scenarioFilter}
-                className="min-w-0 truncate font-mono text-[11.5px]"
-              >
-                {middleTruncate(scenarioFilter, 36)}
-              </span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                className="h-6 rounded-[5px] px-1.5 text-[11.5px] text-accent-foreground hover:bg-accent hover:text-accent-foreground"
-                onClick={handleClearScenarioFilter}
+                }}
               >
                 <I.X size={12} aria-hidden />
-                <span>清除场景筛选</span>
-              </Button>
-            </div>
-          )}
-        </div>
+              </InputClear>
+            </InputGroup>
 
-        <div className="flex shrink-0 items-center gap-2">
-          {hasActiveFilters && (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              onClick={handleResetFilters}
-            >
-              <I.RotateCcw size={12} aria-hidden />
-              <span>重置筛选</span>
-            </Button>
-          )}
-          <span className="hidden items-center gap-1 text-[11.5px] tabular-nums text-muted-foreground sm:inline-flex">
-            <I.Lock size={12} aria-hidden />
-            <span>只读核验 · 预算上限 {MAX_EVIDENCE_VISITS}</span>
-          </span>
+            {scenarioFilter && (
+              <div className="inline-flex max-w-full items-center gap-1.5 rounded-[7px] border border-accent-border bg-accent py-0.5 pl-2.5 pr-1 text-[12px] text-accent-foreground">
+                <I.Route size={12} className="shrink-0" aria-hidden />
+                <span className="shrink-0 font-medium">场景</span>
+                <span
+                  title={scenarioFilter}
+                  className="min-w-0 truncate font-mono text-[12px]"
+                >
+                  {middleTruncate(scenarioFilter, 36)}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 rounded-[5px] px-1.5 text-[12px] text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground"
+                  onClick={handleClearScenarioFilter}
+                >
+                  <I.X size={12} aria-hidden />
+                  <span>清除场景筛选</span>
+                </Button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {hasActiveFilters && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={handleResetFilters}
+              >
+                <I.RotateCcw size={12} aria-hidden />
+                <span>重置筛选</span>
+              </Button>
+            )}
+            <span className="inline-flex items-center gap-1 text-[12px] tabular-nums text-muted-foreground">
+              <I.Lock size={12} aria-hidden />
+              <span>只读核验 · 预算上限 {MAX_EVIDENCE_VISITS}</span>
+            </span>
+          </div>
         </div>
-      </div>
+      )}
 
       {initialSplitLoading ? (
         <PageLoading variant="split" label="正在加载核验台账" />
@@ -1427,7 +1442,19 @@ export function LedgersView({
         <PageState
           icon={<I.ClipboardCheck size={20} />}
           title="暂无核验台账"
-          description="智能体或研发成员通过 CLI（okfkb scenario ledger open）或 MCP（kb_ledger_open）开启任务核验后，已确认事实、未核实线索、阻断原因、证据访问预算与缺口工单会自动汇总在此。"
+          description={
+            <>
+              智能体或研发成员通过 CLI（
+              <code className="whitespace-nowrap rounded-[4px] border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-[12px] text-foreground">
+                okfkb scenario ledger open
+              </code>
+              ）或 MCP（
+              <code className="whitespace-nowrap rounded-[4px] border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-[12px] text-foreground">
+                kb_ledger_open
+              </code>
+              ）开启任务核验后，已确认事实、未核实线索、阻断原因、证据访问预算与缺口工单会自动汇总在此。
+            </>
+          }
         >
           <Button
             type="button"
@@ -1452,22 +1479,14 @@ export function LedgersView({
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <aside
             aria-label="核验台账列表"
-            className={cn(
-              "flex min-h-0 w-[304px] shrink-0 flex-col border-r border-border-subtle bg-surface-subtle/40 max-md:w-full max-md:border-r-0 lg:w-[328px]",
-              mobilePane === "detail" &&
-                (activeDetail ||
-                  detailError ||
-                  detailLoading ||
-                  Boolean(activeLedgerId)) &&
-                "max-md:hidden",
-            )}
+            className="flex min-h-0 w-[328px] shrink-0 flex-col border-r border-border-subtle bg-surface-subtle/40"
           >
             <div className="flex h-10 shrink-0 items-center justify-between border-b border-border-subtle px-4">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-text-secondary">
+                <span className="text-[12px] font-semibold text-text-secondary">
                   台账记录
                 </span>
-                <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
+                <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[12px] font-medium tabular-nums text-muted-foreground">
                   {headerCount ?? visibleLedgers.length}
                 </span>
               </div>
@@ -1483,7 +1502,7 @@ export function LedgersView({
             {listRefreshWarning && (
               <div
                 role="alert"
-                className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+                className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn"
               >
                 <span className="min-w-0 truncate" title={listRefreshWarning}>
                   列表刷新失败，当前保留上次内容
@@ -1509,7 +1528,7 @@ export function LedgersView({
                   <p className="m-0 text-[13px] font-medium text-foreground">
                     未能加载核验台账列表
                   </p>
-                  <p className="m-0 text-xs leading-5 text-muted-foreground">
+                  <p className="m-0 text-[12px] leading-5 text-muted-foreground">
                     {listError}
                   </p>
                   <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
@@ -1549,7 +1568,7 @@ export function LedgersView({
                   <p className="m-0 text-[13px] font-medium text-foreground">
                     {hasActiveFilters ? "未找到匹配的核验台账" : "暂无核验台账"}
                   </p>
-                  <p className="m-0 text-xs leading-5 text-muted-foreground">
+                  <p className="m-0 text-[12px] leading-5 text-muted-foreground">
                     {hasActiveFilters
                       ? "请调整状态、场景路径或关键词筛选条件。"
                       : "使用 okfkb scenario ledger open 或 kb_ledger_open 创建核验台账。"}
@@ -1595,8 +1614,8 @@ export function LedgersView({
                         className={cn(
                           "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 whitespace-normal rounded-none border-0 px-4 py-3 text-left font-normal transition-[background-color,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] active:scale-100 motion-reduce:transition-none",
                           isSelected
-                            ? "bg-accent/65 text-foreground shadow-[inset_2px_0_0_var(--brand-blue)] hover:bg-accent/80"
-                            : "bg-transparent text-foreground hover:bg-surface-hover",
+                            ? "bg-accent/65 text-foreground shadow-[inset_2px_0_0_var(--primary)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent/80"
+                            : "bg-transparent text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover",
                         )}
                       >
                         <div className="flex w-full items-start justify-between gap-2">
@@ -1624,7 +1643,7 @@ export function LedgersView({
                                 <Badge
                                   variant={stopReasonMeta.variant}
                                   title={item.stopReason}
-                                  className="px-1.5 py-0 text-[11px]"
+                                  className="px-1.5 py-0 text-[12px]"
                                 >
                                   <I.OctagonAlert size={11} aria-hidden />
                                   <span>{stopReasonMeta.label}</span>
@@ -1633,7 +1652,7 @@ export function LedgersView({
                             {budgetExhausted && (
                               <Badge
                                 variant="warning"
-                                className="px-1.5 py-0 text-[11px]"
+                                className="px-1.5 py-0 text-[12px]"
                               >
                                 <I.Gauge size={11} aria-hidden />
                                 <span>{BUDGET_LIMIT_LABEL}</span>
@@ -1642,7 +1661,7 @@ export function LedgersView({
                             {item.environment && (
                               <Badge
                                 variant="outline"
-                                className="px-1.5 py-0 text-[11px]"
+                                className="px-1.5 py-0 text-[12px]"
                               >
                                 {item.environment}
                               </Badge>
@@ -1654,13 +1673,13 @@ export function LedgersView({
                           item.stopReason?.trim() && (
                             <span
                               title={item.stopReason}
-                              className="line-clamp-1 w-full text-[11px] leading-4 text-err"
+                              className="line-clamp-1 w-full text-[12px] leading-4 text-err"
                             >
                               {item.stopReason.trim()}
                             </span>
                           )}
 
-                        <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] tabular-nums text-text-secondary">
+                        <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] tabular-nums text-text-secondary">
                           <span
                             className={cn(
                               "font-mono",
@@ -1670,14 +1689,11 @@ export function LedgersView({
                             证据 {visitedCount}/{MAX_EVIDENCE_VISITS}
                           </span>
                           <span>事实 {item.confirmedFacts.length}</span>
-                          <span
-                            className={cn(
-                              item.contradictions.length > 0 &&
-                                "font-semibold text-err",
-                            )}
-                          >
-                            冲突 {item.contradictions.length}
-                          </span>
+                          {item.contradictions.length > 0 && (
+                            <span className="font-semibold text-err">
+                              冲突 {item.contradictions.length}
+                            </span>
+                          )}
                           {item.gapRequestIds.length > 0 && (
                             <span className="font-medium text-warn">
                               工单 {item.gapRequestIds.length}
@@ -1685,7 +1701,7 @@ export function LedgersView({
                           )}
                         </div>
 
-                        <div className="flex w-full items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                        <div className="flex w-full items-center justify-between gap-2 text-[12px] text-muted-foreground">
                           <span
                             title={item.scenarioPath ?? item.actor}
                             className="inline-flex min-w-0 items-center gap-1 truncate font-mono"
@@ -1724,9 +1740,9 @@ export function LedgersView({
               <div
                 role="navigation"
                 aria-label="核验台账分页"
-                className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle/40 px-4 py-2 text-xs tabular-nums text-muted-foreground"
+                className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle/40 px-4 py-2 text-[12px] tabular-nums text-muted-foreground"
               >
-                <span className="whitespace-nowrap text-[11.5px]">
+                <span className="whitespace-nowrap text-[12px]">
                   第 {currentPage} / {totalPages} 页 · 共 {listTotal} 条
                 </span>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -1771,46 +1787,28 @@ export function LedgersView({
 
           <section
             aria-label="核验台账详情"
-            className={cn(
-              "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-surface",
-              mobilePane === "list" &&
-                visibleLedgers.length > 0 &&
-                "max-md:hidden",
-            )}
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-surface"
           >
             {detailError ? (
-              <div className="flex min-h-0 flex-1 flex-col">
-                <div className="flex items-center border-b border-border-subtle px-4 py-2.5 md:hidden">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={handleReturnToList}
-                  >
-                    <I.ArrowLeft size={13} aria-hidden />
-                    <span>返回台账列表</span>
-                  </Button>
-                </div>
-                <PageState
-                  icon={<I.AlertTriangle size={20} />}
-                  title="未找到该核验台账或无权访问"
-                  description={
-                    activeLedgerId
-                      ? `${detailError}（台账标识：${middleTruncate(activeLedgerId, 32)}）`
-                      : detailError
-                  }
-                  retry={() => void refetchDetail()}
+              <PageState
+                icon={<I.AlertTriangle size={20} />}
+                title="未找到该核验台账或无权访问"
+                description={
+                  activeLedgerId
+                    ? `${detailError}（台账标识：${middleTruncate(activeLedgerId, 32)}）`
+                    : detailError
+                }
+                retry={() => void refetchDetail()}
+              >
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="default"
+                  onClick={handleReturnToList}
                 >
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="default"
-                    onClick={handleReturnToList}
-                  >
-                    返回台账列表
-                  </Button>
-                </PageState>
-              </div>
+                  返回台账列表
+                </Button>
+              </PageState>
             ) : !activeDetail && (detailLoading || Boolean(activeLedgerId)) ? (
               <PageLoading variant="list" label="正在加载核验台账详情" />
             ) : !activeDetail ? (
@@ -1879,11 +1877,11 @@ export function LedgersView({
                         : "当前台账已触发停止规则，请复核已确认事实与证据状态后再决定是否继续。");
 
                 return (
-                  <div className="@container mx-auto flex w-full max-w-[980px] flex-col gap-6 px-6 py-6 max-[860px]:px-4">
+                  <div className="@container mx-auto flex w-full max-w-[980px] flex-col gap-6 px-6 py-6">
                     {detailRefreshWarning && (
                       <div
                         role="alert"
-                        className="flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+                        className="flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn"
                       >
                         <span
                           className="min-w-0 truncate"
@@ -1904,19 +1902,6 @@ export function LedgersView({
                     )}
                     <div className="flex flex-col gap-3 border-b border-border-subtle pb-4 @[560px]:flex-row @[560px]:items-start @[560px]:justify-between">
                       <div className="flex w-full min-w-0 flex-col gap-1.5 @[560px]:flex-1">
-                        <div className="flex items-center gap-2 md:hidden">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            className="-ml-2"
-                            onClick={() => setMobilePane("list")}
-                          >
-                            <I.ArrowLeft size={13} aria-hidden />
-                            <span>返回台账列表</span>
-                          </Button>
-                        </div>
-
                         <div className="flex flex-wrap items-center gap-2">
                           <Badge variant={statusMeta.variant}>
                             {statusMeta.label}
@@ -1952,10 +1937,10 @@ export function LedgersView({
                           {activeDetail.taskKey}
                         </h2>
 
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted-foreground">
                           <span
                             title={activeDetail.id}
-                            className="font-mono text-[11.5px] tabular-nums text-text-secondary"
+                            className="font-mono text-[12px] tabular-nums text-text-secondary"
                           >
                             #{middleTruncate(activeDetail.id, 26)}
                           </span>
@@ -1970,7 +1955,7 @@ export function LedgersView({
                           <time
                             dateTime={activeDetail.createdAt}
                             title={`创建于 ${formatDateTime(activeDetail.createdAt)}`}
-                            className="font-mono text-[11px] tabular-nums text-muted-foreground"
+                            className="font-mono text-[12px] tabular-nums text-muted-foreground"
                           >
                             {formatDateTime(activeDetail.createdAt)}
                           </time>
@@ -1982,7 +1967,7 @@ export function LedgersView({
                           <Button
                             type="button"
                             size="sm"
-                            variant="outline"
+                            variant="ghost"
                             title={activeDetail.scenarioPath}
                             onClick={() =>
                               openScenarioTarget(activeDetail.scenarioPath!)
@@ -2024,7 +2009,7 @@ export function LedgersView({
                             aria-hidden
                           />
                           <div className="flex min-w-0 flex-col gap-1">
-                            <div className="flex flex-wrap items-center gap-1.5 text-[13.5px] font-semibold">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold">
                               <span>
                                 {activeDetail.status === "blocked"
                                   ? "核验已阻断"
@@ -2044,7 +2029,7 @@ export function LedgersView({
                                 </Badge>
                               )}
                             </div>
-                            <p className="m-0 break-words text-xs leading-5">
+                            <p className="m-0 break-words text-[12px] leading-5">
                               {alertDescription}
                             </p>
                           </div>
@@ -2055,7 +2040,7 @@ export function LedgersView({
                               type="button"
                               size="xs"
                               variant="outline"
-                              className="border-err-border bg-surface text-err hover:bg-err-bg"
+                              className="border-err-border bg-surface text-err [@media(hover:hover)_and_(pointer:fine)]:hover:bg-err-bg"
                               onClick={() => setDetailTab("contradictions")}
                             >
                               <span>
@@ -2078,7 +2063,7 @@ export function LedgersView({
                       </div>
                     )}
 
-                    <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+                    <div className="grid grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] gap-3">
                       <section
                         aria-label="证据资源访问预算"
                         className={cn(
@@ -2094,7 +2079,7 @@ export function LedgersView({
                           className="gap-2.5"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <ProgressLabel className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                            <ProgressLabel className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-foreground">
                               <I.Gauge
                                 size={14}
                                 className={
@@ -2109,7 +2094,7 @@ export function LedgersView({
                             <div className="flex items-center gap-2">
                               <span
                                 className={cn(
-                                  "font-mono text-base font-semibold tabular-nums",
+                                  "font-mono text-[15px] font-semibold tabular-nums",
                                   budgetExhausted
                                     ? "text-err"
                                     : "text-foreground",
@@ -2117,7 +2102,7 @@ export function LedgersView({
                               >
                                 {visitedCount} / {MAX_EVIDENCE_VISITS}
                               </span>
-                              <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                              <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                                 {budgetPercent}%
                               </span>
                             </div>
@@ -2136,7 +2121,7 @@ export function LedgersView({
                         </Progress>
 
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs tabular-nums text-muted-foreground">
+                          <span className="text-[12px] tabular-nums text-muted-foreground">
                             已去重访问 {visitedCount} 项证据资源 ·{" "}
                             {visitedScenarios.length} 个关联场景
                           </span>
@@ -2154,41 +2139,62 @@ export function LedgersView({
                         className="grid grid-cols-2 gap-px overflow-hidden rounded-[10px] bg-border-subtle"
                       >
                         <div className="bg-surface-subtle/60 px-4 py-3">
-                          <div className="text-[11.5px] font-medium text-muted-foreground">
+                          <div className="text-[12px] font-medium text-muted-foreground">
                             已确认事实
                           </div>
-                          <div className="mt-1 font-mono text-lg font-semibold tracking-[-0.02em] tabular-nums text-ok">
+                          <div
+                            className={cn(
+                              "mt-1 font-mono text-[18px] font-semibold tracking-[-0.02em] tabular-nums",
+                              activeDetail.confirmedFacts.length > 0
+                                ? "text-ok"
+                                : "text-muted-foreground",
+                            )}
+                          >
                             {activeDetail.confirmedFacts.length}
                           </div>
                         </div>
                         <div className="bg-surface-subtle/60 px-4 py-3">
-                          <div className="text-[11.5px] font-medium text-muted-foreground">
+                          <div className="text-[12px] font-medium text-muted-foreground">
                             未核实线索
                           </div>
-                          <div className="mt-1 font-mono text-lg font-semibold tracking-[-0.02em] tabular-nums text-warn">
+                          <div
+                            className={cn(
+                              "mt-1 font-mono text-[18px] font-semibold tracking-[-0.02em] tabular-nums",
+                              activeDetail.unconfirmedLeads.length > 0
+                                ? "text-warn"
+                                : "text-muted-foreground",
+                            )}
+                          >
                             {activeDetail.unconfirmedLeads.length}
                           </div>
                         </div>
                         <div className="bg-surface-subtle/60 px-4 py-3">
-                          <div className="text-[11.5px] font-medium text-muted-foreground">
+                          <div className="text-[12px] font-medium text-muted-foreground">
                             冲突记录
                           </div>
                           <div
                             className={cn(
-                              "mt-1 font-mono text-lg font-semibold tracking-[-0.02em] tabular-nums",
+                              "mt-1 font-mono text-[18px] font-semibold tracking-[-0.02em] tabular-nums",
                               activeDetail.contradictions.length > 0
                                 ? "text-err"
-                                : "text-foreground",
+                                : "text-muted-foreground",
                             )}
                           >
                             {activeDetail.contradictions.length}
                           </div>
                         </div>
                         <div className="bg-surface-subtle/60 px-4 py-3">
-                          <div className="text-[11.5px] font-medium text-muted-foreground">
+                          <div className="text-[12px] font-medium text-muted-foreground">
                             未覆盖 / 工单
                           </div>
-                          <div className="mt-1 font-mono text-lg font-semibold tracking-[-0.02em] tabular-nums text-foreground">
+                          <div
+                            className={cn(
+                              "mt-1 font-mono text-[18px] font-semibold tracking-[-0.02em] tabular-nums",
+                              uncoveredScope.length + gapRequestIds.length > 0
+                                ? "text-foreground"
+                                : "text-muted-foreground",
+                            )}
+                          >
                             {uncoveredScope.length} / {gapRequestIds.length}
                           </div>
                         </div>
@@ -2207,19 +2213,19 @@ export function LedgersView({
                                 className="shrink-0 text-accent-foreground"
                                 aria-hidden
                               />
-                              <span className="shrink-0 text-xs font-medium text-muted-foreground">
+                              <span className="shrink-0 text-[12px] font-medium text-muted-foreground">
                                 所属业务场景
                               </span>
                               <span
                                 title={activeDetail.scenarioPath}
-                                className="min-w-0 truncate font-mono text-xs font-medium text-foreground"
+                                className="min-w-0 truncate font-mono text-[12px] font-medium text-foreground"
                               >
                                 {middleTruncate(activeDetail.scenarioPath, 60)}
                               </span>
                             </div>
-                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                              {normalizedDetailScenario &&
-                                scenarioFilter !== normalizedDetailScenario && (
+                            {normalizedDetailScenario &&
+                              scenarioFilter !== normalizedDetailScenario && (
+                                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                                   <Button
                                     type="button"
                                     size="xs"
@@ -2237,19 +2243,8 @@ export function LedgersView({
                                     <I.Filter size={12} aria-hidden />
                                     <span>筛选同场景台账</span>
                                   </Button>
-                                )}
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                onClick={() =>
-                                  openScenarioTarget(activeDetail.scenarioPath!)
-                                }
-                              >
-                                <I.ArrowUpRight size={12} aria-hidden />
-                                <span>打开关联场景</span>
-                              </Button>
-                            </div>
+                                </div>
+                              )}
                           </div>
                         );
                       })()}
@@ -2268,59 +2263,91 @@ export function LedgersView({
                       }}
                       className="gap-4"
                     >
-                      <div className="h-10 border-b border-border-subtle">
-                        <TabsList
-                          variant="underline"
-                          aria-label="核验台账内容分组"
-                          className="w-full overflow-x-auto"
+                      <TabsList
+                        aria-label="核验台账内容分组"
+                        className="h-8 max-w-full self-start overflow-x-auto border-border-subtle bg-surface-subtle/80 p-0.5"
+                      >
+                        <TabsTab
+                          value="all"
+                          className="h-full px-2.5 py-0 text-[12px]"
                         >
-                          <TabsTab variant="underline" value="all">
-                            全部总览
-                          </TabsTab>
-                          <TabsTab variant="underline" value="facts">
-                            <span>事实与路径</span>
-                            <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums text-muted-foreground">
-                              {activeDetail.confirmedFacts.length +
-                                activeDetail.unconfirmedLeads.length +
-                                activeDetail.excludedPaths.length}
-                            </span>
-                          </TabsTab>
-                          <TabsTab variant="underline" value="contradictions">
-                            <span>冲突记录</span>
-                            <span
-                              className={cn(
-                                "rounded-[5px] px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums",
-                                activeDetail.contradictions.length > 0
-                                  ? "bg-err-bg font-semibold text-err"
-                                  : "bg-surface-muted text-muted-foreground",
-                              )}
-                            >
-                              {activeDetail.contradictions.length}
-                            </span>
-                          </TabsTab>
-                          <TabsTab variant="underline" value="resources">
-                            <span>已访问资源</span>
-                            <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums text-muted-foreground">
-                              {visitedCount}/{MAX_EVIDENCE_VISITS}
-                            </span>
-                          </TabsTab>
-                          <TabsTab variant="underline" value="gaps">
-                            <span>缺口与工单</span>
-                            <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums text-muted-foreground">
-                              {uncoveredScope.length + gapRequestIds.length}
-                            </span>
-                          </TabsTab>
-                        </TabsList>
-                      </div>
+                          全部总览
+                        </TabsTab>
+                        <TabsTab
+                          value="facts"
+                          className="h-full px-2.5 py-0 text-[12px]"
+                        >
+                          <span>事实与路径</span>
+                          <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[12px] leading-none tabular-nums text-muted-foreground">
+                            {activeDetail.confirmedFacts.length +
+                              activeDetail.unconfirmedLeads.length +
+                              activeDetail.excludedPaths.length}
+                          </span>
+                        </TabsTab>
+                        <TabsTab
+                          value="contradictions"
+                          className="h-full px-2.5 py-0 text-[12px]"
+                        >
+                          <span>冲突记录</span>
+                          <span
+                            className={cn(
+                              "rounded-[5px] px-1.5 py-0.5 font-mono text-[12px] leading-none tabular-nums",
+                              activeDetail.contradictions.length > 0
+                                ? "bg-err-bg font-semibold text-err"
+                                : "bg-surface-muted text-muted-foreground",
+                            )}
+                          >
+                            {activeDetail.contradictions.length}
+                          </span>
+                        </TabsTab>
+                        <TabsTab
+                          value="resources"
+                          className="h-full px-2.5 py-0 text-[12px]"
+                        >
+                          <span>已访问资源</span>
+                          <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[12px] leading-none tabular-nums text-muted-foreground">
+                            {visitedCount}/{MAX_EVIDENCE_VISITS}
+                          </span>
+                        </TabsTab>
+                        <TabsTab
+                          value="gaps"
+                          className="h-full px-2.5 py-0 text-[12px]"
+                        >
+                          <span>缺口与工单</span>
+                          <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[12px] leading-none tabular-nums text-muted-foreground">
+                            {uncoveredScope.length + gapRequestIds.length}
+                          </span>
+                        </TabsTab>
+                      </TabsList>
 
                       <TabsPanel value="all" className="flex flex-col gap-6">
-                        {activeDetail.contradictions.length > 0 &&
-                          renderContradictionsSection(activeDetail)}
-                        {renderFactsSection(activeDetail)}
-                        {activeDetail.contradictions.length === 0 &&
-                          renderContradictionsSection(activeDetail)}
-                        {renderVisitedResourcesSection()}
-                        {renderGapsSection()}
+                        {activeDetail.contradictions.length > 0 ||
+                        activeDetail.confirmedFacts.length > 0 ||
+                        activeDetail.unconfirmedLeads.length > 0 ||
+                        activeDetail.excludedPaths.length > 0 ||
+                        visitedResources.length > 0 ||
+                        visitedScenarios.length > 0 ||
+                        uncoveredScope.length > 0 ||
+                        gapRequestIds.length > 0 ? (
+                          <>
+                            {activeDetail.contradictions.length > 0 &&
+                              renderContradictionsSection(activeDetail)}
+                            {(activeDetail.confirmedFacts.length > 0 ||
+                              activeDetail.unconfirmedLeads.length > 0 ||
+                              activeDetail.excludedPaths.length > 0) &&
+                              renderFactsSection(activeDetail, true)}
+                            {(visitedResources.length > 0 ||
+                              visitedScenarios.length > 0) &&
+                              renderVisitedResourcesSection()}
+                            {(uncoveredScope.length > 0 ||
+                              gapRequestIds.length > 0) &&
+                              renderGapsSection()}
+                          </>
+                        ) : (
+                          <p className="m-0 rounded-[8px] bg-surface-subtle/55 px-4 py-3 text-[12px] text-muted-foreground">
+                            当前台账尚未记录事实、冲突、证据资源或知识缺口。
+                          </p>
+                        )}
                       </TabsPanel>
 
                       <TabsPanel value="facts">

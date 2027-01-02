@@ -60,7 +60,6 @@ import { Input, InputClear, InputGroup } from "@/components/ui/input";
 import {
   Popover,
   PopoverContent,
-  PopoverDescription,
   PopoverTitle,
   PopoverTrigger,
 } from "@/components/ui/popover";
@@ -138,7 +137,6 @@ interface GraphViewProps {
 
 type GraphMode = "wiki" | "business";
 type BizPanelMode = "impact" | "list" | null;
-type MobilePane = "list" | "impact" | "canvas";
 type EpistemicRelation =
   | "supersedes"
   | "contradicts"
@@ -193,46 +191,46 @@ const REL_META: Record<
   Exclude<EpistemicRelation, "links_to">,
   { label: string; color: string; group: Exclude<RelationFilter, "all"> }
 > = {
-  supersedes: { label: "替代", color: "#4F46E5", group: "supersedes" },
-  contradicts: { label: "冲突", color: "#DC2626", group: "contradicts" },
-  corroborates: { label: "印证", color: "#0D9488", group: "reinforce" },
-  extends: { label: "扩展", color: "#0D9488", group: "reinforce" },
-  complements: { label: "补充", color: "#0D9488", group: "reinforce" },
+  supersedes: { label: "替代", color: "#256FE8", group: "supersedes" },
+  contradicts: { label: "冲突", color: "#C0221A", group: "contradicts" },
+  corroborates: { label: "印证", color: "#00C352", group: "reinforce" },
+  extends: { label: "扩展", color: "#00C352", group: "reinforce" },
+  complements: { label: "补充", color: "#00C352", group: "reinforce" },
 };
 const REL_FILTERS: ReadonlyArray<[RelationFilter, string, string?]> = [
   ["all", "全部"],
-  ["supersedes", "替代", "#4F46E5"],
-  ["contradicts", "冲突", "#DC2626"],
-  ["reinforce", "增强", "#0D9488"],
+  ["supersedes", "替代", "#256FE8"],
+  ["contradicts", "冲突", "#C0221A"],
+  ["reinforce", "增强", "#00C352"],
 ];
 const BIZ_NODE_META: Record<
   BusinessNodeKind,
   { label: string; color: string }
 > = {
-  domain: { label: "业务域", color: "#2563EB" },
-  scenario: { label: "业务场景", color: "#7C3AED" },
-  shared_capability: { label: "共享能力", color: "#0D9488" },
-  page: { label: "知识文档", color: "#0284C7" },
-  symbol: { label: "代码标识", color: "#475569" },
+  domain: { label: "业务域", color: "#1A56C4" },
+  scenario: { label: "业务场景", color: "#256FE8" },
+  shared_capability: { label: "共享能力", color: "#00C352" },
+  page: { label: "知识文档", color: "#475569" },
+  symbol: { label: "代码标识", color: "#64748B" },
   event: { label: "消息事件", color: "#D97706" },
-  config_flag: { label: "配置/开关", color: "#E11D48" },
-  repo: { label: "代码仓库", color: "#059669" },
+  config_flag: { label: "配置/开关", color: "#C0221A" },
+  repo: { label: "代码仓库", color: "#0F766E" },
 };
 const BIZ_EDGE_META: Record<
   BusinessEdgeType,
   { label: string; color: string; dashed?: boolean }
 > = {
-  owns_scenario: { label: "归属场景", color: "#2563EB" },
-  calls: { label: "调用", color: "#0284C7" },
-  publishes: { label: "发布事件", color: "#059669" },
+  owns_scenario: { label: "归属场景", color: "#1A56C4" },
+  calls: { label: "调用", color: "#475569" },
+  publishes: { label: "发布事件", color: "#00C352" },
   consumes: { label: "消费事件", color: "#D97706" },
   depends_on_scenario: {
     label: "依赖场景",
-    color: "#7C3AED",
+    color: "#256FE8",
     dashed: true,
   },
-  uses_shared_capability: { label: "使用共享能力", color: "#0D9488" },
-  gated_by: { label: "开关管控", color: "#E11D48", dashed: true },
+  uses_shared_capability: { label: "使用共享能力", color: "#00C352" },
+  gated_by: { label: "开关管控", color: "#C0221A", dashed: true },
 };
 const IMPACT_DIRECTIONS: ReadonlyArray<GraphDirection> = [
   "reverse",
@@ -291,41 +289,41 @@ const canOpenConsumer = (item: ImpactedConsumer) =>
         (DOC_BACKED_BIZ_KINDS.has(item.kind) || /\.md$/i.test(item.path)),
       );
 const PALETTE = [
-  "#3B82F6",
-  "#0D9488",
-  "#7C3AED",
+  "#1A56C4",
+  "#256FE8",
+  "#00C352",
+  "#475569",
   "#D97706",
-  "#E11D48",
-  "#0284C7",
-  "#059669",
-  "#6366F1",
+  "#C0221A",
+  "#0F766E",
+  "#64748B",
 ] as const;
 const TYPE_COLORS: Record<string, string> = {
-  "orientation-guide": "#3B82F6",
-  overview: "#2563EB",
-  section: "#0D9488",
-  concept: "#7C3AED",
+  "orientation-guide": "#1A56C4",
+  overview: "#1A56C4",
+  section: "#00C352",
+  concept: "#256FE8",
   reference: "#D97706",
-  guide: "#059669",
-  architecture: "#6366F1",
-  runbook: "#E11D48",
-  tutorial: "#EA580C",
-  api: "#0284C7",
+  guide: "#00C352",
+  architecture: "#475569",
+  runbook: "#C0221A",
+  tutorial: "#B45309",
+  api: "#0F766E",
 };
 const AA = [
-  [0.92, 0.16, 0.72, 0.56],
-  [0.95, 0.14, 0.76, 0.62],
+  [0.88, 0.14, 0.62, 0.44],
+  [0.92, 0.14, 0.72, 0.56],
 ] as const;
 const S = {
-  col: "flex h-full min-h-0 flex-col bg-surface-subtle/40",
+  col: "flex h-full min-h-0 flex-col bg-surface-subtle/50",
   surfD:
-    "border-white/12 bg-[#161617]/82 text-white backdrop-blur-md shadow-[0_0_0_1px_rgba(255,255,255,0.06),0_8px_24px_-4px_rgba(0,0,0,0.48)]",
+    "border-white/12 bg-[#111318]/85 text-[#F3F5F8] backdrop-blur-md shadow-[0_0_0_1px_rgba(255,255,255,0.06),0_12px_32px_-8px_rgba(0,0,0,0.52)]",
   surfL:
-    "border-border-subtle bg-surface/85 text-foreground backdrop-blur-md shadow-[var(--shadow-popover)]",
+    "apple-glass border-border-subtle text-foreground shadow-[var(--shadow-popover)]",
   cBtnD:
-    "size-7 rounded-[7px] text-white/80 hover:bg-white/12 hover:text-white",
+    "size-7 rounded-[7px] text-[#F3F5F8]/80 transition-[background-color,color,transform,scale] duration-[120ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-white/12 [@media(hover:hover)_and_(pointer:fine)]:hover:text-[#F3F5F8]",
   cBtnL:
-    "size-7 rounded-[7px] text-text-secondary hover:bg-surface-hover hover:text-foreground",
+    "size-7 rounded-[7px] text-text-secondary transition-[background-color,color,transform,scale] duration-[120ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
 };
 
 const clamp = (v: number, lo: number, hi: number) =>
@@ -657,6 +655,7 @@ function drawCanvas(
 
   const { dark, cam, nodes, edges, visible, relFilter } = s;
   const dk = (l: string, d: string) => (dark ? d : l);
+  const ink = (c: string) => (dark && c === "#1A56C4" ? "#7DB2FF" : c);
   const activeId = s.hoveredId ?? s.selectedId;
   const inv = 1 / Math.sqrt(cam.zoom);
   const dot = (
@@ -694,12 +693,12 @@ function drawCanvas(
 
   ctx.save();
   ctx.scale(dpr, dpr);
-  ctx.fillStyle = dk("#FAFBFD", "#0F0F10");
+  ctx.fillStyle = dk("#FAFAFB", "#0B0D12");
   ctx.fillRect(0, 0, w, h);
 
   const step = 32 * cam.zoom;
   if (step >= 14) {
-    ctx.fillStyle = dk("rgba(15,15,16,0.08)", "rgba(255,255,255,0.08)");
+    ctx.fillStyle = dk("rgba(15,39,92,0.08)", "rgba(255,255,255,0.08)");
     const ox = (((w / 2 - cam.x * cam.zoom) % step) + step) % step;
     const oy = (((h / 2 - cam.y * cam.zoom) % step) + step) % step;
     for (let gx = ox; gx < w; gx += step)
@@ -718,20 +717,20 @@ function drawCanvas(
       !visible.has(e.source.id) ||
       !visible.has(e.target.id) ||
       (activeId !== null && !hl);
-    const acc = e.accentColor;
+    const acc = e.accentColor ? ink(e.accentColor) : null;
 
     ctx.beginPath();
     ctx.setLineDash(e.dashed ? [5, 4] : []);
     ctx.moveTo(e.source.x, e.source.y);
     ctx.lineTo(e.target.x, e.target.y);
-    ctx.lineWidth = (hl ? (acc ? 2 : 1.8) : e.strong ? 1.35 : 1.1) * inv;
+    ctx.lineWidth = (hl ? (acc ? 1.8 : 1.5) : e.strong ? 1.15 : 0.9) * inv;
     ctx.strokeStyle = acc
       ? md.hexToRgba(acc, AA[dark ? 1 : 0][hl ? 0 : dim ? 1 : e.strong ? 2 : 3])
       : hl
-        ? dk("rgba(37,111,232,0.85)", "rgba(55,130,255,0.9)")
+        ? dk("rgba(17,19,24,0.56)", "rgba(255,255,255,0.78)")
         : dim
-          ? dk("rgba(148,163,184,0.16)", "rgba(255,255,255,0.07)")
-          : dk("rgba(100,116,139,0.30)", "rgba(255,255,255,0.22)");
+          ? dk("rgba(15,39,92,0.06)", "rgba(255,255,255,0.07)")
+          : dk("rgba(15,39,92,0.14)", "rgba(255,255,255,0.22)");
     ctx.stroke();
     ctx.setLineDash([]);
 
@@ -752,8 +751,8 @@ function drawCanvas(
       ctx.fillStyle = acc
         ? hl
           ? acc
-          : md.hexToRgba(acc, 0.82)
-        : dk("#256FE8", "#3782FF");
+          : md.hexToRgba(acc, 0.78)
+        : dk("#111318", "#E5E7EB");
       ctx.fill();
     }
   }
@@ -768,28 +767,29 @@ function drawCanvas(
     const focus = n.id === s.selectedId || n.id === s.hoveredId;
     const isNbr = activeId !== null && nbrs.has(n.id);
     const dim = !isVis || (activeId !== null && !isNbr);
+    const nc = ink(n.color);
 
     if (focus)
       dot(
         n.x,
         n.y,
         n.r + 7,
-        md.hexToRgba(n.color, n.deprecated ? 0.14 : dark ? 0.3 : 0.22),
+        md.hexToRgba(nc, n.deprecated ? 0.14 : dark ? 0.3 : 0.16),
       );
     else if (!dim && dark && !n.deprecated)
-      dot(n.x, n.y, n.r + 3.5, md.hexToRgba(n.color, 0.14));
+      dot(n.x, n.y, n.r + 3.5, md.hexToRgba(nc, 0.14));
 
     const fill = dim
-      ? md.hexToRgba(n.color, n.deprecated ? 0.14 : 0.22)
+      ? md.hexToRgba(nc, n.deprecated ? 0.14 : 0.2)
       : n.deprecated
-        ? md.hexToRgba(n.color, 0.48)
-        : n.color;
+        ? md.hexToRgba(nc, 0.45)
+        : nc;
     const ring = focus
-      ? dk("#0F0F10", "#ffffff")
+      ? dk("#111318", "#ffffff")
       : n.deprecated
-        ? dk("rgba(92,98,110,0.45)", "rgba(255,255,255,0.24)")
-        : dk("rgba(255,255,255,0.95)", "rgba(255,255,255,0.35)");
-    dot(n.x, n.y, n.r, fill, ring, focus ? 2.2 : 1.4);
+        ? dk("rgba(15,39,92,0.3)", "rgba(255,255,255,0.24)")
+        : dk("rgba(255,255,255,0.96)", "rgba(255,255,255,0.35)");
+    dot(n.x, n.y, n.r, fill, ring, focus ? 2 : 1.4);
 
     if (n.deprecated) {
       ctx.save();
@@ -800,9 +800,9 @@ function drawCanvas(
         n.r + 3,
         undefined,
         dim
-          ? dk("rgba(92,98,110,0.2)", "rgba(255,255,255,0.16)")
-          : dk("rgba(92,98,110,0.62)", "rgba(203,213,225,0.55)"),
-        1.25,
+          ? dk("rgba(15,39,92,0.16)", "rgba(255,255,255,0.16)")
+          : dk("rgba(15,39,92,0.42)", "rgba(203,213,225,0.55)"),
+        1.15,
       );
       ctx.restore();
     }
@@ -845,17 +845,17 @@ function drawCanvas(
       ctx.beginPath();
       ctx.roundRect(px - pw2 / 2, py, pw2, ph2, ph2 / 2);
       ctx.fillStyle = n.deprecated
-        ? dk("rgba(255,255,255,0.72)", "rgba(15,15,16,0.66)")
-        : dk("rgba(255,255,255,0.92)", "rgba(15,15,16,0.86)");
+        ? dk("rgba(250,250,251,0.84)", "rgba(17,19,24,0.7)")
+        : dk("rgba(255,255,255,0.94)", "rgba(17,19,24,0.86)");
       ctx.fill();
       ctx.lineWidth = inv;
       ctx.strokeStyle = focus
-        ? n.color
-        : dk("rgba(15,15,16,0.12)", "rgba(255,255,255,0.14)");
+        ? nc
+        : dk("rgba(15,39,92,0.09)", "rgba(255,255,255,0.14)");
       ctx.stroke();
       ctx.fillStyle = n.deprecated
-        ? dk("#5C626E", "rgba(255,255,255,0.62)")
-        : dk("#0F0F10", "#FFFFFF");
+        ? dk("#6E7480", "rgba(255,255,255,0.62)")
+        : dk("#0B0D12", "#FFFFFF");
       ctx.fillText(label, px, py + ph2 / 2);
     }
   }
@@ -944,11 +944,6 @@ export function GraphView(p: GraphViewProps) {
   };
 
   const initialTrimmedTarget = initialTarget?.trim() ?? "";
-  const [isDesktop, setIsDesktop] = useState(() =>
-    typeof window !== "undefined"
-      ? window.matchMedia("(min-width: 861px)").matches
-      : true,
-  );
   const queryClient = useQueryClient();
   const deniedScope = `${getApiConnectionScope(config)}\0${kb.id}`;
   const [localDeniedScope, setLocalDeniedScope] = useState<string | null>(null);
@@ -972,13 +967,6 @@ export function GraphView(p: GraphViewProps) {
   const [copiedRepoKey, setCopiedRepoKey] = useState<string | null>(null);
   const [bizPanel, setBizPanel] = useState<BizPanelMode>(() =>
     initialTrimmedTarget ? "impact" : null,
-  );
-  const [mobilePane, setMobilePane] = useState<MobilePane>(() =>
-    initialTrimmedTarget
-      ? "impact"
-      : initialMode === "business" && Boolean(initialRoot?.trim())
-        ? "canvas"
-        : "list",
   );
   const [bizOpts, setBizOpts] = useState(() => ({
     includeWorkspace: initialScope === "workspace",
@@ -1225,7 +1213,30 @@ export function GraphView(p: GraphViewProps) {
   const kbDenied =
     accessDenied || wikiDeniedNow || bizDeniedNow || impactDeniedNow;
 
-  const graph = kbDenied || wikiTerminal ? null : (wikiGraphQuery.data ?? null);
+  const rawGraph =
+    kbDenied || wikiTerminal ? null : (wikiGraphQuery.data ?? null);
+  const graph = useMemo(() => {
+    if (!rawGraph) return null;
+    const nodes = rawGraph.nodes.filter(
+      (n) =>
+        n.type.toLowerCase() !== "section" &&
+        !/(?:^|\/)index(?:\.md)?$/i.test(n.id),
+    );
+    const kept = new Set(nodes.map((n) => n.id));
+    const keptTypes = new Set(nodes.map((n) => n.type));
+    return {
+      ...rawGraph,
+      types: rawGraph.types.filter((t) => keptTypes.has(t)),
+      nodes: nodes.map((n) => ({
+        ...n,
+        links: n.links.filter((id) => kept.has(id)),
+        backlinks: n.backlinks.filter((id) => kept.has(id)),
+      })),
+      edges: rawGraph.edges.filter(
+        (e) => kept.has(e.source) && kept.has(e.target),
+      ),
+    };
+  }, [rawGraph]);
   const bizGraph =
     kbDenied || bizTerminal ? null : (bizGraphQuery.data ?? null);
   const activeGraphQuery = mode === "wiki" ? wikiGraphQuery : bizGraphQuery;
@@ -1547,7 +1558,6 @@ export function GraphView(p: GraphViewProps) {
             maxDepth: nextImpactDepth,
           });
           setBizPanel("impact");
-          setMobilePane("impact");
         } else {
           setActiveImpact(null);
           setImpactDraft((d) => ({
@@ -1580,10 +1590,6 @@ export function GraphView(p: GraphViewProps) {
 
   useEffect(() => {
     const sim = simRef.current;
-    const media = window.matchMedia("(min-width: 861px)");
-    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
-    setIsDesktop(media.matches);
-    media.addEventListener("change", onChange);
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
@@ -1615,7 +1621,6 @@ export function GraphView(p: GraphViewProps) {
     };
     window.addEventListener("keydown", onKey);
     return () => {
-      media.removeEventListener("change", onChange);
       window.removeEventListener("keydown", onKey);
       if (sim.rafId !== null) {
         window.cancelAnimationFrame(sim.rafId);
@@ -1734,11 +1739,9 @@ export function GraphView(p: GraphViewProps) {
     [mode, matchedWiki, matchedBiz],
   );
 
-  const hasWikiNodes =
-    graph?.nodes.some((n) => n.id !== "index" || n.type !== "Section") ?? false;
+  const hasWikiNodes = (graph?.nodes.length ?? 0) > 0;
   const hasBizNodes = (bizGraph?.nodes.length ?? 0) > 0;
   const hasNodes = mode === "wiki" ? hasWikiNodes : hasBizNodes;
-  const canvasVisible = isDesktop || mobilePane === "canvas";
 
   useEffect(() => {
     if (mode === "wiki") {
@@ -1756,24 +1759,33 @@ export function GraphView(p: GraphViewProps) {
 
   useEffect(() => {
     simRef.current.visible = visibleIds;
-    if (canvasVisible) draw();
-  }, [visibleIds, ui.rel, ui.dark, ui.selectedId, mode, canvasVisible, draw]);
+    draw();
+  }, [visibleIds, ui.rel, ui.dark, ui.selectedId, mode, draw]);
 
   useEffect(() => {
-    if (!canvasVisible || !containerRef.current) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const canvas = canvasRef.current;
     const obs = new ResizeObserver(() => {
-      if (canvasRef.current) draw();
+      const curCanvas = canvasRef.current;
+      if (!curCanvas) return;
+      if (needsFitRef.current && simRef.current.nodes.length > 0) {
+        fitGraphView(simRef.current, curCanvas);
+        needsFitRef.current = false;
+      }
+      draw();
     });
-    obs.observe(containerRef.current);
-    if (canvasRef.current && simRef.current.nodes.length > 0) {
+    obs.observe(container);
+    if (canvas) obs.observe(canvas);
+    if (canvas && simRef.current.nodes.length > 0) {
       if (needsFitRef.current) {
-        fitGraphView(simRef.current, canvasRef.current);
+        fitGraphView(simRef.current, canvas);
         needsFitRef.current = false;
       }
       draw();
     }
     return () => obs.disconnect();
-  }, [canvasVisible, mode, loading, hasNodes, draw]);
+  }, [mode, loading, hasNodes, draw]);
 
   const selectedBiz =
     mode === "business" && ui.selectedId
@@ -1815,7 +1827,6 @@ export function GraphView(p: GraphViewProps) {
       setActiveImpact(nextQuery);
     }
     setBizPanel("impact");
-    if (!isDesktop) setMobilePane("impact");
     if (sync)
       syncRoute({
         target: trimmed,
@@ -1866,8 +1877,6 @@ export function GraphView(p: GraphViewProps) {
     if (mode === "business") {
       if (!visibleIds.has(id)) setBizOpts((s) => ({ ...s, nodeKinds: [] }));
       triggerImpactQuery(id, "auto", impactDraft.direction, true);
-    } else if (!isDesktop) {
-      setMobilePane("list");
     }
     const sim = simRef.current.nodes.find((n) => n.id === id);
     if (sim) {
@@ -1877,7 +1886,7 @@ export function GraphView(p: GraphViewProps) {
         zoom: Math.max(simRef.current.cam.zoom, 1.05),
       };
       needsFitRef.current = false;
-      if (canvasVisible) draw();
+      draw();
     }
   };
 
@@ -1897,8 +1906,7 @@ export function GraphView(p: GraphViewProps) {
       };
       needsFitRef.current = false;
     }
-    if (!isDesktop) setMobilePane("canvas");
-    else draw();
+    draw();
   };
 
   const zoomBy = (f: number) => {
@@ -1992,7 +2000,6 @@ export function GraphView(p: GraphViewProps) {
           patch({ selectedId: hit.id });
           if (mode === "business")
             triggerImpactQuery(hit.id, "auto", impactDraft.direction, true);
-          else if (!isDesktop) setMobilePane("list");
         } else {
           patch({ selectedId: null });
         }
@@ -2115,7 +2122,6 @@ export function GraphView(p: GraphViewProps) {
     patch({ selectedId: null, search: "" });
     if (nextMode === "wiki") {
       setActiveImpact(null);
-      if (mobilePane === "impact") setMobilePane("list");
     }
     setMode(nextMode);
     syncRoute({
@@ -2172,7 +2178,7 @@ export function GraphView(p: GraphViewProps) {
                 <button
                   key={id}
                   type="button"
-                  className="flex w-full cursor-pointer items-center justify-between gap-2 px-1.5 py-2 text-left text-[12.5px] font-medium text-foreground transition-[background-color,color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface/80 hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ring)]"
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 px-1.5 py-2 text-left text-[13px] font-medium text-foreground transition-[background-color,color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface/80 [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ring)]"
                   onClick={() => focusNode(id)}
                 >
                   <span
@@ -2184,14 +2190,14 @@ export function GraphView(p: GraphViewProps) {
                   <span className="flex shrink-0 items-center gap-1.5">
                     {badge && (
                       <span
-                        className="rounded-[6px] px-1.5 py-0.5 text-xs font-medium"
+                        className="rounded-[6px] px-1.5 py-0.5 text-[12px] font-medium"
                         style={tint(badge.color, 0.1)}
                       >
                         {badge.label}
                       </span>
                     )}
                     {target && (
-                      <span className="text-xs font-normal text-muted-foreground">
+                      <span className="text-[12px] font-normal text-muted-foreground">
                         {md.localizeOkfType(target.type)}
                       </span>
                     )}
@@ -2212,7 +2218,7 @@ export function GraphView(p: GraphViewProps) {
           <div className="min-w-0 flex-1">
             <div className="mb-1.5 flex flex-wrap items-center gap-2">
               <span
-                className="inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-xs font-semibold"
+                className="inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-[12px] font-semibold"
                 style={tint(selTc, 0.12)}
               >
                 <span
@@ -2226,16 +2232,16 @@ export function GraphView(p: GraphViewProps) {
                 <Badge variant="secondary">知识包原文</Badge>
               )}
               {selMeta?.deprecated && (
-                <span className="inline-flex items-center rounded-[6px] border border-dashed border-border-strong bg-surface px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
+                <span className="inline-flex items-center rounded-[6px] border border-dashed border-border-strong bg-surface px-1.5 py-0.5 text-[12px] font-medium text-muted-foreground">
                   已废弃
                 </span>
               )}
-              <span className="font-mono text-xs tabular-nums text-muted-foreground">
+              <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                 {selectedWiki.links.length + selectedWiki.backlinks.length}{" "}
                 项关联
               </span>
             </div>
-            <h2 className="m-0 text-base font-semibold leading-snug tracking-normal text-foreground">
+            <h2 className="m-0 text-[15px] font-semibold leading-snug tracking-normal text-foreground">
               {selectedWiki.title}
             </h2>
             {selMeta?.deprecated && selMeta.supersededBy && (
@@ -2246,7 +2252,7 @@ export function GraphView(p: GraphViewProps) {
                   variant="ghost"
                   size="xs"
                   onClick={openReplaced}
-                  className="h-auto min-w-0 shrink rounded px-0.5 py-0 text-[12px] font-medium text-accent-foreground hover:bg-transparent hover:text-accent-foreground hover:underline"
+                  className="h-auto min-w-0 shrink rounded px-0.5 py-0 text-[12px] font-medium text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-transparent [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                 >
                   {nodeMap.get(selMeta.supersededBy)?.title ??
                     selMeta.supersededBy}
@@ -2274,7 +2280,7 @@ export function GraphView(p: GraphViewProps) {
             {selectedWiki.tags.map((t) => (
               <span
                 key={t}
-                className="rounded-[6px] bg-surface px-2 py-0.5 text-xs font-medium text-text-secondary ring-1 ring-inset ring-border-subtle"
+                className="rounded-[6px] bg-surface px-2 py-0.5 text-[12px] font-medium text-text-secondary ring-1 ring-inset ring-border-subtle"
               >
                 #{t}
               </span>
@@ -2297,7 +2303,7 @@ export function GraphView(p: GraphViewProps) {
             内容预览
           </div>
           {md.isRawPath(selectedWiki.id) ? (
-            <pre className="whitespace-pre-wrap text-xs leading-5 [overflow-wrap:anywhere]">
+            <pre className="whitespace-pre-wrap text-[12px] leading-5 [overflow-wrap:anywhere]">
               {selectedWiki.body}
             </pre>
           ) : (
@@ -2321,7 +2327,7 @@ export function GraphView(p: GraphViewProps) {
 
   const impactWorkbenchView = (
     <div className={S.col}>
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-4">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-subtle/70 bg-surface-subtle/50 px-4">
         <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-foreground">
           <GitFork
             size={13}
@@ -2336,12 +2342,9 @@ export function GraphView(p: GraphViewProps) {
               type="button"
               variant="ghost"
               size="xs"
-              className="h-7 px-2 text-xs text-text-secondary"
+              className="h-7 px-2 text-[12px] text-text-secondary"
               aria-label="返回业务实体列表"
-              onClick={() => {
-                if (isDesktop) setBizPanel("list");
-                else setMobilePane("list");
-              }}
+              onClick={() => setBizPanel("list")}
             >
               <ArrowLeft size={12} aria-hidden />
               列表
@@ -2365,20 +2368,18 @@ export function GraphView(p: GraphViewProps) {
               />
             </Button>
           )}
-          {isDesktop && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="关闭影响分析工作台"
-              onClick={() => {
-                setBizPanel(null);
-                patch({ selectedId: null });
-              }}
-            >
-              <X size={14} aria-hidden />
-            </Button>
-          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="关闭影响分析工作台"
+            onClick={() => {
+              setBizPanel(null);
+              patch({ selectedId: null });
+            }}
+          >
+            <X size={14} aria-hidden />
+          </Button>
         </div>
       </div>
 
@@ -2390,7 +2391,7 @@ export function GraphView(p: GraphViewProps) {
                 <div className="min-w-0 flex-1">
                   <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                     <span
-                      className="inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-xs font-semibold"
+                      className="inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-[12px] font-semibold"
                       style={tint(BIZ_NODE_META[selectedBiz.kind].color, 0.12)}
                     >
                       <span
@@ -2415,7 +2416,7 @@ export function GraphView(p: GraphViewProps) {
                       </Badge>
                     )}
                     {bizGraph?.layers[selectedBiz.id] !== undefined && (
-                      <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                      <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                         L{bizGraph.layers[selectedBiz.id]}
                       </span>
                     )}
@@ -2424,7 +2425,7 @@ export function GraphView(p: GraphViewProps) {
                     {selectedBiz.label}
                   </h2>
                   {(selectedBiz.path || selectedBiz.repository) && (
-                    <p className="mt-1 mb-0 font-mono text-[11px] text-muted-foreground wrap-anywhere">
+                    <p className="mt-1 mb-0 font-mono text-[12px] text-muted-foreground wrap-anywhere">
                       {selectedBiz.path ?? selectedBiz.repository}
                     </p>
                   )}
@@ -2442,7 +2443,7 @@ export function GraphView(p: GraphViewProps) {
               {(selectedBiz.owner ||
                 selectedBiz.environments?.length ||
                 selectedBiz.chainIds?.length) && (
-                <div className="flex flex-wrap gap-1.5 text-xs text-text-secondary">
+                <div className="flex flex-wrap gap-1.5 text-[12px] text-text-secondary">
                   {selectedBiz.owner && (
                     <Badge variant="secondary">
                       负责人: {selectedBiz.owner}
@@ -2527,7 +2528,7 @@ export function GraphView(p: GraphViewProps) {
             <div className="flex flex-col gap-1">
               <label
                 htmlFor="graph-impact-target"
-                className="text-xs font-medium text-text-secondary"
+                className="text-[12px] font-medium text-text-secondary"
               >
                 目标文件 / 符号 / 事件 / 开关 / 场景 / 共享能力
               </label>
@@ -2540,7 +2541,7 @@ export function GraphView(p: GraphViewProps) {
                 <Input
                   id="graph-impact-target"
                   aria-label="图谱影响目标"
-                  className="h-7 font-mono text-xs"
+                  className="h-7 font-mono text-[12px]"
                   value={impactDraft.target}
                   onValueChange={(target) => {
                     setImpactDraft((d) => ({ ...d, target }));
@@ -2560,7 +2561,7 @@ export function GraphView(p: GraphViewProps) {
 
             <div className="grid grid-cols-[minmax(0,1fr)_90px] gap-2">
               <div className="flex min-w-0 flex-col gap-1">
-                <span className="text-[11px] font-medium text-muted-foreground">
+                <span className="text-[12px] font-medium text-muted-foreground">
                   目标类型
                 </span>
                 <Sel.Select<string>
@@ -2583,7 +2584,7 @@ export function GraphView(p: GraphViewProps) {
                 >
                   <Sel.SelectTrigger
                     aria-label="目标类型"
-                    className="h-8 text-xs"
+                    className="h-8 text-[12px]"
                   >
                     <Sel.SelectValue />
                   </Sel.SelectTrigger>
@@ -2597,7 +2598,7 @@ export function GraphView(p: GraphViewProps) {
                 </Sel.Select>
               </div>
               <div className="flex min-w-0 flex-col gap-1">
-                <span className="text-[11px] font-medium text-muted-foreground">
+                <span className="text-[12px] font-medium text-muted-foreground">
                   最大跳数
                 </span>
                 <Sel.Select<string>
@@ -2617,7 +2618,7 @@ export function GraphView(p: GraphViewProps) {
                 >
                   <Sel.SelectTrigger
                     aria-label="影响分析跳数"
-                    className="h-8 text-xs"
+                    className="h-8 text-[12px]"
                   >
                     <Sel.SelectValue />
                   </Sel.SelectTrigger>
@@ -2652,7 +2653,7 @@ export function GraphView(p: GraphViewProps) {
                   <SegmentedControlItem
                     key={dir}
                     value={dir}
-                    className="px-2 py-1 text-xs"
+                    className="px-2 py-1 text-[12px]"
                   >
                     {DIRECTION_LABEL[dir]}
                   </SegmentedControlItem>
@@ -2673,11 +2674,11 @@ export function GraphView(p: GraphViewProps) {
             </div>
           </form>
 
-          <section aria-live="polite" className="space-y-3 text-xs">
+          <section aria-live="polite" className="space-y-3 text-[12px]">
             {impactRefreshWarning && (
               <div
                 role="alert"
-                className="flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+                className="flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn"
               >
                 <span className="min-w-0 truncate" title={impactRefreshWarning}>
                   影响分析刷新失败，当前保留上次结果。
@@ -2700,7 +2701,7 @@ export function GraphView(p: GraphViewProps) {
                 <Skeleton className="h-14 w-full" />
               </div>
             ) : impactError ? (
-              <p role="alert" className="m-0 text-xs text-destructive">
+              <p role="alert" className="m-0 text-[12px] text-destructive">
                 {impactError}
               </p>
             ) : impactData ? (
@@ -2730,21 +2731,21 @@ export function GraphView(p: GraphViewProps) {
                 </div>
 
                 {!impactData.resolvedNodeIds.length && (
-                  <p className="m-0 rounded-[10px] bg-surface/80 px-3.5 py-2.5 text-xs text-muted-foreground ring-1 ring-inset ring-border-subtle">
+                  <p className="m-0 rounded-[10px] bg-surface/80 px-3.5 py-2.5 text-[12px] text-muted-foreground ring-1 ring-inset ring-border-subtle">
                     在当前图谱范围内未匹配到目标节点。可尝试勾选「跨库工作区」或切换目标类型后重新分析。
                   </p>
                 )}
 
                 {!!impactData.impactedDomains.length && (
                   <div className="space-y-1.5">
-                    <h3 className="m-0 text-xs font-semibold tabular-nums text-foreground">
+                    <h3 className="m-0 text-[12px] font-semibold tabular-nums text-foreground">
                       受影响业务域（{impactData.impactedDomains.length}）
                     </h3>
                     <div className="flex flex-wrap gap-1.5">
                       {impactData.impactedDomains.map((d) => (
                         <div
                           key={d.nodeId}
-                          className="inline-flex max-w-full items-stretch overflow-hidden rounded-[6px] border border-accent-border bg-accent text-xs font-medium text-accent-foreground"
+                          className="inline-flex max-w-full items-stretch overflow-hidden rounded-[6px] border border-accent-border bg-accent text-[12px] font-medium text-accent-foreground"
                         >
                           <Button
                             type="button"
@@ -2756,7 +2757,7 @@ export function GraphView(p: GraphViewProps) {
                                 ? openWikiPage(d.path)
                                 : openExternalWiki(d.kbId, d.path)
                             }
-                            className="h-auto min-w-0 flex-1 flex-wrap justify-start gap-x-1 gap-y-0.5 whitespace-normal rounded-none px-2 py-1 text-left text-xs font-medium text-accent-foreground hover:bg-accent-border/35 hover:text-accent-foreground hover:underline"
+                            className="h-auto min-w-0 flex-1 flex-wrap justify-start gap-x-1 gap-y-0.5 whitespace-normal rounded-none px-2 py-1 text-left text-[12px] font-medium text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent-border/35 [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                           >
                             <span className="max-w-full break-words">
                               {d.title}
@@ -2771,7 +2772,7 @@ export function GraphView(p: GraphViewProps) {
                                 ({d.owner})
                               </span>
                             )}
-                            <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-85">
+                            <span className="shrink-0 font-mono text-[12px] tabular-nums opacity-85">
                               {d.hops}跳
                             </span>
                             {d.kbId !== kb.id && (
@@ -2790,7 +2791,7 @@ export function GraphView(p: GraphViewProps) {
                               aria-label={`在图谱中定位 ${d.title}`}
                               title="在图谱中定位"
                               onClick={() => locateOnCanvas(d.nodeId)}
-                              className="h-auto min-h-6 w-6 shrink-0 self-stretch rounded-none border-l border-accent-border text-accent-foreground hover:bg-accent-border/45 hover:text-accent-foreground"
+                              className="h-auto min-h-6 w-6 shrink-0 self-stretch rounded-none border-l border-accent-border text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent-border/45 [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground"
                             >
                               <Crosshair size={11} aria-hidden />
                             </Button>
@@ -2803,14 +2804,14 @@ export function GraphView(p: GraphViewProps) {
 
                 {!!impactData.impactedScenarios.length && (
                   <div className="space-y-1.5">
-                    <h3 className="m-0 text-xs font-semibold tabular-nums text-foreground">
+                    <h3 className="m-0 text-[12px] font-semibold tabular-nums text-foreground">
                       受影响场景（{impactData.impactedScenarios.length}）
                     </h3>
                     <div className="divide-y divide-border-subtle border-y border-border-subtle">
                       {impactData.impactedScenarios.map((sc) => (
                         <div
                           key={sc.nodeId}
-                          className="space-y-1.5 px-1.5 py-2 transition-[background-color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface/75"
+                          className="space-y-1.5 px-1.5 py-2 transition-[background-color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface/75"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-1.5">
@@ -2824,7 +2825,7 @@ export function GraphView(p: GraphViewProps) {
                                     ? openCurrentScenario(sc.path)
                                     : openExternalScenario(sc.kbId, sc.path)
                                 }
-                                className="h-auto min-w-0 shrink justify-start gap-1 rounded px-0.5 py-0 text-left text-xs font-medium text-accent-foreground hover:bg-transparent hover:text-accent-foreground hover:underline"
+                                className="h-auto min-w-0 shrink justify-start gap-1 rounded px-0.5 py-0 text-left text-[12px] font-medium text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-transparent [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                               >
                                 <span className="truncate">{sc.title}</span>
                                 {sc.kbId !== kb.id && (
@@ -2843,13 +2844,13 @@ export function GraphView(p: GraphViewProps) {
                                   aria-label={`在图谱中定位 ${sc.title}`}
                                   title="在图谱中定位"
                                   onClick={() => locateOnCanvas(sc.nodeId)}
-                                  className="size-5 shrink-0 rounded text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+                                  className="size-5 shrink-0 rounded text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
                                 >
                                   <Crosshair size={11} aria-hidden />
                                 </Button>
                               )}
                             </div>
-                            <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                            <span className="shrink-0 font-mono text-[12px] tabular-nums text-muted-foreground">
                               {sc.hops}跳
                             </span>
                           </div>
@@ -2864,7 +2865,7 @@ export function GraphView(p: GraphViewProps) {
                                 </Badge>
                               )}
                               {sc.domain && (
-                                <span className="text-[11px] text-muted-foreground">
+                                <span className="text-[12px] text-muted-foreground">
                                   {sc.domain}
                                 </span>
                               )}
@@ -2876,7 +2877,7 @@ export function GraphView(p: GraphViewProps) {
                               {sc.viaEdges.map((et) => (
                                 <span
                                   key={et}
-                                  className="rounded-[6px] px-1.5 py-0.5 text-[11px] font-medium"
+                                  className="rounded-[6px] px-1.5 py-0.5 text-[12px] font-medium"
                                   style={tint(BIZ_EDGE_META[et].color, 0.12)}
                                 >
                                   {BIZ_EDGE_META[et].label}
@@ -2892,7 +2893,7 @@ export function GraphView(p: GraphViewProps) {
 
                 {!!impactData.impactedConsumers.length && (
                   <div className="space-y-1.5">
-                    <h3 className="m-0 text-xs font-semibold tabular-nums text-foreground">
+                    <h3 className="m-0 text-[12px] font-semibold tabular-nums text-foreground">
                       调用方 / MQ 消费方（{impactData.impactedConsumers.length}
                       ）
                     </h3>
@@ -2906,7 +2907,7 @@ export function GraphView(p: GraphViewProps) {
                         return (
                           <div
                             key={item.nodeId}
-                            className="space-y-1 px-1.5 py-2 transition-[background-color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface/75"
+                            className="space-y-1 px-1.5 py-2 transition-[background-color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface/75"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex min-w-0 items-center gap-1.5">
@@ -2933,7 +2934,7 @@ export function GraphView(p: GraphViewProps) {
                                         openWikiPage(pth);
                                       }
                                     }}
-                                    className="h-auto min-w-0 shrink justify-start gap-1 rounded px-0.5 py-0 text-left text-xs font-medium text-accent-foreground hover:bg-transparent hover:text-accent-foreground hover:underline"
+                                    className="h-auto min-w-0 shrink justify-start gap-1 rounded px-0.5 py-0 text-left text-[12px] font-medium text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-transparent [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                                   >
                                     <span className="truncate">
                                       {item.label}
@@ -2953,7 +2954,7 @@ export function GraphView(p: GraphViewProps) {
                                     size="xs"
                                     title={item.label}
                                     onClick={() => focusNode(item.nodeId)}
-                                    className="h-auto min-w-0 shrink justify-start rounded px-0.5 py-0 text-left text-xs font-medium text-foreground hover:bg-transparent hover:text-accent-foreground"
+                                    className="h-auto min-w-0 shrink justify-start rounded px-0.5 py-0 text-left text-[12px] font-medium text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-transparent [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground"
                                   >
                                     <span className="truncate">
                                       {item.label}
@@ -2975,19 +2976,19 @@ export function GraphView(p: GraphViewProps) {
                                     aria-label={`在图谱中定位 ${item.label}`}
                                     title="在图谱中定位"
                                     onClick={() => locateOnCanvas(item.nodeId)}
-                                    className="size-5 shrink-0 rounded text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+                                    className="size-5 shrink-0 rounded text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
                                   >
                                     <Crosshair size={11} aria-hidden />
                                   </Button>
                                 )}
                               </div>
-                              <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                              <span className="shrink-0 font-mono text-[12px] tabular-nums text-muted-foreground">
                                 {item.hops}跳
                               </span>
                             </div>
                             <div className="flex flex-wrap items-center gap-1">
                               <span
-                                className="rounded-[6px] px-1.5 py-0.5 text-[11px] font-medium"
+                                className="rounded-[6px] px-1.5 py-0.5 text-[12px] font-medium"
                                 style={tint(
                                   BIZ_EDGE_META[item.viaEdge].color,
                                   0.12,
@@ -2999,13 +3000,13 @@ export function GraphView(p: GraphViewProps) {
                                 {BIZ_NODE_META[item.kind].label}
                               </Badge>
                               {item.topic && (
-                                <code className="rounded-[5px] bg-surface px-1.5 py-0.25 font-mono text-[10px] text-text-secondary ring-1 ring-inset ring-border-subtle">
+                                <code className="rounded-[5px] bg-surface px-1.5 py-0.25 font-mono text-[12px] text-text-secondary ring-1 ring-inset ring-border-subtle">
                                   {item.topic}
                                 </code>
                               )}
                             </div>
                             {(item.repository || item.path) && (
-                              <div className="font-mono text-[10px] text-muted-foreground wrap-anywhere">
+                              <div className="font-mono text-[12px] text-muted-foreground wrap-anywhere">
                                 {[item.repository, item.path]
                                   .filter(Boolean)
                                   .join(" · ")}
@@ -3020,7 +3021,7 @@ export function GraphView(p: GraphViewProps) {
 
                 {!!impactData.impactedSharedCapabilities.length && (
                   <div className="space-y-1.5">
-                    <h3 className="m-0 text-xs font-semibold tabular-nums text-foreground">
+                    <h3 className="m-0 text-[12px] font-semibold tabular-nums text-foreground">
                       受影响共享能力（
                       {impactData.impactedSharedCapabilities.length}）
                     </h3>
@@ -3028,7 +3029,7 @@ export function GraphView(p: GraphViewProps) {
                       {impactData.impactedSharedCapabilities.map((cap) => (
                         <div
                           key={cap.nodeId}
-                          className="inline-flex max-w-full items-stretch overflow-hidden rounded-[6px] border border-ok-border bg-ok-bg text-xs font-medium text-ok"
+                          className="inline-flex max-w-full items-stretch overflow-hidden rounded-[6px] border border-ok-border bg-ok-bg text-[12px] font-medium text-ok"
                         >
                           <Button
                             type="button"
@@ -3040,7 +3041,7 @@ export function GraphView(p: GraphViewProps) {
                                 ? openWikiPage(cap.path)
                                 : openExternalWiki(cap.kbId, cap.path)
                             }
-                            className="h-auto min-w-0 flex-1 flex-wrap justify-start gap-x-1 gap-y-0.5 whitespace-normal rounded-none px-2 py-1 text-left text-xs font-medium text-ok hover:bg-ok-border/35 hover:text-ok hover:underline"
+                            className="h-auto min-w-0 flex-1 flex-wrap justify-start gap-x-1 gap-y-0.5 whitespace-normal rounded-none px-2 py-1 text-left text-[12px] font-medium text-ok [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ok-border/35 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ok [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                           >
                             <span className="max-w-full break-words">
                               {cap.title}
@@ -3050,7 +3051,7 @@ export function GraphView(p: GraphViewProps) {
                                 ({cap.kbName ?? cap.kbId})
                               </span>
                             )}
-                            <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-85">
+                            <span className="shrink-0 font-mono text-[12px] tabular-nums opacity-85">
                               {cap.hops}跳
                             </span>
                             {cap.kbId !== kb.id && (
@@ -3069,7 +3070,7 @@ export function GraphView(p: GraphViewProps) {
                               aria-label={`在图谱中定位 ${cap.title}`}
                               title="在图谱中定位"
                               onClick={() => locateOnCanvas(cap.nodeId)}
-                              className="h-auto min-h-6 w-6 shrink-0 self-stretch rounded-none border-l border-ok-border text-ok hover:bg-ok-border/45 hover:text-ok"
+                              className="h-auto min-h-6 w-6 shrink-0 self-stretch rounded-none border-l border-ok-border text-ok [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ok-border/45 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ok"
                             >
                               <Crosshair size={11} aria-hidden />
                             </Button>
@@ -3082,7 +3083,7 @@ export function GraphView(p: GraphViewProps) {
 
                 {!!impactData.impactedRepos.length && (
                   <div className="space-y-1.5">
-                    <h3 className="m-0 text-xs font-semibold tabular-nums text-foreground">
+                    <h3 className="m-0 text-[12px] font-semibold tabular-nums text-foreground">
                       涉及代码仓库（{impactData.impactedRepos.length}）
                     </h3>
                     <div className="divide-y divide-border-subtle border-y border-border-subtle">
@@ -3092,23 +3093,23 @@ export function GraphView(p: GraphViewProps) {
                         return (
                           <div
                             key={repo.nodeId}
-                            className="flex min-w-0 items-center justify-between gap-2 px-1.5 py-2 transition-[background-color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface/75"
+                            className="flex min-w-0 items-center justify-between gap-2 px-1.5 py-2 transition-[background-color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface/75"
                           >
                             <span
                               title={repo.repository}
-                              className="min-w-0 flex-1 truncate font-mono text-[11px] font-medium text-foreground"
+                              className="min-w-0 flex-1 truncate font-mono text-[12px] font-medium text-foreground"
                             >
                               {middleTruncate(repo.repository, 40)}
                             </span>
                             <div className="flex shrink-0 items-center gap-1.5">
-                              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                              <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                                 {repo.hops}跳
                               </span>
                               <Button
                                 type="button"
                                 variant="ghost"
                                 size="xs"
-                                className="h-6 min-w-[58px] px-1.5 text-[11px] text-text-secondary hover:bg-surface hover:text-foreground"
+                                className="h-6 min-w-[58px] px-1.5 text-[12px] text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
                                 aria-label={`复制仓库地址 ${repo.repository}`}
                                 onClick={() =>
                                   copyRepoText(copyKey, repo.repository)
@@ -3151,7 +3152,7 @@ export function GraphView(p: GraphViewProps) {
                       />
                     </CollapsibleTrigger>
                     <CollapsiblePanel className="bg-surface-subtle/50 p-2.5">
-                      <div className="space-y-1.5 font-mono text-[11px] text-text-secondary">
+                      <div className="space-y-1.5 font-mono text-[12px] text-text-secondary">
                         {impactData.traversalPaths.map((tp) => {
                           const pathKey = `${tp.targetNodeId}->${tp.impactedNodeId}:${tp.hops}:${tp.steps.map((s) => `${s.from}:${s.edgeType}:${s.to}`).join("|")}`;
                           return (
@@ -3192,7 +3193,7 @@ export function GraphView(p: GraphViewProps) {
                   !impactData.impactedConsumers.length &&
                   !impactData.impactedSharedCapabilities.length &&
                   !impactData.impactedRepos.length && (
-                    <p className="m-0 text-xs text-muted-foreground">
+                    <p className="m-0 text-[12px] text-muted-foreground">
                       在当前方向（{DIRECTION_LABEL[impactData.direction]}）和{" "}
                       {activeImpact?.maxDepth ?? impactDraft.maxDepth}{" "}
                       跳内没有更多受影响节点。
@@ -3200,7 +3201,7 @@ export function GraphView(p: GraphViewProps) {
                   )}
               </>
             ) : (
-              <p className="m-0 rounded-[10px] bg-surface/75 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground ring-1 ring-inset ring-border-subtle">
+              <p className="m-0 py-6 text-center text-[12px] leading-relaxed text-muted-foreground">
                 点击画布或实体列表中的业务节点，或在上方输入代码文件、符号、MQ
                 事件、配置开关、场景或共享能力以分析正向与反向变更影响。
               </p>
@@ -3255,7 +3256,7 @@ export function GraphView(p: GraphViewProps) {
                         <button
                           key={edge.id}
                           type="button"
-                          className="flex w-full cursor-pointer items-center justify-between gap-2 px-1.5 py-2 text-left text-[12.5px] font-medium text-foreground transition-[background-color,color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface/80 hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ring)]"
+                          className="flex w-full cursor-pointer items-center justify-between gap-2 px-1.5 py-2 text-left text-[13px] font-medium text-foreground transition-[background-color,color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface/80 [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ring)]"
                           onClick={() => peer && focusNode(peer.id)}
                         >
                           <span
@@ -3266,13 +3267,13 @@ export function GraphView(p: GraphViewProps) {
                           </span>
                           <span className="flex shrink-0 items-center gap-1.5">
                             <span
-                              className="rounded-[6px] px-1.5 py-0.5 text-[11px] font-medium"
+                              className="rounded-[6px] px-1.5 py-0.5 text-[12px] font-medium"
                               style={tint(em.color, 0.12)}
                             >
                               {em.label}
                             </span>
                             {edge.chainId && (
-                              <span className="font-mono text-[11px] text-muted-foreground">
+                              <span className="font-mono text-[12px] text-muted-foreground">
                                 #{edge.chainId}
                               </span>
                             )}
@@ -3291,23 +3292,21 @@ export function GraphView(p: GraphViewProps) {
   const wikiHubView =
     graph && hasWikiNodes ? (
       <div className={S.col}>
-        <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-4">
+        <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-subtle/70 bg-surface-subtle/50 px-4">
           <span className="text-[12px] font-semibold text-text-secondary">
             {isFiltering ? "匹配的节点" : "关联排行"}
           </span>
-          <span className="font-mono text-xs tabular-nums text-muted-foreground">
+          <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
             {matchedWiki.length} 个节点
           </span>
-          {isDesktop && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="关闭节点列表"
-              onClick={() => patch({ hubOpen: false })}
-            >
-              <X size={14} aria-hidden />
-            </Button>
-          )}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="关闭节点列表"
+            onClick={() => patch({ hubOpen: false })}
+          >
+            <X size={14} aria-hidden />
+          </Button>
         </div>
         {!isFiltering && orphanNodes.length > 0 && (
           <div className="border-b border-border-subtle px-4 py-2.5">
@@ -3325,7 +3324,7 @@ export function GraphView(p: GraphViewProps) {
                     variant="ghost"
                     size="xs"
                     onClick={() => patch({ orphansOpen: !ui.orphansOpen })}
-                    className="h-auto shrink-0 rounded px-1 py-0 text-xs font-medium text-warn hover:bg-transparent hover:text-warn hover:underline"
+                    className="h-auto shrink-0 rounded px-1 py-0 text-[12px] font-medium text-warn [@media(hover:hover)_and_(pointer:fine)]:hover:bg-transparent [@media(hover:hover)_and_(pointer:fine)]:hover:text-warn [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                   >
                     {ui.orphansOpen
                       ? "收起"
@@ -3340,7 +3339,7 @@ export function GraphView(p: GraphViewProps) {
                       key={n.id}
                       variant="ghost"
                       size="xs"
-                      className="h-5 rounded-[6px] bg-surface/85 px-1.5 text-xs text-warn hover:bg-surface"
+                      className="h-5 rounded-[6px] bg-surface/85 px-1.5 text-[12px] text-warn [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface"
                       onClick={() => focusNode(n.id)}
                     >
                       {n.title}
@@ -3371,10 +3370,10 @@ export function GraphView(p: GraphViewProps) {
                   key={n.id}
                   type="button"
                   className={cn(
-                    "flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-left transition-[background-color,box-shadow] duration-[160ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ring)]",
+                    "flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-left transition-[background-color,box-shadow] duration-[160ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ring)]",
                     ui.selectedId === n.id
-                      ? "bg-accent/65 shadow-[inset_2px_0_0_var(--brand-blue)]"
-                      : "hover:bg-surface/80",
+                      ? "bg-surface-active text-foreground"
+                      : "[@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface/80",
                   )}
                   onClick={() => focusNode(n.id)}
                 >
@@ -3405,26 +3404,24 @@ export function GraphView(p: GraphViewProps) {
 
   const bizListView = (
     <div className={S.col}>
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-4">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-subtle/70 bg-surface-subtle/50 px-4">
         <span className="text-[12px] font-semibold text-text-secondary">
           业务实体列表
         </span>
-        <span className="font-mono text-xs tabular-nums text-muted-foreground">
+        <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
           {matchedBiz.length} 个节点
         </span>
-        {isDesktop && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="关闭业务节点列表"
-            onClick={() => setBizPanel(null)}
-          >
-            <X size={14} aria-hidden />
-          </Button>
-        )}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="关闭业务节点列表"
+          onClick={() => setBizPanel(null)}
+        >
+          <X size={14} aria-hidden />
+        </Button>
       </div>
       {bizGraph && (
-        <div className="flex flex-wrap gap-1 border-b border-border-subtle bg-surface-subtle/30 px-4 py-2 text-[11px] text-muted-foreground">
+        <div className="flex flex-wrap gap-1 border-b border-border-subtle bg-surface-subtle/30 px-4 py-2 text-[12px] text-muted-foreground">
           <Badge variant="outline" className="tabular-nums">
             {bizGraph.scope.mode === "workspace"
               ? `工作区跨库 (${bizGraph.scope.kbIds.length} 个库)`
@@ -3507,10 +3504,10 @@ export function GraphView(p: GraphViewProps) {
                     type="button"
                     aria-pressed={selected}
                     className={cn(
-                      "flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-2.5 text-left transition-[background-color,box-shadow] duration-[160ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ring)]",
+                      "flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-2.5 text-left transition-[background-color,box-shadow] duration-[160ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ring)]",
                       selected
-                        ? "bg-accent/65 shadow-[inset_2px_0_0_var(--brand-blue)]"
-                        : "hover:bg-surface/80",
+                        ? "bg-surface-active text-foreground"
+                        : "[@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface/80",
                     )}
                     onClick={() => focusNode(n.id)}
                   >
@@ -3532,7 +3529,7 @@ export function GraphView(p: GraphViewProps) {
                         <Badge
                           variant="outline"
                           title={n.kbName ?? n.kbId}
-                          className="max-w-[120px] truncate text-[10px]"
+                          className="max-w-[120px] truncate text-[12px]"
                         >
                           {n.kbName ? `跨库: ${n.kbName}` : "跨库"}
                         </Badge>
@@ -3588,7 +3585,7 @@ export function GraphView(p: GraphViewProps) {
     <div
       ref={tooltipRef}
       className={cn(
-        "pointer-events-none absolute top-0 left-0 z-6 max-w-[260px] rounded-[12px] border px-3 py-2 will-change-transform",
+        "pointer-events-none absolute top-0 left-0 z-6 max-w-[260px] rounded-[10px] border px-3 py-2 will-change-transform",
         surf,
       )}
       style={{
@@ -3602,7 +3599,7 @@ export function GraphView(p: GraphViewProps) {
         {hovered.deprecated && (
           <span
             className={cn(
-              "shrink-0 rounded-[4px] border border-dashed px-1 py-0.25 text-xs font-medium",
+              "shrink-0 rounded-[4px] border border-dashed px-1 py-0.25 text-[12px] font-medium",
               dark
                 ? "border-white/25 text-white/70"
                 : "border-border-strong text-muted-foreground",
@@ -3615,8 +3612,8 @@ export function GraphView(p: GraphViewProps) {
       {mode === "wiki" && hovered.deprecated && hovered.supersededBy && (
         <div
           className={cn(
-            "mt-0.5 truncate text-xs",
-            dark ? "text-[#A5B4FC]" : "text-accent-foreground",
+            "mt-0.5 truncate text-[12px]",
+            dark ? "text-[#7DB2FF]" : "text-accent-foreground",
           )}
         >
           被 {nodeMap.get(hovered.supersededBy)?.title ?? hovered.supersededBy}{" "}
@@ -3626,7 +3623,7 @@ export function GraphView(p: GraphViewProps) {
       {mode === "business" && hovered.subtitle && (
         <div
           className={cn(
-            "mt-0.5 truncate text-xs",
+            "mt-0.5 truncate text-[12px]",
             dark ? "text-white/75" : "text-text-secondary",
           )}
         >
@@ -3635,7 +3632,7 @@ export function GraphView(p: GraphViewProps) {
       )}
       <div
         className={cn(
-          "mt-0.5 flex justify-between gap-2.5 text-xs",
+          "mt-0.5 flex justify-between gap-2.5 text-[12px]",
           dark ? "text-white/70" : "text-muted-foreground",
         )}
       >
@@ -3656,14 +3653,14 @@ export function GraphView(p: GraphViewProps) {
     <div
       aria-label="图谱画布控制"
       className={cn(
-        "absolute right-4 bottom-4 z-5 inline-flex items-center gap-0.5 rounded-[12px] border p-1",
+        "absolute right-4 bottom-4 z-5 inline-flex items-center gap-0.5 rounded-[10px] border p-1",
         surf,
       )}
     >
       <span
         ref={zoomRef}
         className={cn(
-          "px-2 font-mono text-xs tabular-nums",
+          "px-2 font-mono text-[12px] tabular-nums",
           dark ? "text-white/70" : "text-muted-foreground",
         )}
       >
@@ -3683,7 +3680,10 @@ export function GraphView(p: GraphViewProps) {
         </TipBtn>
       ))}
       <div
-        className={cn("mx-1 h-4 w-px", dark ? "bg-white/14" : "bg-border")}
+        className={cn(
+          "mx-1 h-4 w-px",
+          dark ? "bg-white/14" : "bg-border-subtle",
+        )}
         aria-hidden
       />
       <TipBtn
@@ -3704,7 +3704,7 @@ export function GraphView(p: GraphViewProps) {
       ref={containerRef}
       className={cn(
         "relative h-full min-h-0 min-w-0 flex-1 overflow-hidden",
-        dark ? "bg-[#0F0F10]" : "bg-surface-subtle",
+        dark ? "bg-[#0B0D12]" : "bg-[#FAFAFB]",
       )}
     >
       {loading ? (
@@ -3769,8 +3769,8 @@ export function GraphView(p: GraphViewProps) {
           />
           {isFiltering && matchedCount === 0 && (
             <div className="pointer-events-none absolute inset-0 z-5 flex items-center justify-center p-6">
-              <div className="pointer-events-auto flex flex-col items-center gap-2.5 rounded-[12px] border border-border-subtle bg-surface/90 px-5 py-4 text-center backdrop-blur-md shadow-[var(--shadow-popover)]">
-                <div className="text-[13.5px] font-semibold text-foreground">
+              <div className="pointer-events-auto flex flex-col items-center gap-2.5 rounded-[10px] border border-border-subtle apple-glass px-5 py-4 text-center shadow-[var(--shadow-popover)]">
+                <div className="text-[13px] font-semibold text-foreground">
                   没有匹配的图谱节点
                 </div>
                 <p className="m-0 text-[12px] tabular-nums text-muted-foreground">
@@ -3805,15 +3805,15 @@ export function GraphView(p: GraphViewProps) {
             size="sm"
             aria-label={mode === "business" ? "筛选业务图谱" : "筛选知识图谱"}
             className={cn(
-              "h-8 gap-1.5 px-2.5 text-xs",
+              "h-7 gap-1.5 px-2.5 text-[12px]",
               activeFilterCount > 0 &&
-                "border-accent-border bg-accent text-accent-foreground hover:border-accent-border hover:bg-accent",
+                "border-accent-border bg-accent text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:border-accent-border [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent",
             )}
           >
             <SlidersHorizontal size={13} aria-hidden />
             <span>筛选</span>
             {activeFilterCount > 0 && (
-              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-[10px] font-semibold tabular-nums text-primary-foreground">
+              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-[12px] font-semibold tabular-nums text-primary-foreground">
                 {activeFilterCount}
               </span>
             )}
@@ -3824,17 +3824,10 @@ export function GraphView(p: GraphViewProps) {
         align="start"
         className="w-[388px] max-w-[calc(100vw-2rem)] p-4"
       >
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <PopoverTitle>
-              {mode === "business" ? "业务图谱筛选" : "图谱筛选"}
-            </PopoverTitle>
-            <PopoverDescription>
-              {mode === "business"
-                ? "按实体类型、关系类型与展开深度收窄画布视图。"
-                : "按文档类型与语义关系筛选画布节点。"}
-            </PopoverDescription>
-          </div>
+        <div className="flex items-center justify-between gap-2">
+          <PopoverTitle>
+            {mode === "business" ? "业务图谱筛选" : "图谱筛选"}
+          </PopoverTitle>
           <Button
             type="button"
             variant="ghost"
@@ -3853,9 +3846,9 @@ export function GraphView(p: GraphViewProps) {
         {mode === "business" ? (
           <div className="flex flex-col gap-3.5">
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs font-medium text-foreground">
+              <div className="flex items-center justify-between text-[12px] font-medium text-foreground">
                 <span>实体类型</span>
-                <span className="tabular-nums text-[11px] text-muted-foreground">
+                <span className="tabular-nums text-[12px] text-muted-foreground">
                   {bizOpts.nodeKinds.length > 0
                     ? `已选 ${bizOpts.nodeKinds.length} / ${BUSINESS_NODE_KINDS.length}`
                     : "全部显示"}
@@ -3870,10 +3863,10 @@ export function GraphView(p: GraphViewProps) {
                     <label
                       key={kind}
                       className={cn(
-                        "flex cursor-pointer items-center justify-between gap-1.5 rounded-[8px] border px-2 py-1.5 text-xs transition-[background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)]",
+                        "flex cursor-pointer items-center justify-between gap-1.5 rounded-[8px] border px-2 py-1.5 text-[12px] transition-[background-color,border-color,color] duration-[140ms] ease-[var(--ease-out)]",
                         checked
-                          ? "border-accent-border bg-accent text-foreground"
-                          : "border-border-subtle bg-surface-subtle text-text-secondary hover:bg-surface-hover",
+                          ? "border-accent-border/60 bg-accent/70 text-foreground"
+                          : "border-transparent bg-transparent text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover",
                       )}
                     >
                       <span className="flex min-w-0 items-center gap-1.5">
@@ -3891,7 +3884,7 @@ export function GraphView(p: GraphViewProps) {
                           {meta.label}
                         </span>
                       </span>
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                      <span className="shrink-0 font-mono text-[12px] tabular-nums text-muted-foreground">
                         {cnt}
                       </span>
                     </label>
@@ -3901,9 +3894,9 @@ export function GraphView(p: GraphViewProps) {
             </div>
 
             <div className="space-y-1.5 border-t border-border-subtle pt-3">
-              <div className="flex items-center justify-between text-xs font-medium text-foreground">
+              <div className="flex items-center justify-between text-[12px] font-medium text-foreground">
                 <span>关系类型</span>
-                <span className="tabular-nums text-[11px] text-muted-foreground">
+                <span className="tabular-nums text-[12px] text-muted-foreground">
                   {bizOpts.edgeTypes.length > 0
                     ? `已选 ${bizOpts.edgeTypes.length} / ${BUSINESS_EDGE_TYPES.length}`
                     : "全部关系"}
@@ -3918,10 +3911,10 @@ export function GraphView(p: GraphViewProps) {
                     <label
                       key={et}
                       className={cn(
-                        "flex cursor-pointer items-center justify-between gap-1.5 rounded-[8px] border px-2 py-1.5 text-xs transition-[background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)]",
+                        "flex cursor-pointer items-center justify-between gap-1.5 rounded-[8px] border px-2 py-1.5 text-[12px] transition-[background-color,border-color,color] duration-[140ms] ease-[var(--ease-out)]",
                         checked
-                          ? "border-accent-border bg-accent text-foreground"
-                          : "border-border-subtle bg-surface-subtle text-text-secondary hover:bg-surface-hover",
+                          ? "border-accent-border/60 bg-accent/70 text-foreground"
+                          : "border-transparent bg-transparent text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover",
                       )}
                     >
                       <span className="flex min-w-0 items-center gap-1.5">
@@ -3939,7 +3932,7 @@ export function GraphView(p: GraphViewProps) {
                           {meta.label}
                         </span>
                       </span>
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                      <span className="shrink-0 font-mono text-[12px] tabular-nums text-muted-foreground">
                         {cnt}
                       </span>
                     </label>
@@ -3949,13 +3942,8 @@ export function GraphView(p: GraphViewProps) {
             </div>
 
             <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-3">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-foreground">
-                  图谱浏览深度
-                </div>
-                <div className="text-[11px] text-muted-foreground">
-                  支持 1–3 跳展开浏览
-                </div>
+              <div className="min-w-0 text-[12px] font-medium text-foreground">
+                图谱浏览深度
               </div>
               <SegmentedControl
                 aria-label="选择业务图谱跳数深度"
@@ -3971,7 +3959,7 @@ export function GraphView(p: GraphViewProps) {
                   <SegmentedControlItem
                     key={d}
                     value={d}
-                    className="px-2.5 py-1 text-xs tabular-nums"
+                    className="px-2.5 py-1 text-[12px] tabular-nums"
                   >
                     {d} 跳
                   </SegmentedControlItem>
@@ -3980,7 +3968,7 @@ export function GraphView(p: GraphViewProps) {
             </div>
 
             {bizOpts.rootId && (
-              <div className="flex items-center justify-between gap-2 rounded-[8px] border border-accent-border bg-accent px-2.5 py-1.5 text-xs text-accent-foreground">
+              <div className="flex items-center justify-between gap-2 rounded-[8px] border border-accent-border bg-accent px-2.5 py-1.5 text-[12px] text-accent-foreground">
                 <span className="min-w-0 truncate">
                   中心视图:{" "}
                   {bizNodeMap.get(bizOpts.rootId)?.label ?? bizOpts.rootId}
@@ -3989,7 +3977,7 @@ export function GraphView(p: GraphViewProps) {
                   type="button"
                   size="xs"
                   variant="ghost"
-                  className="h-6 px-1.5 text-xs text-accent-foreground hover:bg-accent"
+                  className="h-6 px-1.5 text-[12px] text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent"
                   onClick={() => {
                     setBizOpts((s) => ({ ...s, rootId: null }));
                     syncRoute({ rootId: null });
@@ -4004,7 +3992,7 @@ export function GraphView(p: GraphViewProps) {
           <div className="flex flex-col gap-3.5">
             {graph && graph.types.length > 0 && (
               <div className="space-y-1.5">
-                <div className="text-xs font-medium text-foreground">
+                <div className="text-[12px] font-medium text-foreground">
                   文档类型
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -4040,7 +4028,7 @@ export function GraphView(p: GraphViewProps) {
                         aria-hidden
                       />
                       <span>{md.localizeOkfType(t)}</span>
-                      <span className="font-mono text-[11px] opacity-80">
+                      <span className="font-mono text-[12px] opacity-80">
                         {typeCounts.get(t) ?? 0}
                       </span>
                     </Button>
@@ -4050,7 +4038,7 @@ export function GraphView(p: GraphViewProps) {
             )}
             {relCounts.typedTotal > 0 && (
               <div className="space-y-1.5 border-t border-border-subtle pt-3">
-                <div className="text-xs font-medium text-foreground">
+                <div className="text-[12px] font-medium text-foreground">
                   语义关系
                 </div>
                 <SegmentedControl
@@ -4072,7 +4060,7 @@ export function GraphView(p: GraphViewProps) {
                       <SegmentedControlItem
                         key={val}
                         value={val}
-                        className="px-2 py-1 text-xs"
+                        className="px-2 py-1 text-[12px]"
                       >
                         {dotColor && (
                           <span
@@ -4083,7 +4071,7 @@ export function GraphView(p: GraphViewProps) {
                         )}
                         <span>{label}</span>
                         {cnt > 0 && (
-                          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                          <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                             {cnt}
                           </span>
                         )}
@@ -4100,10 +4088,9 @@ export function GraphView(p: GraphViewProps) {
   );
 
   const showDesktopRight =
-    isDesktop &&
-    (mode === "business"
+    mode === "business"
       ? bizPanel !== null
-      : Boolean(selectedWiki || (ui.hubOpen && hasWikiNodes)));
+      : Boolean(selectedWiki || (ui.hubOpen && hasWikiNodes));
   const desktopRightPanel =
     mode === "business"
       ? bizPanel === "impact"
@@ -4111,36 +4098,47 @@ export function GraphView(p: GraphViewProps) {
         : bizListView
       : (selectedWikiView ?? wikiHubView);
 
-  const wikiRightActive = isDesktop
-    ? Boolean(selectedWiki || ui.hubOpen)
-    : mobilePane === "list";
-  const bizImpactActive = isDesktop
-    ? bizPanel === "impact"
-    : mobilePane === "impact";
-  const bizListActive = isDesktop ? bizPanel === "list" : mobilePane === "list";
+  const wikiRightActive = Boolean(selectedWiki || ui.hubOpen);
+  const bizImpactActive = bizPanel === "impact";
+  const bizListActive = bizPanel === "list";
 
   const countText = hasNodes
     ? `${totalCount} 节点 · ${edgeCount} 关系`
     : undefined;
 
+  const openDocFn = onOpenInWiki ?? onOpenWikiPage;
   const headerActions = (
-    <TipBtn
-      tip="刷新图谱"
-      variant="outline"
-      size="icon-sm"
-      aria-disabled={graphBusy}
-      className={graphBusy ? "opacity-50" : undefined}
-      onClick={() => {
-        if (!graphBusy) reloadCurrent();
-      }}
-      aria-label="刷新知识图谱"
-    >
-      <RefreshCw
-        size={13}
-        className={graphBusy ? "animate-spin" : ""}
-        aria-hidden
-      />
-    </TipBtn>
+    <div className="flex items-center gap-1.5">
+      {openDocFn && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => openDocFn("")}
+          aria-label="返回文档"
+        >
+          <ArrowLeft size={14} aria-hidden />
+          文档
+        </Button>
+      )}
+      <TipBtn
+        tip="刷新图谱"
+        variant="ghost"
+        size="icon-sm"
+        aria-disabled={graphBusy}
+        className={graphBusy ? "opacity-50" : undefined}
+        onClick={() => {
+          if (!graphBusy) reloadCurrent();
+        }}
+        aria-label="刷新知识图谱"
+      >
+        <RefreshCw
+          size={13}
+          className={graphBusy ? "animate-spin" : ""}
+          aria-hidden
+        />
+      </TipBtn>
+    </div>
   );
 
   const workspaceBody = (
@@ -4148,7 +4146,7 @@ export function GraphView(p: GraphViewProps) {
       {graphRefreshWarning && (
         <div
           role="alert"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-[12px] text-warn"
         >
           <span className="min-w-0 truncate" title={graphRefreshWarning}>
             {mode === "wiki" ? "知识图谱" : "业务知识图谱"}
@@ -4165,103 +4163,32 @@ export function GraphView(p: GraphViewProps) {
           </Button>
         </div>
       )}
-      {!isDesktop && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-4 py-2">
-          {mode === "business" ? (
-            <SegmentedControl
-              aria-label="业务图谱移动视图切换"
-              value={mobilePane}
-              onValueChange={(v) => {
-                if (v === "list" || v === "impact" || v === "canvas")
-                  setMobilePane(v);
-              }}
-              className="w-full"
-            >
-              <SegmentedControlItem
-                value="list"
-                className="flex-1 justify-center"
-              >
-                实体列表
-              </SegmentedControlItem>
-              <SegmentedControlItem
-                value="impact"
-                className="flex-1 justify-center"
-              >
-                变更影响
-              </SegmentedControlItem>
-              <SegmentedControlItem
-                value="canvas"
-                className="flex-1 justify-center"
-              >
-                图谱画布
-              </SegmentedControlItem>
-            </SegmentedControl>
-          ) : (
-            <SegmentedControl
-              aria-label="文档图谱移动视图切换"
-              value={mobilePane === "canvas" ? "canvas" : "list"}
-              onValueChange={(v) => {
-                if (v === "list" || v === "canvas") setMobilePane(v);
-              }}
-              className="w-full"
-            >
-              <SegmentedControlItem
-                value="list"
-                className="flex-1 justify-center"
-              >
-                {selectedWiki ? "节点详情" : "节点列表"}
-              </SegmentedControlItem>
-              <SegmentedControlItem
-                value="canvas"
-                className="flex-1 justify-center"
-              >
-                图谱画布
-              </SegmentedControlItem>
-            </SegmentedControl>
-          )}
-        </div>
-      )}
-
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {isDesktop ? (
-          <R.ResizablePanelGroup
-            orientation="horizontal"
-            className="min-h-0 flex-1"
-          >
-            <R.ResizablePanel id="graph-canvas" minSize="42%">
-              {canvasStage}
-            </R.ResizablePanel>
-            {showDesktopRight && desktopRightPanel && (
-              <>
-                <R.ResizableHandle aria-label="调整图谱与右侧面板宽度" />
-                <R.ResizablePanel
-                  id="graph-inspector"
-                  defaultSize={
-                    mode === "business" && bizPanel === "impact"
-                      ? "420px"
-                      : "340px"
-                  }
-                  minSize="300px"
-                  maxSize="540px"
-                >
-                  {desktopRightPanel}
-                </R.ResizablePanel>
-              </>
-            )}
-          </R.ResizablePanelGroup>
-        ) : mobilePane === "canvas" ? (
-          canvasStage
-        ) : mode === "business" ? (
-          mobilePane === "impact" ? (
-            <div className="min-h-0 flex-1">{impactWorkbenchView}</div>
-          ) : (
-            <div className="min-h-0 flex-1">{bizListView}</div>
-          )
-        ) : (
-          <div className="min-h-0 flex-1">
-            {selectedWikiView ?? wikiHubView ?? canvasStage}
-          </div>
-        )}
+        <R.ResizablePanelGroup
+          orientation="horizontal"
+          className="min-h-0 flex-1"
+        >
+          <R.ResizablePanel id="graph-canvas" minSize="42%">
+            {canvasStage}
+          </R.ResizablePanel>
+          {showDesktopRight && desktopRightPanel && (
+            <>
+              <R.ResizableHandle aria-label="调整图谱与右侧面板宽度" />
+              <R.ResizablePanel
+                id="graph-inspector"
+                defaultSize={
+                  mode === "business" && bizPanel === "impact"
+                    ? "420px"
+                    : "340px"
+                }
+                minSize="300px"
+                maxSize="540px"
+              >
+                {desktopRightPanel}
+              </R.ResizablePanel>
+            </>
+          )}
+        </R.ResizablePanelGroup>
       </div>
     </div>
   );
@@ -4305,6 +4232,7 @@ export function GraphView(p: GraphViewProps) {
   return (
     <PageShell>
       <PageHeader
+        className="min-h-[44px] py-1.5"
         icon={mode === "wiki" ? <Network size={16} /> : <Layers size={16} />}
         title={mode === "wiki" ? "知识图谱" : "业务知识图谱"}
         count={
@@ -4326,20 +4254,24 @@ export function GraphView(p: GraphViewProps) {
         }}
         className="min-h-0 flex-1 overflow-hidden"
       >
-        <PageToolbar className="gap-2">
+        <PageToolbar className="apple-glass min-h-[40px] gap-2 border-b border-border-subtle/70 bg-surface/90 py-1.5">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <TabsList aria-label="图谱模式切换">
-              <TabsTab value="wiki">文档链接图谱</TabsTab>
-              <TabsTab value="business">业务知识图谱</TabsTab>
+            <TabsList aria-label="图谱模式切换" className="h-7">
+              <TabsTab value="wiki" className="h-full px-2.5 text-[12px]">
+                文档链接图谱
+              </TabsTab>
+              <TabsTab value="business" className="h-full px-2.5 text-[12px]">
+                业务知识图谱
+              </TabsTab>
             </TabsList>
 
             {mode === "business" && (
               <label
                 className={cn(
-                  "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[8px] border px-2.5 text-xs font-medium transition-[background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)]",
+                  "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] border px-2.5 text-[12px] font-medium transition-[background-color,border-color,color] duration-[120ms] ease-[var(--ease-out)]",
                   bizOpts.includeWorkspace
                     ? "border-accent-border bg-accent text-accent-foreground"
-                    : "border-border bg-surface text-text-secondary hover:border-border-strong hover:bg-surface-subtle",
+                    : "border-border-subtle bg-surface text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:border-border-strong [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle",
                 )}
               >
                 <Checkbox
@@ -4380,9 +4312,9 @@ export function GraphView(p: GraphViewProps) {
             )}
           </div>
 
-          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-[640px]:ml-0 max-[640px]:w-full">
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
             {(mode === "business" || hasWikiNodes) && (
-              <InputGroup className="h-8 w-[220px] bg-surface max-[640px]:w-full">
+              <InputGroup className="h-7 w-[220px] bg-surface">
                 <Search
                   size={13}
                   className="shrink-0 text-muted-foreground"
@@ -4392,7 +4324,7 @@ export function GraphView(p: GraphViewProps) {
                   aria-label={
                     mode === "business" ? "筛选业务图谱节点" : "筛选图谱节点"
                   }
-                  className="h-7 text-[12.5px]"
+                  className="h-6 text-[13px]"
                   value={ui.search}
                   onValueChange={(search) => filter({ search })}
                   onKeyDown={(e) => {
@@ -4424,91 +4356,98 @@ export function GraphView(p: GraphViewProps) {
               </InputGroup>
             )}
 
-            {isDesktop &&
-              (mode === "business" ? (
-                <>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    aria-pressed={bizImpactActive}
-                    className={cn(
-                      "h-8 px-2.5 text-xs",
-                      bizImpactActive &&
-                        "border-accent-border bg-accent text-accent-foreground hover:border-accent-border hover:bg-accent",
-                    )}
-                    onClick={() =>
-                      setBizPanel((cur) => (cur === "impact" ? null : "impact"))
-                    }
-                  >
-                    <GitFork size={13} aria-hidden />
-                    变更影响
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    aria-pressed={bizListActive}
-                    className={cn(
-                      "h-8 px-2.5 text-xs",
-                      bizListActive &&
-                        "border-accent-border bg-accent text-accent-foreground hover:border-accent-border hover:bg-accent",
-                    )}
-                    onClick={() =>
-                      setBizPanel((cur) => (cur === "list" ? null : "list"))
-                    }
-                  >
-                    <List size={13} aria-hidden />
-                    实体列表
-                  </Button>
-                </>
-              ) : (
-                hasWikiNodes && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    aria-pressed={wikiRightActive}
-                    className={cn(
-                      "h-8 px-2.5 text-xs",
-                      wikiRightActive &&
-                        "border-accent-border bg-accent text-accent-foreground hover:border-accent-border hover:bg-accent",
-                    )}
-                    onClick={() => {
-                      if (selectedWiki)
-                        patch({ selectedId: null, hubOpen: false });
-                      else patch({ hubOpen: !ui.hubOpen });
-                    }}
-                  >
-                    {wikiRightActive ? (
-                      <PanelRightClose size={13} aria-hidden />
-                    ) : (
-                      <PanelRightOpen size={13} aria-hidden />
-                    )}
-                    <span>
-                      {selectedWiki
-                        ? "节点详情"
-                        : isFiltering
-                          ? "节点列表"
-                          : "关联排行"}
-                    </span>
-                  </Button>
-                )
-              ))}
+            {mode === "business" ? (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  aria-pressed={bizImpactActive}
+                  className={cn(
+                    "h-7 px-2.5 text-[12px]",
+                    bizImpactActive &&
+                      "border-accent-border bg-accent text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:border-accent-border [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent",
+                  )}
+                  onClick={() =>
+                    setBizPanel((cur) => (cur === "impact" ? null : "impact"))
+                  }
+                >
+                  <GitFork size={13} aria-hidden />
+                  变更影响
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  aria-pressed={bizListActive}
+                  className={cn(
+                    "h-7 px-2.5 text-[12px]",
+                    bizListActive &&
+                      "border-accent-border bg-accent text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:border-accent-border [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent",
+                  )}
+                  onClick={() =>
+                    setBizPanel((cur) => (cur === "list" ? null : "list"))
+                  }
+                >
+                  <List size={13} aria-hidden />
+                  实体列表
+                </Button>
+              </>
+            ) : (
+              hasWikiNodes && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  aria-pressed={wikiRightActive}
+                  className={cn(
+                    "h-7 px-2.5 text-[12px]",
+                    wikiRightActive &&
+                      "border-accent-border bg-accent text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:border-accent-border [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent",
+                  )}
+                  onClick={() => {
+                    if (selectedWiki)
+                      patch({ selectedId: null, hubOpen: false });
+                    else patch({ hubOpen: !ui.hubOpen });
+                  }}
+                >
+                  {wikiRightActive ? (
+                    <PanelRightClose size={13} aria-hidden />
+                  ) : (
+                    <PanelRightOpen size={13} aria-hidden />
+                  )}
+                  <span>
+                    {selectedWiki
+                      ? "节点详情"
+                      : isFiltering
+                        ? "节点列表"
+                        : "关联排行"}
+                  </span>
+                </Button>
+              )
+            )}
           </div>
         </PageToolbar>
 
         <TabsPanel
           value="wiki"
-          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          className={
+            mode === "wiki"
+              ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+              : "hidden"
+          }
         >
-          {workspaceBody}
+          {mode === "wiki" ? workspaceBody : null}
         </TabsPanel>
         <TabsPanel
           value="business"
-          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          className={
+            mode === "business"
+              ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+              : "hidden"
+          }
         >
-          {workspaceBody}
+          {mode === "business" ? workspaceBody : null}
         </TabsPanel>
       </Tabs>
     </PageShell>

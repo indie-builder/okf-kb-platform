@@ -1,6 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { publicationState, DOMAIN_TAG } from "@okf-kb/shared";
-import { KnowledgeRequestButton } from "@/components/KnowledgeRequestButton";
 import {
   LocalMiniGraph,
   type MiniGraphNeighbor,
@@ -27,7 +26,6 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -45,6 +43,7 @@ import {
   SourceChunkDrawer,
   type SourceChunkHighlight,
 } from "@/components/SourceChunkDrawer";
+import * as AD from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -54,6 +53,7 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import * as Inp from "@/components/ui/input";
 import * as Resiz from "@/components/ui/resizable";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import * as Seg from "@/components/ui/segmented-control";
 import { Separator } from "@/components/ui/separator";
 import * as Sht from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -62,7 +62,8 @@ import { Textarea } from "@/components/ui/textarea";
 import * as Tip from "@/components/ui/tooltip";
 import { WikiHistoryDrawer } from "@/components/WikiHistoryDrawer";
 import { useAuth, usePermissions } from "@/lib/auth-context";
-import { cn } from "@/lib/utils";
+import { useUnsavedChanges } from "@/lib/unsaved";
+import { cn, formatShortcut } from "@/lib/utils";
 import type * as T from "@/types";
 import * as md from "@/utils/markdown";
 import { readPageCommand } from "@/utils/cli";
@@ -106,6 +107,15 @@ const isGuide = (path: string) =>
   path === "wiki/quickstart.md" ||
   path === "quickstart.md" ||
   path === "index.md";
+const suggestDocPath = (title: string) => {
+  const slug = title
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return `docs/${slug || "untitled"}.md`;
+};
 const EMPTY_TOC: md.MarkdownTocItem[] = [];
 const EMPTY_PAGES: T.OkfPageSummary[] = [];
 const EMPTY_SOURCES: T.DataSource[] = [];
@@ -126,25 +136,25 @@ const TRUST_META: Record<
 };
 
 const C = {
-  toc: "flex w-full cursor-pointer items-center rounded-r-[6px] border-l-2 border-transparent px-2.5 py-1.5 text-left text-[12.5px] leading-snug font-normal text-text-secondary outline-none transition-[background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover/70 hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
+  toc: "flex w-full cursor-pointer items-center border-l-[1.5px] border-transparent py-1.5 pl-3 pr-2 text-left text-[13px] leading-snug font-normal text-muted-foreground outline-none transition-[border-color,color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
   tocOn:
-    "border-l-[var(--brand-blue)] bg-accent/70 font-medium text-accent-foreground hover:bg-accent/80 hover:text-accent-foreground",
-  rel: "flex w-full cursor-pointer items-center rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] font-normal text-text-secondary outline-none transition-[background-color,color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover/70 hover:text-accent-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
-  ver: "h-6 px-1.5 text-xs font-medium text-text-secondary hover:bg-surface-hover hover:text-foreground",
-  nav: "flex w-full cursor-pointer flex-col gap-1 rounded-[10px] border border-border-subtle bg-surface-subtle/40 px-4 py-3 outline-none transition-[background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] hover:border-border hover:bg-surface-hover/70 focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
-  xBtn: "inline-flex size-7 cursor-pointer items-center justify-center rounded-[7px] text-muted-foreground outline-none transition-[transform,scale,background-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:bg-surface-hover hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
-  row: "flex items-center gap-2 rounded-[6px] px-1.5 py-2 text-[12.5px]",
-  rowC: "w-full cursor-pointer text-left text-accent-foreground transition-[background-color,color,opacity] duration-[160ms] ease-[var(--ease-out)] hover:bg-accent/55 hover:text-accent-foreground",
-  chip: "inline-flex max-w-full items-center gap-1 rounded-[6px] border border-border-subtle bg-surface px-1.5 py-0.5 text-xs",
+    "border-l-[1.5px] border-primary font-medium text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground",
+  rel: "flex w-full cursor-pointer items-center rounded-[6px] px-2 py-1.5 text-left text-[13px] font-normal text-muted-foreground outline-none transition-[background-color,color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
+  ver: "h-6 px-2 text-[12px] font-medium text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+  nav: "group flex w-full cursor-pointer flex-col gap-1.5 rounded-[8px] py-2 outline-none transition-[color] duration-[140ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-4 focus-visible:outline-[var(--ring)]",
+  xBtn: "inline-flex size-7 cursor-pointer items-center justify-center rounded-[7px] text-muted-foreground outline-none transition-[transform,scale,background-color,color] duration-[140ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
+  row: "flex items-center gap-2 rounded-[6px] px-1.5 py-2 text-[13px]",
+  rowC: "w-full cursor-pointer text-left text-foreground/85 transition-[background-color,color,opacity] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+  chip: "inline-flex max-w-full items-center gap-1 rounded-[6px] border border-border-subtle bg-surface-subtle/70 px-1.5 py-0.5 text-[12px]",
   chipC:
-    "cursor-pointer text-accent-foreground transition-[background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] hover:border-accent-border hover:bg-accent",
-  mLnk: "cursor-pointer bg-transparent p-0 text-[12.5px] tabular-nums text-muted-foreground transition-[color] duration-[160ms] ease-[var(--ease-out)] hover:text-accent-foreground",
-  dLnk: "inline-flex cursor-pointer items-center gap-1 bg-transparent p-0 text-[12.5px] font-medium tabular-nums text-warn hover:underline",
+    "cursor-pointer text-foreground/85 transition-[background-color,border-color,color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:border-border-strong [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+  mLnk: "cursor-pointer bg-transparent p-0 text-[13px] tabular-nums text-muted-foreground transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+  dLnk: "inline-flex cursor-pointer items-center gap-1 bg-transparent p-0 text-[13px] font-medium tabular-nums text-warn [@media(hover:hover)_and_(pointer:fine)]:hover:underline",
 };
 
 const INIT_S = {
   inspector: true,
-  mobileInspector: false,
+  sheetInspector: false,
   tab: "outline" as "outline" | "provenance",
   pathKbId: "",
   path: "",
@@ -272,7 +282,7 @@ function SourceRef(p: {
         size={p.row ? 12 : 10.5}
         className={cn(
           "shrink-0",
-          click ? "text-accent-foreground" : "text-muted-foreground",
+          click ? "text-foreground/75" : "text-muted-foreground",
         )}
         aria-hidden
       />
@@ -287,7 +297,7 @@ function SourceRef(p: {
         {r.name}
       </span>
       {r.detail && (
-        <span className="shrink-0 text-xs text-muted-foreground">
+        <span className="shrink-0 text-[12px] text-muted-foreground">
           {p.row ? r.detail : `· ${r.detail}`}
         </span>
       )}
@@ -341,7 +351,7 @@ function ToggleTip(p: {
   );
 }
 
-function MobileSheet(p: {
+function InspectorSheet(p: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   side: "left" | "right";
@@ -382,11 +392,9 @@ export function WikiView({
 }: WikiViewProps) {
   const { user } = useAuth();
   const { hasPermission } = usePermissions(kb.workspaceId);
-  const { askDrawerOpen, openAskDrawer, setAskPageContext, navigateKbView } =
-    useShell();
+  const canWrite = hasPermission("page:write");
+  const { askDrawerOpen, setAskPageContext, navigateKbView } = useShell();
   const queryClient = useQueryClient();
-  const stageRef = useRef<HTMLDivElement>(null);
-  const [wideStage, setWideStage] = useState(false);
   const [s, set] = useReducer(patch<typeof INIT_S>, undefined, () => ({
     ...INIT_S,
     pathKbId: kb.id,
@@ -395,7 +403,7 @@ export function WikiView({
     spy: requestedSection,
   }));
   const activePath = s.pathKbId === kb.id ? s.path : (requestedPath ?? "");
-  const inlineInspector = !askDrawerOpen && wideStage;
+  const inlineInspector = !askDrawerOpen;
   const [d, setD] = useReducer(patch<typeof INIT_D>, INIT_D);
   const [diffSelection, setDiffSelection] = useState({
     path: "",
@@ -414,8 +422,35 @@ export function WikiView({
   onKbAccessDeniedRef.current = onKbAccessDenied;
   const kbScope = `${api.getApiConnectionScope(config)}:${kb.id}`;
   const [localDeniedScope, setLocalDeniedScope] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createTitle, setCreateTitle] = useState("");
+  const [createPath, setCreatePath] = useState("");
+  const [createPathEdited, setCreatePathEdited] = useState(false);
+  const [createBody, setCreateBody] = useState("");
+  const [createError, setCreateError] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editMode, setEditMode] = useState<"edit" | "preview">("edit");
+  const [editBaseMarkdown, setEditBaseMarkdown] = useState("");
+  const [editBaseVersionHash, setEditBaseVersionHash] = useState("");
+  const [editDraft, setEditDraft] = useState("");
+  const [editCommitMsg, setEditCommitMsg] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
+  const [editReloading, setEditReloading] = useState(false);
+  const [editConflict, setEditConflict] = useState(false);
+  const [editError, setEditError] = useState("");
+  const [pendingNav, setPendingNav] = useState<{
+    targetPath: string;
+    section?: string;
+  } | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const handledDeniedAtRef = useRef<Map<string, number>>(new Map());
   const prevKbAccessDeniedRef = useRef(Boolean(kbAccessDenied));
+
+  const editDirty = editing && editDraft !== editBaseMarkdown;
+  useUnsavedChanges(editDirty ? "文档正文" : null);
 
   useEffect(() => {
     const prev = prevKbAccessDeniedRef.current;
@@ -429,6 +464,10 @@ export function WikiView({
     setLocalDeniedScope(kbScope);
     set({ chunk: null });
     setD({ hOpen: false, vOpen: false });
+    setEditing(false);
+    setPendingNav(null);
+    setCreateOpen(false);
+    setDeleteOpen(false);
     onKbAccessDeniedRef.current?.();
   }, [kbScope]);
 
@@ -440,18 +479,8 @@ export function WikiView({
     }
   };
 
-  useLayoutEffect(() => {
-    const root = stageRef.current;
-    if (!root) return;
-    const resize = () => setWideStage(root.clientWidth >= 780);
-    resize();
-    const observer = new ResizeObserver(resize);
-    observer.observe(root);
-    return () => observer.disconnect();
-  }, []);
-
   useEffect(() => {
-    if (inlineInspector) set({ mobileInspector: false });
+    if (inlineInspector) set({ sheetInspector: false });
   }, [inlineInspector]);
 
   const kbDenied = Boolean(kbAccessDenied) || localDeniedScope === kbScope;
@@ -581,6 +610,11 @@ export function WikiView({
     () => new Map((pageLinksData?.nodes ?? []).map((n) => [n.id, n])),
     [pageLinksData],
   );
+  const pageTypes = useMemo(
+    () =>
+      new Map(pages.map((p) => [norm(p.path).replace(/\.md$/i, ""), p.type])),
+    [pages],
+  );
   const loadingPages =
     !topLevelDenied &&
     (pagesQuery.isPending || (!pagesData && pagesQuery.isFetching));
@@ -650,6 +684,10 @@ export function WikiView({
     });
     setD(INIT_D);
     setDiffSelection({ path: "", fromSha: "", toSha: "" });
+    setEditing(false);
+    setPendingNav(null);
+    setCreateOpen(false);
+    setDeleteOpen(false);
   }, [kb.id, requestedSection]);
 
   useEffect(() => {
@@ -708,7 +746,7 @@ export function WikiView({
       set(
         inlineInspector
           ? { tab: "provenance", inspector: true }
-          : { tab: "provenance", mobileInspector: true },
+          : { tab: "provenance", sheetInspector: true },
       );
   }, [openProvenance, requestedPath, inlineInspector]);
 
@@ -856,6 +894,12 @@ export function WikiView({
       vConflict: false,
       vError: "",
     });
+    setEditing(false);
+    setEditConflict(false);
+    setEditError("");
+    setPendingNav(null);
+    setDeleteOpen(false);
+    setDeleteError("");
   }, [pgPath]);
 
   useEffect(() => {
@@ -915,6 +959,9 @@ export function WikiView({
   const curNode = pg
     ? graphNodes.get(norm(pg.path).replace(/\.md$/i, ""))
     : undefined;
+  const isSectionIndex = (id: string) =>
+    pageTypes.get(norm(id).replace(/\.md$/i, ""))?.toLowerCase() ===
+      "section" || /(?:^|\/)index(?:\.md)?$/i.test(norm(id));
   const toRel = (id: string) => ({
     id,
     title: graphNodes.get(id)?.title ?? id,
@@ -925,25 +972,25 @@ export function WikiView({
         [
           "links",
           "关联文档",
-          curNode.links.map(toRel),
+          curNode.links.filter((id) => !isSectionIndex(id)).map(toRel),
           <I.ArrowUpRight
             key="l"
             size={12}
-            className="text-accent-foreground"
+            className="text-muted-foreground"
             aria-hidden
           />,
         ] as const,
         [
           "backlinks",
           "反向引用",
-          curNode.backlinks.map(toRel),
+          curNode.backlinks.filter((id) => !isSectionIndex(id)).map(toRel),
           <I.ArrowDownLeft key="b" size={12} className="text-ok" aria-hidden />,
         ] as const,
       ].filter((g) => g[2].length > 0)
     : [];
 
   const scrollToHeading = (slug: string) => {
-    set({ spy: slug, scrollTarget: slug, mobileInspector: false });
+    set({ spy: slug, scrollTarget: slug, sheetInspector: false });
     const el = readerRef.current?.querySelector<HTMLElement>(
       `[id="${CSS.escape(slug)}"]`,
     );
@@ -963,9 +1010,9 @@ export function WikiView({
     set(
       inlineInspector
         ? { tab: "provenance", inspector: true }
-        : { tab: "provenance", mobileInspector: true },
+        : { tab: "provenance", sheetInspector: true },
     );
-  const nav = (targetPath: string, section?: string) => {
+  const executeNav = (targetPath: string, section?: string) => {
     const clean = norm(targetPath);
     if (md.isRawPath(clean)) {
       if (!topLevelDenied && !pageDenied)
@@ -978,7 +1025,7 @@ export function WikiView({
       path: found ? found.path : clean,
       scrollTarget: section,
       spy: section,
-      mobileInspector: false,
+      sheetInspector: false,
     });
     if (!section) {
       const reduced = window.matchMedia?.(
@@ -989,6 +1036,28 @@ export function WikiView({
         behavior: reduced ? "auto" : "smooth",
       });
     }
+  };
+  const nav = (targetPath: string, section?: string) => {
+    const clean = norm(targetPath);
+    if (
+      editing &&
+      editDirty &&
+      !md.isRawPath(clean) &&
+      (!pg || norm(pg.path) !== clean)
+    ) {
+      setPendingNav({ targetPath, section });
+      return;
+    }
+    executeNav(targetPath, section);
+  };
+  const confirmDiscardAndNav = () => {
+    const next = pendingNav;
+    setPendingNav(null);
+    setEditing(false);
+    setEditConflict(false);
+    setEditError("");
+    setEditCommitMsg("");
+    if (next) executeNav(next.targetPath, next.section);
   };
 
   const openEvidence = useCallback(
@@ -1317,28 +1386,359 @@ export function WikiView({
   const loadingDiff =
     diffEnabled && (diffQuery.isPending || (!diffData && diffQuery.isFetching));
 
-  const openHistory = () => {
+  const openCreateDialog = () => {
+    setCreateTitle("");
+    setCreatePath("");
+    setCreatePathEdited(false);
+    setCreateBody("");
+    setCreateError("");
+    setCreateOpen(true);
+  };
+
+  const handleCreateSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const title = createTitle.trim();
+    if (!title || creating) return;
+    const rawPath = (createPath.trim() || suggestDocPath(title))
+      .replace(/^(?:\.\/|\/)+/, "")
+      .trim();
+    if (!rawPath) {
+      setCreateError("请输入有效的文档路径");
+      return;
+    }
+    const targetPath = rawPath.toLowerCase().endsWith(".md")
+      ? rawPath
+      : `${rawPath}.md`;
+    if (pages.some((item) => norm(item.path) === norm(targetPath))) {
+      setCreateError("该路径已存在，请修改文档路径");
+      return;
+    }
+    const body = createBody.trim() ? createBody : `# ${title}\n\n`;
+    const markdown = `---\ntitle: ${JSON.stringify(title)}\ntype: Guide\nstatus: draft\n---\n\n${body}`;
+    setCreating(true);
+    setCreateError("");
+    try {
+      const res = await api.upsertPageContent(config, kb.id, {
+        path: targetPath,
+        markdown,
+        commitMessage: "Create page via web",
+      });
+      const createdPath = res.page.path;
+      queryClient.setQueryData(qk.pageContent(config, kb.id, createdPath), {
+        page: res.page,
+        validation: res.validation,
+      });
+      setCreateOpen(false);
+      setEditing(false);
+      reqPathRef.current = createdPath;
+      set({
+        pathKbId: kb.id,
+        path: createdPath,
+        scrollTarget: undefined,
+        spy: undefined,
+        sheetInspector: false,
+      });
+      onPathRef.current?.(createdPath, res.page.title);
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPages(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPageContents(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPageLinks(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbClaimIssues(config, kb.id),
+        }),
+        onPagesChanged(),
+      ]);
+      onNotify("已创建文档", "success");
+    } catch (err) {
+      setCreateError(errMsg(err, "创建文档失败"));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const openEdit = () => {
+    if (!pg || auxiliary || !canWrite) return;
+    setD({ hOpen: false });
+    setEditBaseMarkdown(pg.markdown);
+    setEditBaseVersionHash(pg.versionHash);
+    setEditDraft(pg.markdown);
+    setEditCommitMsg("");
+    setEditMode("edit");
+    setEditConflict(false);
+    setEditError("");
+    setEditing(true);
+  };
+
+  const cancelEdit = () => {
+    if (editSaving || editReloading) return;
+    setEditing(false);
+    setEditConflict(false);
+    setEditError("");
+    setEditCommitMsg("");
+    setPendingNav(null);
+  };
+
+  const handleReloadLatest = async () => {
+    if (!pg || editSaving || editReloading) return;
+    const editTargetPath = pg.path;
+    setEditReloading(true);
+    setEditError("");
+    try {
+      const fresh = await queryClient.fetchQuery({
+        ...pageContentQuery(config, kb.id, editTargetPath),
+        staleTime: 0,
+      });
+      if (norm(curPathRef.current) !== norm(editTargetPath)) return;
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPages(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPageLinks(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbClaimIssues(config, kb.id),
+        }),
+      ]);
+      setEditBaseMarkdown(fresh.page.markdown);
+      setEditBaseVersionHash(fresh.page.versionHash);
+      setEditDraft(fresh.page.markdown);
+      setEditCommitMsg("");
+      setEditConflict(false);
+      setEditError("");
+      onNotify("已加载最新版本", "info");
+    } catch (err) {
+      setEditError(errMsg(err, "重新加载最新版本失败"));
+    } finally {
+      setEditReloading(false);
+    }
+  };
+
+  const handleSaveEdit = async (force: boolean) => {
+    if (
+      !pg ||
+      editSaving ||
+      editReloading ||
+      (!force && (!editDirty || editConflict))
+    )
+      return;
+    const editTargetPath = pg.path;
+    setEditSaving(true);
+    setEditError("");
+    if (force) setEditConflict(false);
+    try {
+      await api.upsertPageContent(
+        config,
+        kb.id,
+        {
+          path: editTargetPath,
+          markdown: editDraft,
+          ...(editCommitMsg.trim()
+            ? { commitMessage: editCommitMsg.trim() }
+            : {}),
+          ...(force ? { force: true } : {}),
+        },
+        force ? { force: true } : { ifMatch: editBaseVersionHash },
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPageContents(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPages(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.pageHistory(config, kb.id, editTargetPath),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPageLinks(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbClaimIssues(config, kb.id),
+        }),
+        onPagesChanged(),
+      ]);
+      setEditing(false);
+      setEditConflict(false);
+      setEditError("");
+      setEditCommitMsg("");
+      onNotify("已保存文档", "success");
+    } catch (err) {
+      if (!force && err instanceof api.ApiClientError && err.status === 412) {
+        setEditConflict(true);
+        setEditError("");
+        void queryClient.invalidateQueries({
+          queryKey: qk.pageContent(config, kb.id, editTargetPath),
+        });
+      } else {
+        setEditError(errMsg(err, "保存文档失败"));
+      }
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const saveShortcutRef = useRef({
+    canSave: false,
+    save: () => {},
+  });
+  saveShortcutRef.current = {
+    canSave: editDirty && !editSaving && !editReloading && !editConflict,
+    save: () => void handleSaveEdit(false),
+  };
+
+  useEffect(() => {
+    if (!editing) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        e.key.toLowerCase() === "s"
+      ) {
+        e.preventDefault();
+        if (saveShortcutRef.current.canSave) {
+          saveShortcutRef.current.save();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editing]);
+
+  const handleDeletePage = async () => {
+    if (!pg || deleting) return;
+    const targetPath = pg.path;
+    const remaining = orderedPages.filter((p) => p.path !== targetPath);
+    const nextTarget =
+      (curIdx >= 0
+        ? (orderedPages[curIdx + 1] ?? orderedPages[curIdx - 1])
+        : null
+      )?.path ??
+      remaining[0]?.path ??
+      "";
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await api.deletePageContent(config, kb.id, targetPath);
+      setDeleteOpen(false);
+      setEditing(false);
+      reqPathRef.current = nextTarget || undefined;
+      set({
+        pathKbId: kb.id,
+        path: nextTarget,
+        scrollTarget: undefined,
+        spy: undefined,
+        sheetInspector: false,
+      });
+      onPathRef.current?.(nextTarget);
+      queryClient.removeQueries({
+        queryKey: qk.pageContent(config, kb.id, targetPath),
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPages(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPageContents(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbPageLinks(config, kb.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: qk.kbClaimIssues(config, kb.id),
+        }),
+        onPagesChanged(),
+      ]);
+      onNotify("已删除文档", "success");
+    } catch (err) {
+      setDeleteError(errMsg(err, "删除文档失败"));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleRollback = async (revisionSha: string) => {
     if (!pg) return;
+    await api.rollbackPage(config, kb.id, {
+      path: pg.path,
+      revisionSha,
+    });
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: qk.kbPageContents(config, kb.id),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: qk.kbPages(config, kb.id),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: qk.pageHistory(config, kb.id, pg.path),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: qk.kbPageLinks(config, kb.id),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: qk.kbClaimIssues(config, kb.id),
+      }),
+      onPagesChanged(),
+    ]);
+    setDiffSelection({ path: pg.path, fromSha: "", toSha: "" });
+    setEditing(false);
+    onNotify("已回滚到选定版本", "success");
+  };
+
+  const openHistory = () => {
+    if (!pg || editing) return;
     setDiffSelection({ path: pg.path, fromSha: "", toSha: "" });
     setD({ hOpen: true });
   };
 
   const miniNeighbors: MiniGraphNeighbor[] = curNode
     ? [
-        ...curNode.links.map((id) => ({
-          id: ensureMd(id),
-          label: graphNodes.get(id)?.title ?? id,
-          direction: "out" as const,
-          onSelect: () => nav(ensureMd(id)),
-        })),
-        ...curNode.backlinks.map((id) => ({
-          id: ensureMd(id),
-          label: graphNodes.get(id)?.title ?? id,
-          direction: "in" as const,
-          onSelect: () => nav(ensureMd(id)),
-        })),
+        ...curNode.links
+          .filter((id) => !isSectionIndex(id))
+          .map((id) => {
+            const target = ensureMd(norm(id));
+            return {
+              id: target,
+              label:
+                graphNodes.get(id)?.title ??
+                graphNodes.get(norm(id))?.title ??
+                id,
+              direction: "out" as const,
+              onSelect: () => nav(target),
+            };
+          }),
+        ...curNode.backlinks
+          .filter((id) => !isSectionIndex(id))
+          .map((id) => {
+            const target = ensureMd(norm(id));
+            return {
+              id: target,
+              label:
+                graphNodes.get(id)?.title ??
+                graphNodes.get(norm(id))?.title ??
+                id,
+              direction: "in" as const,
+              onSelect: () => nav(target),
+            };
+          }),
       ]
     : [];
+
+  const showMiniGraph = miniNeighbors.length >= 2;
+  const showToc = tocItems.length > 0;
+  const showRelated =
+    relatedGroups.length > 0 &&
+    (miniNeighbors.length < 2 || miniNeighbors.length > 8);
+  const hasGenerator = Boolean(pg?.generated?.by?.trim());
+  const showMeta = hasGenerator || Boolean(pg?.tags.length);
 
   const [provDot, provTxt, provLabel] = pageDriftCount
     ? ["bg-warn-dot", "font-medium text-warn", `${pageDriftCount} 项待更新`]
@@ -1348,20 +1748,21 @@ export function WikiView({
         ? ["bg-ok-dot", "font-medium text-ok", "已核验"]
         : ["bg-muted-foreground", "text-muted-foreground", "待核验"];
 
+  const hasBanner = Boolean(listRefreshError || pageRefreshError);
   const inspectorPanel = pg ? (
     <Tab.Tabs
       value={s.tab}
       onValueChange={(v) =>
         (v === "outline" || v === "provenance") && set({ tab: v })
       }
-      className="flex h-full min-h-0 flex-col border-l border-border-subtle bg-surface-subtle/40"
+      className="flex h-full min-h-0 flex-col border-l border-border-subtle/70 bg-surface"
     >
-      <div className="flex h-11 shrink-0 items-center border-b border-border-subtle px-3">
+      <div className="flex h-11 shrink-0 items-center border-b border-border-subtle/70 px-3">
         <Tab.TabsList variant="underline" className="gap-1">
           <Tab.TabsTab
             variant="underline"
             value="outline"
-            className="px-2 text-[13px]"
+            className="px-2.5 text-[13px]"
           >
             <I.ListTree size={12} aria-hidden />
             大纲
@@ -1369,12 +1770,12 @@ export function WikiView({
           <Tab.TabsTab
             variant="underline"
             value="provenance"
-            className="px-2 text-[13px]"
+            className="px-2.5 text-[13px]"
           >
             <I.ShieldCheck size={12} aria-hidden />
             <span>依据</span>
             {(displayClaims.length > 0 || pg.sources.length > 0) && (
-              <span className="font-mono text-xs tabular-nums text-muted-foreground">
+              <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                 {displayClaims.length || pg.sources.length}
               </span>
             )}
@@ -1387,51 +1788,55 @@ export function WikiView({
       <ScrollArea className="min-h-0 flex-1">
         <Tab.TabsPanel
           value="outline"
-          className="flex flex-col gap-5 px-4 py-4"
+          className="flex flex-col gap-5 px-4 py-5"
         >
-          {miniNeighbors.length > 0 && (
+          {showMiniGraph && (
+            <LocalMiniGraph
+              center={{ id: ensureMd(norm(pg.path)), label: pg.title }}
+              neighbors={miniNeighbors}
+              fullGraphLabel="打开知识图谱"
+              onOpenFullGraph={() => navigateKbView("graph")}
+            />
+          )}
+          {showToc && (
             <>
-              <LocalMiniGraph
-                center={{ id: ensureMd(norm(pg.path)), label: pg.title }}
-                neighbors={miniNeighbors}
-                fullGraphLabel="打开知识图谱"
-                onOpenFullGraph={() => navigateKbView("graph")}
-              />
-              <Separator />
+              {showMiniGraph && <Separator className="bg-border-subtle/70" />}
+              <div className="flex flex-col gap-2">
+                <div className="text-[12px] font-medium text-muted-foreground">
+                  本页目录
+                </div>
+                <nav
+                  aria-label="文档章节大纲"
+                  className="flex flex-col border-l border-border-subtle/80"
+                >
+                  {tocItems.map((item) => (
+                    <button
+                      key={item.slug}
+                      type="button"
+                      className={cn(
+                        "-ml-px",
+                        C.toc,
+                        item.depth === 3 && "pl-5 text-[12px]",
+                        s.spy === item.slug && C.tocOn,
+                      )}
+                      onClick={() => scrollToHeading(item.slug)}
+                    >
+                      <span className="line-clamp-2">{item.text}</span>
+                    </button>
+                  ))}
+                </nav>
+              </div>
             </>
           )}
-          <div className="flex flex-col gap-1.5">
-            <div className="text-xs font-semibold text-text-secondary">
-              本页目录
-            </div>
-            {!tocItems.length ? (
-              <p className="m-0 text-xs text-muted-foreground">暂无章节标题</p>
-            ) : (
-              <nav aria-label="文档章节大纲" className="flex flex-col gap-0.5">
-                {tocItems.map((item) => (
-                  <button
-                    key={item.slug}
-                    type="button"
-                    className={cn(
-                      C.toc,
-                      item.depth === 3 && "pl-5 text-[12px]",
-                      s.spy === item.slug && C.tocOn,
-                    )}
-                    onClick={() => scrollToHeading(item.slug)}
-                  >
-                    <span className="line-clamp-2">{item.text}</span>
-                  </button>
-                ))}
-              </nav>
-            )}
-          </div>
-          {relatedGroups.length > 0 && (
+          {showRelated && (
             <>
-              <Separator />
+              {(showMiniGraph || showToc) && (
+                <Separator className="bg-border-subtle/70" />
+              )}
               <div className="flex flex-col gap-3">
                 {relatedGroups.map(([key, label, items, icon]) => (
                   <div key={key} className="flex flex-col gap-1">
-                    <div className="flex items-center gap-1 text-xs font-semibold text-text-secondary">
+                    <div className="flex items-center gap-1 text-[12px] font-medium text-muted-foreground">
                       {icon}
                       <span>
                         {label} ({items.length})
@@ -1456,45 +1861,47 @@ export function WikiView({
               </div>
             </>
           )}
-          <Separator />
-          <div className="flex flex-col gap-2 text-[12px]">
-            {[
-              ["整理方式", md.humanizeGenerator(pg.generated?.by)],
-              [
-                "最近更新",
-                md.formatRelativeTime(pg.generated?.at ?? pg.verified[0]?.at),
-              ],
-            ].map(([k, v]) => (
-              <div
-                key={k}
-                className="flex items-center justify-between text-muted-foreground"
-              >
-                <span>{k}</span>
-                <span className="font-medium tabular-nums text-foreground">
-                  {v}
-                </span>
-              </div>
-            ))}
-            {pg.tags.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1.5">
-                {pg.tags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="rounded-[5px] border border-border bg-surface px-1.5 py-0.5 text-xs text-text-secondary"
+          {showMeta && (
+            <>
+              {(showMiniGraph || showToc || showRelated) && (
+                <Separator className="bg-border-subtle/70" />
+              )}
+              <div className="flex flex-col gap-2.5 text-[12px]">
+                {hasGenerator && (
+                  <div className="flex items-center justify-between text-muted-foreground">
+                    <span>整理方式</span>
+                    <span className="font-medium tabular-nums text-foreground">
+                      {md.humanizeGenerator(pg.generated?.by)}
+                    </span>
+                  </div>
+                )}
+                {pg.tags.length > 0 && (
+                  <div
+                    className={cn(
+                      "flex flex-wrap gap-1.5",
+                      hasGenerator && "pt-1",
+                    )}
                   >
-                    #{tag}
-                  </span>
-                ))}
+                    {pg.tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-full bg-surface-subtle px-2.5 py-0.5 text-[12px] text-muted-foreground"
+                      >
+                        #{tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            </>
+          )}
         </Tab.TabsPanel>
 
         <Tab.TabsPanel
           value="provenance"
-          className="flex flex-col gap-4 px-4 py-4"
+          className="flex flex-col gap-4 px-4 py-5"
         >
-          <div className="flex items-center justify-between gap-2 border-b border-border-subtle pb-3">
+          <div className="flex items-center justify-between gap-2 border-b border-border-subtle/70 pb-3">
             <div className="flex items-center gap-1.5 text-[12px]">
               <span
                 className={cn("size-1.5 shrink-0 rounded-full", provDot)}
@@ -1513,16 +1920,16 @@ export function WikiView({
             )}
           </div>
           {pg.sources.length > 0 && (
-            <div className="flex flex-col gap-2 border-b border-border-subtle pb-3.5">
+            <div className="flex flex-col gap-2 border-b border-border-subtle/70 pb-3.5">
               <div className="flex items-center gap-1.5 text-[12px] font-semibold tabular-nums text-foreground">
                 <I.Link2
                   size={12}
-                  className="text-accent-foreground"
+                  className="text-muted-foreground"
                   aria-hidden
                 />
                 <span>引用原始资料 ({pg.sources.length})</span>
               </div>
-              <div className="flex flex-col divide-y divide-border-subtle">
+              <div className="flex flex-col divide-y divide-border-subtle/70">
                 {pg.sources.map((src) => (
                   <SourceRef
                     key={`${src.id ?? ""}-${src.resource}`}
@@ -1544,16 +1951,16 @@ export function WikiView({
             </div>
             {!displayClaims.length ? (
               <p className="m-0 text-[12px] leading-relaxed text-muted-foreground">
-                当前文档尚无引用依据，将在下一次编译同步时自动提取。
+                当前文档尚无引用依据，更新资料后将自动提取。
               </p>
             ) : (
-              <div className="flex flex-col divide-y divide-border-subtle">
+              <div className="flex flex-col divide-y divide-border-subtle/70">
                 {displayClaims.map((c) => (
                   <div
                     key={c.id}
                     className="flex flex-col gap-2 py-3 first:pt-1"
                   >
-                    <p className="m-0 text-[12.5px] leading-relaxed text-foreground">
+                    <p className="m-0 text-[13px] leading-relaxed text-foreground">
                       {c.statement
                         .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
                         .replace(/[*_`~]+/g, "")
@@ -1608,15 +2015,18 @@ export function WikiView({
   const readerArticle = (
     <div
       ref={readerRef}
-      className="@container h-full min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface px-8 pt-7 pb-20 max-[860px]:px-5 max-[640px]:pt-5"
+      className={cn(
+        "@container h-full min-h-0 min-w-0 flex-1 overflow-y-auto scroll-pt-16 bg-surface",
+        !hasBanner && "pt-11",
+      )}
     >
       {pg && auxiliary ? (
-        <article className="mx-auto max-w-[68ch]">
-          <div className="mb-5 flex flex-wrap items-center gap-2 border-b border-border-subtle pb-4">
+        <article className="mx-auto max-w-[700px] px-10 py-12">
+          <div className="mb-6 flex flex-wrap items-center gap-2 border-b border-border-subtle/70 pb-4">
             <Badge variant="secondary">
               {md.isRawPath(pg.path) ? "知识包原文" : "知识包文件"} · 只读
             </Badge>
-            <span className="break-all font-mono text-xs text-muted-foreground">
+            <span className="break-all font-mono text-[12px] text-muted-foreground">
               {pg.path}
             </span>
           </div>
@@ -1626,67 +2036,70 @@ export function WikiView({
         </article>
       ) : (
         pg && (
-          <article className="mx-auto max-w-[68ch]">
-            <header className="mb-8 border-b border-border-subtle pb-5">
-              <h1 className="m-0 text-[28px] font-semibold leading-[1.3] tracking-normal wrap-anywhere @max-[400px]:text-[24px] text-foreground">
+          <article className="mx-auto max-w-[700px] px-10 py-12">
+            <header className="mb-8 border-b border-border-subtle/70 pb-6">
+              <h1 className="m-0 text-[28px] font-bold leading-[1.2] tracking-[-0.03em] text-foreground wrap-anywhere">
                 {pg.title}
               </h1>
               {pg.description && !hideDupDesc && (
-                <p className="m-0 mt-2.5 text-[15px] leading-relaxed text-text-secondary">
+                <p className="m-0 mt-3 text-[15px] leading-relaxed text-text-secondary">
                   {pg.description}
                 </p>
               )}
-              <div className="mt-4 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[12.5px] text-muted-foreground">
+              <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[13px] text-muted-foreground">
                 {(() => {
                   const tier: T.OkfTrustTier = pg.trustTier ?? "unverified";
-                  const [lbl, variant] = TRUST_META[tier];
+                  const [lbl] = TRUST_META[tier];
                   return (
-                    <Badge
-                      variant={variant}
-                      className={cn(
-                        "gap-1.5 border-transparent px-2 py-0.5 text-[11.5px]",
-                        variant === "success" && "bg-ok-bg text-ok",
-                        variant === "accent" &&
-                          "bg-accent text-accent-foreground",
-                        variant === "secondary" &&
-                          "bg-surface-muted text-muted-foreground",
-                      )}
-                    >
+                    <span className="inline-flex items-center gap-1.5 text-[13px] text-muted-foreground">
                       <span
                         aria-hidden
                         className={cn(
                           "size-1.5 shrink-0 rounded-full",
-                          variant === "success"
+                          tier === "human-reviewed"
                             ? "bg-ok-dot"
-                            : variant === "accent"
-                              ? "bg-[var(--brand-blue)]"
-                              : "bg-muted-foreground",
+                            : tier === "machine-confirmed"
+                              ? "bg-foreground/55"
+                              : "bg-muted-foreground/45",
                         )}
                       />
-                      {lbl}
-                    </Badge>
+                      <span>{lbl}</span>
+                    </span>
                   );
                 })()}
                 {stage === "expired" && (
-                  <Badge variant="warning" className="px-2 py-0 text-xs">
-                    <I.AlertTriangle size={11} aria-hidden />
-                    已到期，需复核
-                  </Badge>
+                  <>
+                    <span aria-hidden className="text-border-strong">
+                      ·
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[13px] font-medium text-warn">
+                      <I.AlertTriangle size={12} aria-hidden />
+                      已到期，需复核
+                    </span>
+                  </>
                 )}
                 {stage !== "expired" && pg.staleAfterMs !== undefined && (
-                  <time
-                    className="tabular-nums"
-                    title={new Date(pg.staleAfterMs).toISOString()}
-                  >
-                    复核日期{" "}
-                    {new Date(pg.staleAfterMs).toISOString().slice(0, 10)}
-                  </time>
+                  <>
+                    <span aria-hidden className="text-border-strong">
+                      ·
+                    </span>
+                    <time
+                      className="tabular-nums"
+                      title={new Date(pg.staleAfterMs).toISOString()}
+                    >
+                      复核日期{" "}
+                      {new Date(pg.staleAfterMs).toISOString().slice(0, 10)}
+                    </time>
+                  </>
                 )}
+                <span aria-hidden className="text-border-strong">
+                  ·
+                </span>
                 {pg.scenario || pg.tags.includes(DOMAIN_TAG) ? (
                   <Button
                     variant="link"
                     size="xs"
-                    className="h-auto p-0"
+                    className="h-auto p-0 text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
                     onClick={() => onAddContent("scenarios", pg.path)}
                   >
                     <I.Route size={13} aria-hidden />
@@ -1697,7 +2110,9 @@ export function WikiView({
                 )}
                 {pg.status && pg.status !== "stable" && (
                   <>
-                    <span className="text-border-strong">·</span>
+                    <span aria-hidden className="text-border-strong">
+                      ·
+                    </span>
                     <span
                       className={
                         pg.status === "deprecated" ? "text-err" : "text-warn"
@@ -1709,7 +2124,9 @@ export function WikiView({
                 )}
                 {(pg.generated?.at || pg.verified[0]?.at) && (
                   <>
-                    <span className="text-border-strong">·</span>
+                    <span aria-hidden className="text-border-strong">
+                      ·
+                    </span>
                     <span className="tabular-nums">
                       更新于{" "}
                       {md.formatRelativeTime(
@@ -1720,7 +2137,9 @@ export function WikiView({
                 )}
                 {(displayClaims.length > 0 || pg.sources.length > 0) && (
                   <>
-                    <span className="text-border-strong">·</span>
+                    <span aria-hidden className="text-border-strong">
+                      ·
+                    </span>
                     <button type="button" onClick={openProv} className={C.mLnk}>
                       {displayClaims.length
                         ? `${displayClaims.length} 条依据`
@@ -1730,7 +2149,9 @@ export function WikiView({
                 )}
                 {pageDriftCount > 0 && (
                   <>
-                    <span className="text-border-strong">·</span>
+                    <span aria-hidden className="text-border-strong">
+                      ·
+                    </span>
                     <button type="button" onClick={openProv} className={C.dLnk}>
                       <span
                         className="size-1.5 rounded-full bg-warn-dot"
@@ -1740,33 +2161,17 @@ export function WikiView({
                     </button>
                   </>
                 )}
-                <div className="flex items-center gap-1.5 @min-[440px]:ml-auto">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="shrink-0 text-accent-foreground hover:bg-accent hover:text-accent-foreground"
-                    onClick={() =>
-                      openAskDrawer({
-                        pageContext: {
-                          kbId: kb.id,
-                          path: pg.path,
-                          title: pg.title,
-                        },
-                      })
-                    }
-                  >
-                    <I.Sparkles size={12} aria-hidden />
-                    询问此页
-                  </Button>
-                  {canVerify && (
+                {canVerify &&
+                  (pageDriftCount > 0 ||
+                    stage === "expired" ||
+                    pg.trustTier !== "human-reviewed") && (
                     <Button
                       type="button"
                       variant="outline"
                       size="xs"
                       disabled={s.verifying}
                       onClick={openVerifyDialog}
-                      className="shrink-0 bg-surface"
+                      className="shrink-0 bg-surface @min-[440px]:ml-auto"
                     >
                       <I.ShieldCheck size={12} aria-hidden />
                       {stage === "expired"
@@ -1776,28 +2181,29 @@ export function WikiView({
                           : "核验文档"}
                     </Button>
                   )}
-                </div>
               </div>
               {pg.supersededBy && (
-                <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn">
+                <div className="mt-4 flex flex-wrap items-center gap-1.5 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn">
                   <I.AlertTriangle size={12} className="shrink-0" aria-hidden />
                   <span>该文档已被替代，推荐查看最新权威页：</span>
                   <button
                     type="button"
                     onClick={() => nav(pg.supersededBy ?? "")}
-                    className="cursor-pointer font-mono font-medium text-accent-foreground hover:underline"
+                    className="cursor-pointer font-mono font-medium text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                   >
                     {pg.supersededBy}
                   </button>
                 </div>
               )}
               {aliases.length > 0 && (
-                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-muted-foreground">别名</span>
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[12px] text-muted-foreground">
+                    别名
+                  </span>
                   {aliases.map((al) => (
                     <span
                       key={al}
-                      className="rounded-[5px] border border-border bg-surface-subtle px-2 py-0.5 text-xs text-text-secondary"
+                      className="rounded-full bg-surface-subtle px-2.5 py-0.5 text-[12px] text-muted-foreground"
                     >
                       {al}
                     </span>
@@ -1825,7 +2231,7 @@ export function WikiView({
             {(prevPage || nextPage) && (
               <nav
                 aria-label="上下篇文档导航"
-                className="mt-12 grid grid-cols-2 gap-3 border-t border-border-subtle pt-6 max-[640px]:grid-cols-1"
+                className="mt-14 grid grid-cols-2 gap-8 border-t border-border-subtle/70 pt-6"
               >
                 {[prevPage, nextPage].map((page, i) =>
                   page ? (
@@ -1840,13 +2246,25 @@ export function WikiView({
                       )}
                       onClick={() => nav(page.path)}
                     >
-                      <span className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground">
-                        {i === 0 && <I.ArrowLeft size={12} aria-hidden />}
+                      <span className="inline-flex items-center gap-1 text-[12px] font-normal text-muted-foreground transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground">
+                        {i === 0 && (
+                          <I.ArrowLeft
+                            size={13}
+                            className="transition-[transform,translate] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:-translate-x-0.5"
+                            aria-hidden
+                          />
+                        )}
                         {i === 0 ? "上一篇" : "下一篇"}
-                        {i === 1 && <I.ArrowRight size={12} aria-hidden />}
+                        {i === 1 && (
+                          <I.ArrowRight
+                            size={13}
+                            className="transition-[transform,translate] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5"
+                            aria-hidden
+                          />
+                        )}
                       </span>
                       <span
-                        className="w-full truncate text-[13.5px] font-semibold text-foreground"
+                        className="w-full truncate text-[15px] font-medium tracking-[-0.01em] text-foreground/85 transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground"
                         title={page.title}
                       >
                         {page.title}
@@ -1864,36 +2282,161 @@ export function WikiView({
     </div>
   );
 
-  const inspVis = inlineInspector ? s.inspector : s.mobileInspector;
-  const pathParts = pg ? norm(pg.path).split("/").filter(Boolean) : [];
+  const inlineEditor =
+    pg && !auxiliary ? (
+      <div
+        className={cn(
+          "flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface",
+          !hasBanner && "pt-11",
+        )}
+      >
+        <div className="shrink-0">
+          <div className="apple-glass border-b border-border-subtle/70 px-6 py-2">
+            <div className="mx-auto flex w-full max-w-[760px] items-center justify-between gap-3">
+              <Seg.SegmentedControl
+                className="h-8"
+                value={editMode}
+                onValueChange={(v) =>
+                  (v === "edit" || v === "preview") && setEditMode(v)
+                }
+              >
+                <Seg.SegmentedControlItem value="edit">
+                  编辑
+                </Seg.SegmentedControlItem>
+                <Seg.SegmentedControlItem value="preview">
+                  预览
+                </Seg.SegmentedControlItem>
+              </Seg.SegmentedControl>
+              <div className="flex min-w-0 items-center gap-2">
+                <Inp.Input
+                  aria-label="变更说明"
+                  className="h-8 w-52 border-border-subtle/80 bg-surface-subtle/60 text-[12px] shadow-none placeholder:text-muted-foreground/75 focus:bg-surface"
+                  value={editCommitMsg}
+                  disabled={editSaving || editReloading}
+                  onValueChange={setEditCommitMsg}
+                  placeholder="变更说明（可选）"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="text-text-secondary"
+                  disabled={editSaving || editReloading}
+                  onClick={cancelEdit}
+                >
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  title={`保存修改 (${formatShortcut("S")})`}
+                  disabled={
+                    editSaving || editReloading || !editDirty || editConflict
+                  }
+                  onClick={() => void handleSaveEdit(false)}
+                >
+                  {editSaving ? "保存中…" : "保存"}
+                </Button>
+              </div>
+            </div>
+          </div>
+          {editConflict ? (
+            <div
+              role="alert"
+              className="border-b border-warn-border bg-warn-bg px-6 py-2 text-[12px] text-warn"
+            >
+              <div className="mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2">
+                <span className="min-w-0 wrap-anywhere">
+                  文档已被其他人修改，请先核对最新内容或强制覆盖。
+                  {editError ? `（${editError}）` : ""}
+                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className="h-6 shrink-0 bg-surface"
+                    disabled={editSaving || editReloading}
+                    onClick={() => void handleReloadLatest()}
+                  >
+                    {editReloading ? "加载中…" : "重新加载最新版本"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="destructive"
+                    className="h-6 shrink-0"
+                    disabled={editSaving || editReloading}
+                    onClick={() => void handleSaveEdit(true)}
+                  >
+                    强制覆盖保存
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            editError && (
+              <div
+                role="alert"
+                className="border-b border-err-border bg-err-bg px-6 py-2 text-[12px] text-err"
+              >
+                <div className="mx-auto w-full max-w-[760px] wrap-anywhere">
+                  {editError}
+                </div>
+              </div>
+            )
+          )}
+        </div>
+        {editMode === "edit" ? (
+          <div className="flex min-h-0 flex-1 flex-col px-10 py-6">
+            <Textarea
+              autoFocus
+              aria-label="文档正文 Markdown"
+              value={editDraft}
+              disabled={editSaving || editReloading}
+              onValueChange={setEditDraft}
+              className="mx-auto min-h-0 w-full max-w-[760px] flex-1 resize-none rounded-[10px] border-border-subtle/70 bg-surface-subtle/25 p-5 font-mono text-[13px] leading-[1.7] shadow-none focus:border-[var(--ring)] focus:bg-surface focus:shadow-[0_0_0_3px_rgba(55,130,255,0.14)] [@media(hover:hover)_and_(pointer:fine)]:hover:border-border"
+            />
+          </div>
+        ) : (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <article className="mx-auto w-full max-w-[760px] px-10 py-10">
+              <MarkdownView
+                markdown={editDraft}
+                currentPath={pg.path}
+                sourceMap={sourceMap}
+                sources={pg.sources}
+                onOpenSource={openEvidence}
+                onNavigateWiki={nav}
+              />
+            </article>
+          </div>
+        )}
+      </div>
+    ) : null;
 
-  const menuActions: [boolean, IconComp, string, () => void, boolean?][] = pg
+  const inspVis = inlineInspector ? s.inspector : s.sheetInspector;
+  const pathParts = pg ? norm(pg.path).split("/").filter(Boolean) : [];
+  const folderPath = pathParts.slice(0, -1).join(" / ");
+  const hasAuthorActions =
+    canWrite &&
+    !editing &&
+    ((!listBlockingError && !kbForbidden) || (Boolean(pg) && !auxiliary));
+  const hasUtilityActions =
+    Boolean(pg) ||
+    (!listBlockingError && !kbForbidden) ||
+    Boolean(onToggleImmersive);
+
+  const menuActions: [IconComp, string, () => void][] = pg
     ? [
+        ...(canVerify
+          ? ([[I.ShieldCheck, "重新核验", openVerifyDialog]] as [
+              IconComp,
+              string,
+              () => void,
+            ][])
+          : []),
         [
-          Boolean(onToggleImmersive),
-          immersive ? I.Minimize2 : I.Maximize2,
-          immersive ? "退出沉浸阅读" : "沉浸阅读",
-          () => onToggleImmersive?.(),
-        ],
-        [canVerify, I.ShieldCheck, "核验文档", openVerifyDialog, s.verifying],
-        [
-          !auxiliary,
-          I.Link2,
-          `查看引用依据 (${displayClaims.length})`,
-          openProv,
-        ],
-        [
-          true,
-          I.Terminal,
-          "复制 CLI 读取命令",
-          () =>
-            void navigator.clipboard
-              .writeText(readPageCommand(pg.path, kb.id))
-              .then(() => onNotify("已复制 CLI 读取命令", "success"))
-              .catch(() => onNotify("复制失败，请检查剪贴板权限", "error")),
-        ],
-        [
-          true,
           I.Copy,
           "复制文档路径",
           () =>
@@ -1903,7 +2446,15 @@ export function WikiView({
               .catch(() => onNotify("复制失败，请检查剪贴板权限", "error")),
         ],
         [
-          true,
+          I.Terminal,
+          "复制 CLI 读取命令",
+          () =>
+            void navigator.clipboard
+              .writeText(readPageCommand(pg.path, kb.id))
+              .then(() => onNotify("已复制 CLI 读取命令", "success"))
+              .catch(() => onNotify("复制失败，请检查剪贴板权限", "error")),
+        ],
+        [
           I.Download,
           "导出知识包",
           () =>
@@ -1929,57 +2480,43 @@ export function WikiView({
     : [];
 
   return (
-    <PageShell>
-      <header className="@container/navigation flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface px-4 min-[860px]:px-6">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[12px] text-muted-foreground">
+    <PageShell className="relative">
+      <header className="@container/navigation apple-glass absolute inset-x-0 top-0 z-20 flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border-subtle/70 px-6">
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-[13px] text-muted-foreground">
           <I.BookOpen
             size={13}
-            className="shrink-0 text-muted-foreground"
+            className="shrink-0 text-muted-foreground/80"
             aria-hidden
           />
           {pg ? (
             <nav
               aria-label="文档路径"
-              className="flex min-w-0 items-center gap-1 overflow-hidden"
+              className="flex min-w-0 items-center gap-1.5 overflow-hidden"
             >
-              {pathParts.map((part, idx) => {
-                const isLast = idx === pathParts.length - 1;
-                return (
+              {folderPath && (
+                <>
                   <span
-                    key={`${idx}-${part}`}
-                    className={cn(
-                      "flex min-w-0 items-center gap-1",
-                      isLast
-                        ? "shrink"
-                        : "shrink-0 @max-[480px]/navigation:hidden",
-                    )}
+                    title={folderPath}
+                    className="shrink-0 truncate text-muted-foreground @max-[480px]/navigation:hidden"
                   >
-                    {idx > 0 && (
-                      <I.ChevronRight
-                        size={11}
-                        className="shrink-0 text-border-strong"
-                        aria-hidden
-                      />
-                    )}
-                    <span
-                      title={isLast ? pg.path : part}
-                      className={cn(
-                        "truncate font-mono",
-                        isLast
-                          ? "font-medium text-foreground"
-                          : "text-muted-foreground",
-                      )}
-                    >
-                      {part}
-                    </span>
+                    {folderPath}
                   </span>
-                );
-              })}
+                  <span
+                    aria-hidden
+                    className="shrink-0 text-border-strong @max-[480px]/navigation:hidden"
+                  >
+                    /
+                  </span>
+                </>
+              )}
+              <span
+                title={pg.path}
+                className="min-w-0 truncate font-medium text-foreground"
+              >
+                {pg.title}
+              </span>
               {auxiliary && (
-                <Badge
-                  variant="secondary"
-                  className="ml-1 shrink-0 px-1.5 py-0 text-[10.5px]"
-                >
+                <Badge variant="secondary" className="ml-1 shrink-0">
                   知识包文件
                 </Badge>
               )}
@@ -1989,33 +2526,64 @@ export function WikiView({
               className="truncate font-medium text-text-secondary"
               title={kb.name}
             >
-              {immersive ? kb.name : `${kb.name} · OKF 文档`}
+              {immersive ? kb.name : `${kb.name} · 文档`}
             </span>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          {pg && !auxiliary && (
-            <span className="mr-1 inline-flex shrink-0 items-center gap-1.5 rounded-[6px] bg-surface-subtle px-2 py-0.5 text-[11.5px] @max-[560px]/navigation:hidden">
-              <span
-                className={cn("size-1.5 shrink-0 rounded-full", provDot)}
-                aria-hidden
-              />
-              <span className={cn("whitespace-nowrap", provTxt)}>
-                {provLabel}
-              </span>
-            </span>
+          {canWrite && !listBlockingError && !kbForbidden && !editing && (
+            <IconBtn
+              v="ghost"
+              cls="text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
+              icon={I.Plus}
+              sz={13}
+              aria="新建文档"
+              label={
+                <span className="@max-[520px]/navigation:hidden">新建文档</span>
+              }
+              onClick={openCreateDialog}
+            />
+          )}
+          {canWrite && pg && !auxiliary && !editing && (
+            <IconBtn
+              v="outline"
+              cls="bg-surface"
+              icon={I.Pencil}
+              sz={12}
+              aria="编辑正文"
+              label={
+                <span className="@max-[460px]/navigation:hidden">编辑正文</span>
+              }
+              onClick={openEdit}
+            />
+          )}
+          {hasAuthorActions && hasUtilityActions && (
+            <span
+              aria-hidden
+              className="mx-1 h-3.5 w-px shrink-0 bg-border-subtle"
+            />
           )}
           {pg && (
             <IconBtn
               v="ghost"
-              cls="text-text-secondary"
+              cls="text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
               icon={I.History}
               sz={13}
               aria="查看历史版本"
+              dis={editing}
               label={
                 <span className="@max-[460px]/navigation:hidden">历史</span>
               }
               onClick={openHistory}
+            />
+          )}
+          {!listBlockingError && !kbForbidden && (
+            <ToggleTip
+              active={false}
+              onClick={() => navigateKbView("graph")}
+              label="查看知识图谱"
+              tip="知识图谱"
+              Icon={I.Network}
             />
           )}
           {pg && (
@@ -2025,7 +2593,7 @@ export function WikiView({
                 set(
                   inlineInspector
                     ? { inspector: !s.inspector }
-                    : { mobileInspector: !s.mobileInspector },
+                    : { sheetInspector: !s.sheetInspector },
                 )
               }
               label={inspVis ? "收起大纲与依据" : "展开大纲与依据"}
@@ -2048,36 +2616,44 @@ export function WikiView({
                 <I.MoreHorizontal size={15} aria-hidden />
               </Menu.DropdownMenuTrigger>
               <Menu.DropdownMenuContent>
-                {menuActions
-                  .filter((x) => x[0])
-                  .map(([, Icon, label, onSelect, disabled]) => (
+                {menuActions.map(([Icon, label, onSelect]) => (
+                  <Menu.DropdownMenuItem key={label} onSelect={onSelect}>
+                    <Icon size={13} aria-hidden />
+                    {label}
+                  </Menu.DropdownMenuItem>
+                ))}
+                {canWrite && (
+                  <>
+                    <Menu.DropdownMenuSeparator />
                     <Menu.DropdownMenuItem
-                      key={label}
-                      disabled={disabled}
-                      onSelect={onSelect}
+                      destructive
+                      onSelect={() => {
+                        setDeleteError("");
+                        setDeleteOpen(true);
+                      }}
                     >
-                      <Icon size={13} aria-hidden />
-                      {label}
+                      <I.Trash2 size={13} aria-hidden />
+                      删除文档
                     </Menu.DropdownMenuItem>
-                  ))}
+                  </>
+                )}
               </Menu.DropdownMenuContent>
             </Menu.DropdownMenu>
           )}
         </div>
       </header>
 
-      <div
-        ref={stageRef}
-        className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-surface"
-      >
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-surface">
         {loadingPages && !pages.length && !pg ? (
-          <PageLoading variant="list" label="正在加载文档" />
+          <div className="flex min-h-0 flex-1 flex-col pt-11">
+            <PageLoading variant="list" label="正在加载文档" />
+          </div>
         ) : (
           <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
             {listRefreshError && (
               <div
                 role="alert"
-                className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-6 py-2 text-xs text-warn max-[860px]:px-4"
+                className="mt-11 flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-6 py-2 text-[12px] text-warn"
               >
                 <span className="min-w-0 truncate" title={listRefreshError}>
                   目录刷新失败，当前保留上次内容
@@ -2094,12 +2670,17 @@ export function WikiView({
               </div>
             )}
             {loadingPage ? (
-              <div className="mx-auto flex w-full max-w-[68ch] flex-1 flex-col gap-4 px-8 py-10 max-[860px]:px-5">
+              <div
+                className={cn(
+                  "mx-auto flex w-full max-w-[700px] flex-1 flex-col gap-4 px-10 py-12",
+                  !hasBanner && "mt-11",
+                )}
+              >
                 <Skeleton className="h-8 w-2/3" />
                 <Skeleton className="h-4 w-5/6" />
                 <div className="flex gap-2 pb-4">
-                  <Skeleton className="h-5 w-16 rounded-full" />
-                  <Skeleton className="h-5 w-24 rounded-full" />
+                  <Skeleton className="h-4 w-16 rounded-full" />
+                  <Skeleton className="h-4 w-24 rounded-full" />
                 </div>
                 {["w-full", "w-11/12", "w-4/5"].map((w) => (
                   <Skeleton key={w} className={`h-4 ${w}`} />
@@ -2108,6 +2689,7 @@ export function WikiView({
               </div>
             ) : pageBlockingError ? (
               <PageState
+                className={!hasBanner ? "pt-11" : undefined}
                 title={
                   missingPage
                     ? "找不到这篇文档"
@@ -2158,53 +2740,66 @@ export function WikiView({
               </PageState>
             ) : listBlockingError && !pg ? (
               <PageState
+                className={!hasBanner ? "pt-11" : undefined}
                 title={kbForbidden ? "无权访问文档目录" : "未能加载文档目录"}
                 description={listBlockingError}
                 retry={retryPages}
               />
             ) : !pg ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-muted-foreground">
-                <I.FileText size={28} aria-hidden />
-                <h3 className="m-0 text-[15px] font-semibold text-foreground">
+              <div
+                className={cn(
+                  "flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-muted-foreground",
+                  !hasBanner && "pt-11",
+                )}
+              >
+                <div
+                  className="mb-1 flex size-10 items-center justify-center rounded-[10px] border border-border-subtle bg-surface-subtle text-muted-foreground"
+                  aria-hidden
+                >
+                  <I.FileText size={18} />
+                </div>
+                <h3 className="m-0 text-[15px] font-semibold tracking-[-0.01em] text-foreground">
                   {loadingPages
                     ? "正在加载文档…"
                     : pages.length
                       ? "选择一篇文档"
-                      : "库中还没有文档"}
+                      : "这个知识库还没有文档"}
                 </h3>
                 {!loadingPages && !pages.length && (
                   <>
                     <p className="m-0 max-w-md text-[13px] leading-relaxed">
-                      文档由 CLI / MCP 自动同步接入并编译生成（例如{" "}
-                      <code className="rounded-[4px] border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-[12px] text-foreground">
-                        okfkb sync provision
-                      </code>
-                      ）。你也可以向维护者提交知识需求。
+                      可以直接创建文档，或导入已有资料自动整理成结构化知识。
                     </p>
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      {hasPermission("sync:read") && (
+                    <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                      {canWrite && (
                         <Button
-                          variant="outline"
+                          type="button"
                           size="sm"
-                          onClick={() => onAddContent("sync")}
+                          onClick={openCreateDialog}
                         >
-                          查看同步状态
+                          <I.Plus size={14} aria-hidden />
+                          新建文档
                         </Button>
                       )}
                       <Button
-                        variant="outline"
+                        type="button"
+                        variant={canWrite ? "outline" : "default"}
                         size="sm"
                         onClick={() => onAddContent("sources")}
                       >
-                        查看原始资料
+                        <I.Upload size={14} aria-hidden />
+                        导入资料
                       </Button>
-                      <KnowledgeRequestButton
-                        config={config}
-                        kbs={[kb]}
-                        onNotify={onNotify}
-                        onCreated={() => onAddContent("requests")}
-                      />
                     </div>
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="sm"
+                      className="text-muted-foreground"
+                      onClick={() => onAddContent("sync")}
+                    >
+                      数据源连接
+                    </Button>
                   </>
                 )}
               </div>
@@ -2213,7 +2808,10 @@ export function WikiView({
                 {pageRefreshError && (
                   <div
                     role="alert"
-                    className="flex shrink-0 items-center justify-between gap-3 border-b border-warn-border bg-warn-bg px-6 py-2 text-[13px] text-warn max-[860px]:px-4"
+                    className={cn(
+                      "flex shrink-0 items-center justify-between gap-3 border-b border-warn-border bg-warn-bg px-6 py-2 text-[13px] text-warn",
+                      !listRefreshError && "mt-11",
+                    )}
                   >
                     <span className="min-w-0 truncate" title={pageRefreshError}>
                       文档刷新失败，当前保留上次加载的内容。
@@ -2234,7 +2832,7 @@ export function WikiView({
                   className="min-h-0 flex-1"
                 >
                   <Resiz.ResizablePanel id="wiki-article" minSize="60%">
-                    {readerArticle}
+                    {editing && inlineEditor ? inlineEditor : readerArticle}
                   </Resiz.ResizablePanel>
                   {inlineInspector && s.inspector && (
                     <>
@@ -2248,7 +2846,14 @@ export function WikiView({
                         minSize="240px"
                         maxSize="420px"
                       >
-                        {inspectorPanel}
+                        <div
+                          className={cn(
+                            "h-full min-h-0 bg-surface",
+                            !hasBanner && "pt-11",
+                          )}
+                        >
+                          {inspectorPanel}
+                        </div>
                       </Resiz.ResizablePanel>
                     </>
                   )}
@@ -2259,16 +2864,16 @@ export function WikiView({
         )}
 
         {!inlineInspector && pg && (
-          <MobileSheet
-            open={s.mobileInspector}
-            onOpenChange={(mobileInspector) => set({ mobileInspector })}
+          <InspectorSheet
+            open={s.sheetInspector}
+            onOpenChange={(sheetInspector) => set({ sheetInspector })}
             side="right"
             cls="w-[340px] max-w-[90vw] gap-0 p-0"
             title="大纲与依据"
             desc="查看本页章节目录、关联文档与引用依据"
           >
             {inspectorPanel}
-          </MobileSheet>
+          </InspectorSheet>
         )}
 
         <Dlg.Dialog
@@ -2299,7 +2904,8 @@ export function WikiView({
               <Field name="verifyHumanId">
                 <FieldLabel>核验人（可选）</FieldLabel>
                 <Inp.Input
-                  className="font-mono text-xs"
+                  data-autofocus=""
+                  className="font-mono text-[12px]"
                   value={d.vHumanId}
                   disabled={s.verifying}
                   onValueChange={(vHumanId) => setD({ vHumanId })}
@@ -2319,7 +2925,7 @@ export function WikiView({
                   onValueChange={(vAfter) => setD({ vAfter })}
                   disabled={s.verifying}
                 />
-                <p className="text-xs leading-relaxed text-muted-foreground">
+                <p className="text-[12px] leading-relaxed text-muted-foreground">
                   {stage === "expired"
                     ? "原复核日期已过，请设置新的日期。"
                     : pg?.staleAfterMs !== undefined
@@ -2337,7 +2943,7 @@ export function WikiView({
                   />
                   <span>
                     核验后发布为正式文档
-                    <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
+                    <span className="mt-1 block text-[12px] leading-relaxed text-muted-foreground">
                       不勾选时仍保留草稿状态。
                     </span>
                   </span>
@@ -2372,7 +2978,7 @@ export function WikiView({
                   placeholder="留空则自动生成核验提交记录"
                 />
               </Field>
-              <div className="flex justify-end gap-2 pt-1">
+              <div className="flex justify-end gap-2 border-t border-border-subtle pt-4">
                 <Button
                   type="button"
                   variant="outline"
@@ -2412,8 +3018,157 @@ export function WikiView({
           </Dlg.DialogContent>
         </Dlg.Dialog>
 
+        <Dlg.Dialog
+          open={createOpen}
+          onOpenChange={(o) => !creating && setCreateOpen(o)}
+        >
+          <Dlg.DialogBackdrop />
+          <Dlg.DialogContent className="max-w-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <Dlg.DialogTitle>新建文档</Dlg.DialogTitle>
+                <Dlg.DialogDescription className="mt-1">
+                  在「{kb.name}」中直接创建一篇 Markdown 文档。
+                </Dlg.DialogDescription>
+              </div>
+              <Dlg.DialogClose aria-label="关闭新建文档弹窗" className={C.xBtn}>
+                <I.X size={15} aria-hidden />
+              </Dlg.DialogClose>
+            </div>
+            <form className="flex flex-col gap-4" onSubmit={handleCreateSubmit}>
+              <Field name="createDocTitle">
+                <FieldLabel>文档标题</FieldLabel>
+                <Inp.Input
+                  autoFocus
+                  data-autofocus=""
+                  className="h-9"
+                  value={createTitle}
+                  disabled={creating}
+                  onValueChange={(v) => {
+                    setCreateTitle(v);
+                    if (!createPathEdited) {
+                      setCreatePath(v.trim() ? suggestDocPath(v) : "");
+                    }
+                    if (createError) setCreateError("");
+                  }}
+                  placeholder="例如：部署与运维指南"
+                />
+              </Field>
+              <Field name="createDocPath">
+                <FieldLabel>文档路径</FieldLabel>
+                <Inp.Input
+                  className="h-9 font-mono text-[12px]"
+                  value={createPath}
+                  disabled={creating}
+                  onValueChange={(v) => {
+                    setCreatePathEdited(true);
+                    setCreatePath(v);
+                    if (createError) setCreateError("");
+                  }}
+                  placeholder="docs/example.md"
+                />
+              </Field>
+              <Field name="createDocBody">
+                <FieldLabel>正文内容（Markdown）</FieldLabel>
+                <Textarea
+                  rows={8}
+                  className="resize-none font-mono text-[13px] leading-relaxed"
+                  value={createBody}
+                  disabled={creating}
+                  onValueChange={setCreateBody}
+                  placeholder="留空则默认写入标题"
+                />
+              </Field>
+              {createError && (
+                <p role="alert" className="text-[13px] wrap-anywhere text-err">
+                  {createError}
+                </p>
+              )}
+              <div className="flex justify-end gap-2 border-t border-border-subtle pt-4">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={creating}
+                  onClick={() => setCreateOpen(false)}
+                >
+                  取消
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={creating || !createTitle.trim()}
+                >
+                  {creating ? "创建中…" : "创建文档"}
+                </Button>
+              </div>
+            </form>
+          </Dlg.DialogContent>
+        </Dlg.Dialog>
+
+        <AD.AlertDialog
+          open={Boolean(pendingNav)}
+          onOpenChange={(o) => {
+            if (!o) setPendingNav(null);
+          }}
+        >
+          <AD.AlertDialogBackdrop />
+          <AD.AlertDialogContent>
+            <AD.AlertDialogTitle>有未保存的修改</AD.AlertDialogTitle>
+            <AD.AlertDialogDescription>
+              离开当前文档将放弃尚未保存的编辑内容，确定继续吗？
+            </AD.AlertDialogDescription>
+            <div className="flex justify-end gap-2">
+              <AD.AlertDialogClose>继续编辑</AD.AlertDialogClose>
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                onClick={confirmDiscardAndNav}
+              >
+                放弃修改
+              </Button>
+            </div>
+          </AD.AlertDialogContent>
+        </AD.AlertDialog>
+
+        <AD.AlertDialog
+          open={deleteOpen && Boolean(pg)}
+          onOpenChange={(o) => !deleting && setDeleteOpen(o)}
+        >
+          <AD.AlertDialogBackdrop />
+          <AD.AlertDialogContent>
+            <AD.AlertDialogTitle>删除文档</AD.AlertDialogTitle>
+            <AD.AlertDialogDescription>
+              {`确定删除「${pg?.title ?? ""}」？此操作不可撤销。`}
+            </AD.AlertDialogDescription>
+            {deleteError && (
+              <p
+                role="alert"
+                className="m-0 text-[13px] wrap-anywhere text-err"
+              >
+                {deleteError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <AD.AlertDialogClose disabled={deleting}>
+                取消
+              </AD.AlertDialogClose>
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                disabled={deleting}
+                onClick={() => void handleDeletePage()}
+              >
+                {deleting ? "删除中…" : "确认删除"}
+              </Button>
+            </div>
+          </AD.AlertDialogContent>
+        </AD.AlertDialog>
+
         <WikiHistoryDrawer
-          open={d.hOpen && !kbForbidden}
+          open={d.hOpen && !kbForbidden && !editing}
           pagePath={pg?.path ?? ""}
           revisions={revisions}
           historyError={historyError}
@@ -2423,6 +3178,8 @@ export function WikiView({
           diff={diff}
           diffError={diffError}
           loadingDiff={loadingDiff}
+          canWrite={canWrite}
+          onRollback={canWrite && pg ? handleRollback : undefined}
           onOpenChange={(hOpen) => setD({ hOpen })}
           onSelectFromSha={(fromSha) =>
             setDiffSelection((prev) => ({

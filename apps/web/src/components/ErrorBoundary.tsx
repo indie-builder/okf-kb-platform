@@ -24,7 +24,7 @@ export class ErrorBoundary extends Component<
           <AlertTriangle size={20} aria-hidden />
         </div>
         <div className="flex max-w-md flex-col items-center gap-2">
-          <h2 className="m-0 text-[16px] font-semibold tracking-normal text-foreground">
+          <h2 className="m-0 text-[15px] font-semibold tracking-normal text-foreground">
             {label ? `${label}渲染异常` : "页面渲染异常"}
           </h2>
           <p className="m-0 max-w-full break-words rounded-[8px] border border-border-subtle bg-surface-subtle px-3 py-2 font-mono text-[12px] leading-relaxed text-muted-foreground">

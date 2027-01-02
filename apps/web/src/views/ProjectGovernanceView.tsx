@@ -170,12 +170,14 @@ const DEFAULT_KEY = {
 };
 
 const ROW_CLS =
-  "group border-border-subtle transition-[background-color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover @max-[920px]:block @max-[920px]:px-4 @max-[920px]:py-3";
+  "group border-border-subtle transition-[background-color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover";
 const MONO_N = "font-mono text-[12px] tabular-nums";
 const MONO_M = `${MONO_N} text-muted-foreground`;
-const MONO_XS = "font-mono text-xs tabular-nums";
+const MONO_XS = "font-mono text-[12px] tabular-nums";
 const REVEAL = "okf-hover-reveal data-open:opacity-100!";
 const EMPTY_CLS = "py-14 text-center text-[13px] text-muted-foreground";
+const TABLE_CARD_CLS =
+  "overflow-hidden rounded-[12px] border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(15,39,92,0.03)]";
 const DAY_MS = 86_400_000;
 
 const COLS = {
@@ -187,7 +189,7 @@ const COLS = {
     ["操作", "w-[68px] text-right"],
   ] as Col[],
   inv: [
-    ["邀请邮箱", "", "min-w-[200px] font-mono text-[12.5px] text-foreground"],
+    ["邀请邮箱", "", "min-w-[200px] font-mono text-[13px] text-foreground"],
     ["角色", "", "w-[116px]"],
     ["有效期", "", `w-[176px] ${MONO_N}`],
     ["邀请时间", "", `w-[120px] ${MONO_M}`],
@@ -231,7 +233,16 @@ const errMsg = (e: unknown, fb: string) =>
   e instanceof Error ? e.message : fb;
 const toggleArr = <V,>(a: V[], v: V, on: boolean) =>
   on ? (a.includes(v) ? a : [...a, v]) : a.filter((x) => x !== v);
-const auditLabel = (a: string) => AUDIT_ACTIONS[a] ?? a;
+const EXTRA_AUDIT_ACTIONS: Record<string, string> = {
+  "scenario.audit": "执行场景自查",
+  "scenario.evaluate": "执行路由评测",
+  "benchmark.run": "运行交付基准",
+  "benchmark.rerun": "复跑交付基准",
+  "ledger.open": "开启核验台账",
+  "ledger.record": "更新核验台账",
+};
+const auditLabel = (a: string) =>
+  AUDIT_ACTIONS[a] ?? EXTRA_AUDIT_ACTIONS[a] ?? a;
 const fullUrl = (u: string) =>
   /^https?:\/\//i.test(u)
     ? u
@@ -363,62 +374,44 @@ function DataTable(p: {
       )
     : p.rows;
   return (
-    <div className="@container">
-      <Tbl.Table className="@max-[920px]:block">
-        {!p.hideHeader && (
-          <Tbl.TableHeader className="@max-[920px]:sr-only">
-            <Tbl.TableRow
-              className={cn(
-                "bg-surface-subtle/60 hover:bg-surface-subtle/60",
-                !p.loading && "border-b border-border-subtle",
-              )}
-            >
-              {p.cols.map(([l, hc]) => (
-                <Tbl.TableHead
-                  key={l}
-                  className={cn(
-                    hc,
-                    "first:pl-4 min-[860px]:first:pl-6 last:pr-4 min-[860px]:last:pr-6",
-                  )}
-                >
-                  {l}
-                </Tbl.TableHead>
-              ))}
-            </Tbl.TableRow>
-          </Tbl.TableHeader>
-        )}
-        <Tbl.TableBody className="@max-[920px]:block">
-          {list.map((r) => (
-            <Tbl.TableRow
-              key={r.key}
-              className={p.loading ? undefined : ROW_CLS}
-            >
-              {r.cells.map((node, i) => (
-                <Tbl.TableCell
-                  key={p.cols[i][0]}
-                  className={cn(
-                    p.loading ? undefined : p.cols[i][2],
-                    "@min-[920px]:first:pl-6 @min-[920px]:last:pr-6",
-                    "@max-[920px]:grid @max-[920px]:w-full @max-[920px]:min-w-0 @max-[920px]:max-w-none @max-[920px]:grid-cols-[5rem_minmax(0,1fr)] @max-[920px]:items-center @max-[920px]:gap-3 @max-[920px]:whitespace-normal @max-[920px]:px-0 @max-[920px]:py-1",
-                    node === false && "@max-[920px]:hidden",
-                  )}
-                >
-                  <span
-                    aria-hidden
-                    className="hidden font-sans text-xs text-muted-foreground @max-[920px]:block"
-                  >
-                    {p.cols[i][0]}
-                  </span>
-                  <div className="contents @max-[920px]:block @max-[920px]:min-w-0 @max-[920px]:[overflow-wrap:anywhere] @max-[920px]:[&>div]:justify-start">
-                    {node}
-                  </div>
-                </Tbl.TableCell>
-              ))}
-            </Tbl.TableRow>
-          ))}
-        </Tbl.TableBody>
-      </Tbl.Table>
-    </div>
+    <Tbl.Table>
+      {!p.hideHeader && (
+        <Tbl.TableHeader>
+          <Tbl.TableRow
+            className={cn(
+              "bg-surface-subtle/50 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle/50",
+              !p.loading && "border-b border-border-subtle",
+            )}
+          >
+            {p.cols.map(([l, hc]) => (
+              <Tbl.TableHead
+                key={l}
+                className={cn(hc, "h-9 py-0 first:pl-5 last:pr-5")}
+              >
+                {l}
+              </Tbl.TableHead>
+            ))}
+          </Tbl.TableRow>
+        </Tbl.TableHeader>
+      )}
+      <Tbl.TableBody>
+        {list.map((r) => (
+          <Tbl.TableRow key={r.key} className={p.loading ? undefined : ROW_CLS}>
+            {r.cells.map((node, i) => (
+              <Tbl.TableCell
+                key={p.cols[i][0]}
+                className={cn(
+                  p.loading ? undefined : p.cols[i][2],
+                  "first:pl-5 last:pr-5",
+                )}
+              >
+                {node}
+              </Tbl.TableCell>
+            ))}
+          </Tbl.TableRow>
+        ))}
+      </Tbl.TableBody>
+    </Tbl.Table>
   );
 }
 
@@ -427,7 +420,7 @@ function ScopesCell({ scopes }: { scopes: T.ApiKeyScope[] }) {
   return (
     <div className="flex flex-wrap items-center gap-1">
       {scopes.slice(0, 3).map((s) => (
-        <Badge key={s} variant="accent" className="font-mono text-xs">
+        <Badge key={s} variant="accent" className="font-mono text-[12px]">
           {s}
         </Badge>
       ))}
@@ -437,7 +430,7 @@ function ScopesCell({ scopes }: { scopes: T.ApiKeyScope[] }) {
             <button
               type="button"
               aria-label={`查看全部 ${scopes.length} 项权限范围`}
-              className="inline-flex cursor-pointer items-center rounded-[6px] border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-text-secondary outline-none transition-[transform,scale,background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] hover:border-border-strong hover:bg-surface-hover hover:text-foreground active:scale-[0.97] focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] motion-reduce:active:scale-100"
+              className="inline-flex cursor-pointer items-center rounded-[6px] border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-[12px] font-medium tabular-nums text-text-secondary outline-none transition-[transform,scale,background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:border-border-strong [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground active:scale-[0.97] focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] motion-reduce:active:scale-100"
             >
               +{scopes.length - 3}
             </button>
@@ -448,7 +441,7 @@ function ScopesCell({ scopes }: { scopes: T.ApiKeyScope[] }) {
             </div>
             <div className="flex flex-col gap-1.5">
               {scopes.map((s) => (
-                <div key={s} className="flex flex-col text-xs">
+                <div key={s} className="flex flex-col text-[12px]">
                   <span className="font-mono font-medium text-foreground">
                     {s}
                   </span>
@@ -481,7 +474,7 @@ function SubView(p: {
           <span className="flex size-11 items-center justify-center rounded-[12px] border border-border-subtle bg-surface-subtle text-muted-foreground shadow-[var(--shadow-pill)]">
             {ic(L.ShieldAlert, 20)}
           </span>
-          <h2 className="m-0 text-[15.5px] font-semibold tracking-normal text-foreground">
+          <h2 className="m-0 text-[15px] font-semibold tracking-normal text-foreground">
             无权访问「{p.title}」
           </h2>
           <p className="m-0 max-w-sm text-[13px] text-muted-foreground">
@@ -515,7 +508,7 @@ const refreshBanner = (
   <div
     role="alert"
     className={cn(
-      "mx-6 mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[10px] border border-warn-border/80 bg-warn-bg/75 px-3.5 py-2 text-[12.5px] text-warn max-[860px]:mx-4",
+      "mx-6 mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[10px] border border-warn-border/80 bg-warn-bg/75 px-3.5 py-2 text-[13px] text-warn",
       className,
     )}
   >
@@ -604,9 +597,7 @@ function UsageRows(p: {
   if (!p.usage) {
     return (
       <Row label="调用与 Token 消耗">
-        <span className="text-[12.5px] text-muted-foreground">
-          暂无用量记录
-        </span>
+        <span className="text-[13px] text-muted-foreground">暂无用量记录</span>
       </Row>
     );
   }
@@ -628,7 +619,7 @@ function UsageRows(p: {
         refreshBanner(
           `用量统计刷新失败，当前保留上次内容（${p.warning}）`,
           p.onRetry,
-          "mx-0 mt-0 mb-2 max-[860px]:mx-0 px-3",
+          "mx-0 mt-0 mb-2 px-3",
         )}
       <Row
         label="调用与 Token 消耗"
@@ -645,41 +636,53 @@ function UsageRows(p: {
           </span>
         </div>
       </Row>
-      <Row
-        label="月度配额状态"
-        description="由服务端 WORKSPACE_MONTHLY_TOKEN_QUOTA 控制，超额后将暂停编译与问答。"
-      >
-        <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
-          {u.monthlyQuotaTokens === 0 ? (
-            <span className="text-text-secondary">无限制</span>
-          ) : (
-            <>
-              <span className="font-mono tabular-nums text-foreground">
-                {fmtTok(u.totalTokens)} / {fmtTok(u.monthlyQuotaTokens)} tokens
-              </span>
-              {u.quotaExceeded ? (
-                <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-err-border bg-err-bg px-2 py-0.5 text-[12px] font-medium text-err">
-                  <span
-                    className="size-1.5 rounded-full bg-err-dot"
-                    aria-hidden
-                  />
-                  已超额
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-ok-border bg-ok-bg px-2 py-0.5 text-[12px] font-medium text-ok">
-                  <span
-                    className="size-1.5 rounded-full bg-ok-dot"
-                    aria-hidden
-                  />
-                  正常
-                </span>
-              )}
-            </>
-          )}
+      <div className="grid grid-cols-[minmax(180px,240px)_minmax(0,1fr)] items-center gap-6 border-b border-border-subtle/80 px-5 py-4 last:border-b-0">
+        <div className="min-w-0">
+          <div className="text-[13px] font-medium text-foreground">
+            月度配额状态
+          </div>
+          <p className="m-0 mt-0.5 text-[13px] leading-relaxed text-muted-foreground">
+            由服务端{" "}
+            <code className="rounded-[4px] border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-[12px] text-foreground">
+              WORKSPACE_MONTHLY_TOKEN_QUOTA
+            </code>{" "}
+            控制，超额后将暂停编译与问答。
+          </p>
         </div>
-      </Row>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
+            {u.monthlyQuotaTokens === 0 ? (
+              <span className="text-text-secondary">无限制</span>
+            ) : (
+              <>
+                <span className="font-mono tabular-nums text-foreground">
+                  {fmtTok(u.totalTokens)} / {fmtTok(u.monthlyQuotaTokens)}{" "}
+                  tokens
+                </span>
+                {u.quotaExceeded ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-err-border bg-err-bg px-2 py-0.5 text-[12px] font-medium text-err">
+                    <span
+                      className="size-1.5 rounded-full bg-err-dot"
+                      aria-hidden
+                    />
+                    已超额
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-ok-border bg-ok-bg px-2 py-0.5 text-[12px] font-medium text-ok">
+                    <span
+                      className="size-1.5 rounded-full bg-ok-dot"
+                      aria-hidden
+                    />
+                    正常
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
       <Row label="类型分布" description="按编译与问答分别汇总 Token 消耗。">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[12.5px] tabular-nums text-text-secondary">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[13px] tabular-nums text-text-secondary">
           {kinds.map(([l, tok], i) => (
             <span key={l} className="inline-flex items-center gap-2">
               {i > 0 && sep("/")}
@@ -707,7 +710,7 @@ function AuditFooter(p: {
 }) {
   const { page, size, total, loading, set, totalPages } = p;
   return (
-    <div className="flex h-[48px] shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border-subtle bg-surface-subtle/60 px-6 max-[860px]:h-auto max-[860px]:px-4 max-[860px]:py-2">
+    <div className="flex min-h-[48px] shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border-subtle bg-surface px-6 py-2">
       <div className="flex items-center gap-3">
         <span className={MONO_M}>
           第 {page} / {totalPages} 页 · 共 {total} 条
@@ -717,7 +720,7 @@ function AuditFooter(p: {
           `${size}`,
           (v) => set({ auditSize: +v, auditPage: 1 }),
           "审计日志每页条数",
-          "h-7 w-[104px] bg-surface text-[12px]",
+          "h-8 w-[108px] bg-surface text-[12px]",
         )}
       </div>
       {totalPages > 1 && (
@@ -789,11 +792,13 @@ function KeyFields(p: {
     );
   return (
     <>
-      <div className="grid grid-cols-[1fr_124px] gap-3 max-[399px]:grid-cols-1">
+      <div className="grid grid-cols-[1fr_124px] gap-3">
         {fld(
           "dialogKeyName",
           "密钥名称",
           <Input
+            autoFocus
+            data-autofocus=""
             value={s.keyName}
             onValueChange={(keyName) => set({ keyName })}
             placeholder="例如 客服团队的本地助手"
@@ -814,7 +819,7 @@ function KeyFields(p: {
       </div>
       <fieldset className="min-w-0 space-y-2">
         <legend className="mb-1.5 text-[13px] font-medium">使用权限</legend>
-        <div className="grid grid-cols-4 gap-1.5 max-[519px]:grid-cols-2">
+        <div className="grid grid-cols-4 gap-1.5">
           {presets.map((b) => (
             <Button
               type="button"
@@ -849,13 +854,13 @@ function KeyFields(p: {
           <div className="rounded-[10px] border border-border-subtle bg-surface-subtle/70 px-3.5 py-2.5 text-[13px] leading-5 text-text-secondary">
             <p className="mb-1 font-medium text-foreground">
               {RL[s.keyRole]}
-              <span className="ml-2 font-mono text-xs text-muted-foreground">
+              <span className="ml-2 font-mono text-[12px] text-muted-foreground">
                 {s.keyScopes.join(" · ")}
               </span>
             </p>
             <p className="m-0">{preset.desc}</p>
             {preset.label === "同步与编译" && (
-              <p className="m-0 mt-1.5 text-xs leading-relaxed text-muted-foreground">
+              <p className="m-0 mt-1.5 text-[12px] leading-relaxed text-muted-foreground">
                 该预设不含{" "}
                 <code className="font-mono text-foreground">kb:write</code>（
                 <code className="font-mono text-foreground">page:write</code>
@@ -897,7 +902,7 @@ function KeyFields(p: {
         )}
         {s.keyCustom && (
           <>
-            <p className="m-0 rounded-[8px] border border-border bg-surface-subtle px-3 py-2 text-xs leading-relaxed text-text-secondary">
+            <p className="m-0 rounded-[8px] border border-border bg-surface-subtle px-3 py-2 text-[12px] leading-relaxed text-text-secondary">
               <strong className="font-medium text-foreground">
                 自动接入最小权限提示：
               </strong>
@@ -959,11 +964,11 @@ function KeyFields(p: {
                 "权限角色",
               ),
             )}
-            <div className="grid max-h-56 grid-cols-2 gap-1 overflow-auto max-[520px]:grid-cols-1">
+            <div className="grid max-h-56 grid-cols-2 gap-1 overflow-auto">
               {available(s.keyRole).map((sc) => (
                 <label
                   key={sc}
-                  className="flex cursor-pointer items-start gap-2 rounded-[7px] px-1.5 py-2 transition-[background-color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover"
+                  className="flex cursor-pointer items-start gap-2 rounded-[7px] px-1.5 py-2 transition-[background-color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover"
                 >
                   <Checkbox
                     className="mt-0.5"
@@ -974,7 +979,7 @@ function KeyFields(p: {
                       }))
                     }
                   />
-                  <span className="min-w-0 text-xs">
+                  <span className="min-w-0 text-[12px]">
                     <span className="block font-mono font-medium text-foreground">
                       {sc}
                     </span>
@@ -986,7 +991,7 @@ function KeyFields(p: {
               ))}
             </div>
             {!s.keyScopes.length && (
-              <p className="text-xs text-warn">请至少选择一项可用权限。</p>
+              <p className="text-[12px] text-warn">请至少选择一项可用权限。</p>
             )}
           </>
         )}
@@ -1014,7 +1019,7 @@ function KeyFields(p: {
               {kbs.map((k) => (
                 <label
                   key={k.id}
-                  className="flex min-h-9 cursor-pointer items-center gap-2 rounded-[6px] px-2 py-1 text-[13px] transition-[background-color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover"
+                  className="flex min-h-9 cursor-pointer items-center gap-2 rounded-[6px] px-2 py-1 text-[13px] transition-[background-color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover"
                 >
                   <Checkbox
                     checked={s.keyKbIds.includes(k.id)}
@@ -1028,14 +1033,14 @@ function KeyFields(p: {
                 </label>
               ))}
             </div>
-            <p className="text-xs tabular-nums text-muted-foreground">
+            <p className="text-[12px] tabular-nums text-muted-foreground">
               {s.keyKbIds.length
                 ? `已选 ${s.keyKbIds.length} 个知识库`
                 : "请至少选择一个知识库。"}
             </p>
           </>
         ) : (
-          <p className="text-xs leading-relaxed text-muted-foreground">
+          <p className="text-[12px] leading-relaxed text-muted-foreground">
             可访问本工作区内现有和将来新增的知识库。
           </p>
         )}
@@ -1324,6 +1329,8 @@ export function ProjectGovernanceView({
   const lastPurgedKeysRef = useRef("");
   const lastPurgedAuditRef = useRef("");
   const lastPurgedUsageRef = useRef("");
+  const lastAuditEntryRef = useRef<T.AuditLog | null>(null);
+  const lastModalKindRef = useRef<"inv" | "key">("inv");
 
   const membersPurgeSig =
     membersTerminal && !membersQuery.isFetching
@@ -2007,8 +2014,15 @@ export function ProjectGovernanceView({
   const wsTitle = workspace?.name ?? "默认工作区";
   const totalPages = Math.max(1, auditMeta?.totalPages ?? 1);
   const rfBtn = (on: boolean, click: () => void) => (
-    <Button variant="outline" size="sm" disabled={on} onClick={click}>
-      {ic(L.RefreshCw, 13, on ? "animate-spin" : "")}刷新
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label="刷新"
+      title="刷新"
+      disabled={on}
+      onClick={click}
+    >
+      {ic(L.RefreshCw, 14, on ? "animate-spin" : "")}
     </Button>
   );
   const banner = (
@@ -2023,7 +2037,7 @@ export function ProjectGovernanceView({
     <div
       data-agent-hidden
       className={cn(
-        "mx-6 mt-4 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-[10px] border px-4 py-3 text-[13px] max-[860px]:mx-4",
+        "mx-6 mt-4 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-[10px] border px-4 py-3 text-[13px]",
         tone === "ok"
           ? "border-ok-border bg-ok-bg/85 text-ok"
           : "border-accent-border bg-accent/80 text-accent-foreground",
@@ -2037,7 +2051,7 @@ export function ProjectGovernanceView({
           <strong className="font-semibold">{lead}</strong>{" "}
           <code
             className={cn(
-              "rounded-[6px] border bg-surface px-2 py-0.5 font-mono text-xs text-foreground shadow-[0_1px_1px_rgba(15,23,42,0.03)]",
+              "rounded-[6px] border bg-surface px-2 py-0.5 font-mono text-[12px] text-foreground shadow-[0_1px_1px_rgba(15,23,42,0.03)]",
               tone === "ok" ? "border-ok-border/80" : "border-accent-border/80",
             )}
           >
@@ -2117,14 +2131,14 @@ export function ProjectGovernanceView({
           m.userId !== user?.id;
         return tr(
           m.id,
-          <div className="flex min-w-0 max-w-[240px] items-center gap-2.5 @max-[920px]:max-w-none">
+          <div className="flex min-w-0 max-w-[240px] items-center gap-2.5">
             <Avatar size="sm" className="shrink-0">
-              <AvatarFallback className="bg-accent font-mono text-xs font-semibold text-accent-foreground">
+              <AvatarFallback className="bg-accent font-mono text-[12px] font-semibold text-accent-foreground">
                 {formatInitials(m.name, m.email || m.userId)}
               </AvatarFallback>
             </Avatar>
             <span
-              className="truncate text-[13.5px] font-medium text-foreground"
+              className="truncate text-[13px] font-medium text-foreground"
               title={m.name || m.userId}
             >
               {m.name || m.userId}
@@ -2136,7 +2150,7 @@ export function ProjectGovernanceView({
             )}
           </div>,
           <span
-            className="block min-w-0 max-w-[260px] truncate @max-[920px]:max-w-none @max-[920px]:overflow-visible @max-[920px]:whitespace-normal @max-[920px]:wrap-anywhere"
+            className="block min-w-0 max-w-[260px] truncate"
             title={m.email}
           >
             {m.email}
@@ -2147,7 +2161,7 @@ export function ProjectGovernanceView({
                 m.role,
                 (r) => onRoleChange(m, r),
                 `修改 ${m.email} 的角色`,
-                "h-8 w-[140px] border-transparent bg-transparent hover:border-border-strong hover:bg-surface focus-visible:border-[var(--ring)]",
+                "h-8 w-[140px] border-transparent bg-transparent [@media(hover:hover)_and_(pointer:fine)]:hover:border-border-strong [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface focus-visible:border-[var(--ring)]",
               )
             : roleBadge(m.role),
           formatRelativeTime(m.createdAt),
@@ -2170,7 +2184,7 @@ export function ProjectGovernanceView({
           allowed={effectiveCanManageMembers || membersUnverified}
           icon={L.Users}
           title="成员与权限"
-          count={membersData ? members.length : undefined}
+          count={membersData && members.length > 0 ? members.length : undefined}
           meta={wsTitle}
           actions={
             effectiveCanManageMembers ? (
@@ -2203,54 +2217,58 @@ export function ProjectGovernanceView({
             )}
           {membersRefreshWarning &&
             refreshBanner(membersRefreshWarning, refetchMembersTab)}
-          <ScrollArea className="min-h-0 flex-1 bg-surface">
-            <DataTable
-              cols={COLS.mem}
-              loading={membersInitialLoading}
-              rows={rows}
-              empty={
-                !members.length && (
-                  <div className={EMPTY_CLS}>
-                    当前工作区暂无成员，可邀请同事并分配角色。
-                  </div>
-                )
-              }
-            />
-            {effectiveCanManageMembers && invites.length > 0 && (
-              <div className="border-t border-border-subtle">
-                <div className="flex items-center justify-between border-b border-border-subtle bg-surface-subtle/60 px-4 py-2.5 min-[860px]:px-6">
-                  <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold tabular-nums text-text-secondary">
-                    {ic(L.Mail, 13, "text-muted-foreground")}待接受邀请 (
-                    {invites.length})
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    邀请链接有效期 7 天，接受后自动加入成员列表
-                  </span>
-                </div>
+          <ScrollArea className="min-h-0 flex-1 bg-surface-subtle/35">
+            <div className="flex flex-col gap-5 px-6 py-5">
+              <div className={TABLE_CARD_CLS}>
                 <DataTable
-                  cols={COLS.inv}
-                  hideHeader
-                  rows={invites.map((it) =>
-                    tr(
-                      it.id,
-                      <span
-                        className="block min-w-0 max-w-[280px] truncate @max-[920px]:max-w-none @max-[920px]:overflow-visible @max-[920px]:whitespace-normal @max-[920px]:wrap-anywhere"
-                        title={it.email}
-                      >
-                        {it.email}
-                      </span>,
-                      roleBadge(it.role),
-                      expirySpan(it.expiresAt),
-                      formatRelativeTime(it.createdAt),
-                      rowMenu(`更多邀请操作 ${it.email}`, [
-                        "撤销邀请",
-                        () => askRevokeInv(it),
-                      ]),
-                    ),
-                  )}
+                  cols={COLS.mem}
+                  loading={membersInitialLoading}
+                  rows={rows}
+                  empty={
+                    !members.length && (
+                      <div className={EMPTY_CLS}>
+                        当前工作区暂无成员，可邀请同事并分配角色。
+                      </div>
+                    )
+                  }
                 />
               </div>
-            )}
+              {effectiveCanManageMembers && invites.length > 0 && (
+                <div className={TABLE_CARD_CLS}>
+                  <div className="flex min-h-9 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/50 px-5 py-2">
+                    <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold tabular-nums text-text-secondary">
+                      {ic(L.Mail, 13, "text-muted-foreground")}待接受邀请 (
+                      {invites.length})
+                    </span>
+                    <span className="text-[12px] text-muted-foreground">
+                      邀请链接有效期 7 天，接受后自动加入成员列表
+                    </span>
+                  </div>
+                  <DataTable
+                    cols={COLS.inv}
+                    hideHeader
+                    rows={invites.map((it) =>
+                      tr(
+                        it.id,
+                        <span
+                          className="block min-w-0 max-w-[280px] truncate"
+                          title={it.email}
+                        >
+                          {it.email}
+                        </span>,
+                        roleBadge(it.role),
+                        expirySpan(it.expiresAt),
+                        formatRelativeTime(it.createdAt),
+                        rowMenu(`更多邀请操作 ${it.email}`, [
+                          "撤销邀请",
+                          () => askRevokeInv(it),
+                        ]),
+                      ),
+                    )}
+                  />
+                </div>
+              )}
+            </div>
           </ScrollArea>
         </SubView>
       );
@@ -2285,7 +2303,7 @@ export function ProjectGovernanceView({
           k.id,
           <>
             <div
-              className="max-w-[220px] truncate text-[13.5px] font-medium text-foreground @max-[920px]:max-w-none"
+              className="max-w-[220px] truncate text-[13px] font-medium text-foreground"
               title={k.name}
             >
               {k.name}
@@ -2312,11 +2330,11 @@ export function ProjectGovernanceView({
           allowed={can.key}
           icon={L.KeyRound}
           title="API 密钥"
-          count={keysData ? apiKeys.length : undefined}
+          count={keysData && apiKeys.length > 0 ? apiKeys.length : undefined}
           meta={`${wsTitle} · REST / MCP / CLI 鉴权凭据`}
           actions={
             <>
-              {sourceKb ? (
+              {sourceKb && (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -2326,29 +2344,6 @@ export function ProjectGovernanceView({
                   {ic(L.ArrowLeft)}
                   <span className="truncate">返回{sourceKb.name}接入配置</span>
                 </Button>
-              ) : (
-                kbs.length > 0 && (
-                  <Menu.DropdownMenu>
-                    <Menu.DropdownMenuTrigger className="h-8 w-auto shrink-0 gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--border-control)] bg-surface px-2.5 text-[13px] font-medium text-foreground shadow-[0_1px_1px_rgba(15,23,42,0.03)] hover:border-[var(--border-hover)] hover:bg-surface-subtle [&[data-open]_svg:last-child]:rotate-180">
-                      MCP 与 CLI{" "}
-                      <L.ChevronDown
-                        size={13}
-                        className="text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none"
-                        aria-hidden
-                      />
-                    </Menu.DropdownMenuTrigger>
-                    <Menu.DropdownMenuContent>
-                      {kbs.map((kb) => (
-                        <Menu.DropdownMenuItem
-                          key={kb.id}
-                          onSelect={() => onOpenKbIntegrations(kb.id)}
-                        >
-                          {kb.name}
-                        </Menu.DropdownMenuItem>
-                      ))}
-                    </Menu.DropdownMenuContent>
-                  </Menu.DropdownMenu>
-                )
               )}
               {rfBtn(
                 apiKeysQuery.isFetching,
@@ -2387,20 +2382,24 @@ export function ProjectGovernanceView({
               keysRefreshWarning,
               () => void apiKeysQuery.refetch(),
             )}
-          <ScrollArea className="min-h-0 flex-1 bg-surface">
-            <DataTable
-              cols={COLS.key}
-              loading={keysInitialLoading}
-              rows={rows}
-              empty={
-                !apiKeys.length && (
-                  <div className={EMPTY_CLS}>
-                    当前工作区尚未创建 API 密钥，点击右上角「创建 API
-                    密钥」生成。
-                  </div>
-                )
-              }
-            />
+          <ScrollArea className="min-h-0 flex-1 bg-surface-subtle/35">
+            <div className="px-6 py-5">
+              <div className={TABLE_CARD_CLS}>
+                <DataTable
+                  cols={COLS.key}
+                  loading={keysInitialLoading}
+                  rows={rows}
+                  empty={
+                    !apiKeys.length && (
+                      <div className={EMPTY_CLS}>
+                        当前工作区尚未创建 API 密钥，点击右上角「创建 API
+                        密钥」生成。
+                      </div>
+                    )
+                  }
+                />
+              </div>
+            </div>
           </ScrollArea>
         </SubView>
       );
@@ -2430,6 +2429,12 @@ export function ProjectGovernanceView({
           </>
         );
       const entry = s.auditEntry;
+      if (govLock !== null) {
+        lastAuditEntryRef.current = null;
+      } else if (entry) {
+        lastAuditEntryRef.current = entry;
+      }
+      const displayEntry = entry ?? lastAuditEntryRef.current;
       const targets: Record<string, string> = {
         workspace: "工作区",
         workspace_invitation: "成员邀请",
@@ -2446,7 +2451,13 @@ export function ProjectGovernanceView({
         sync_connection: "同步连接",
         compile_job: "编译任务",
         user: "用户",
+        scenario_audit: "场景自查",
+        scenario_evaluation: "路由评测",
+        eval_suite: "评测集",
+        benchmark_run: "交付基准",
+        verification_ledger: "核验台账",
       };
+      const auditCount = auditMeta?.total ?? auditLogs.length;
       const resource = (l: T.AuditLog) =>
         kbs.find((k) => k.id === l.resourceId)?.name ??
         (l.resourceId === workspace?.id ? wsTitle : l.resourceId);
@@ -2457,7 +2468,7 @@ export function ProjectGovernanceView({
           allowed={can.audit}
           icon={L.ScrollText}
           title="审计日志"
-          count={auditData ? (auditMeta?.total ?? auditLogs.length) : undefined}
+          count={auditData && auditCount > 0 ? auditCount : undefined}
           meta={`${wsTitle} · 全链路 Request ID & Trace ID`}
           actions={rfBtn(
             auditLogsQuery.isFetching,
@@ -2467,11 +2478,11 @@ export function ProjectGovernanceView({
           <PS.PageToolbar
             left={
               <>
-                <InputGroup className="h-8 w-[240px] bg-surface max-[640px]:w-full">
+                <InputGroup className="h-8 w-[240px] bg-surface">
                   {ic(L.Search, 13, "shrink-0 text-muted-foreground")}
                   <Input
                     aria-label="搜索审计日志"
-                    className="h-8 text-[12.5px]"
+                    className="h-8 text-[13px]"
                     value={s.auditQ}
                     onValueChange={(auditQ) => set({ auditQ })}
                     placeholder="搜索人员、操作、请求或资源 ID"
@@ -2485,14 +2496,14 @@ export function ProjectGovernanceView({
                   s.auditAuth,
                   (auditAuth) => set({ auditAuth, auditPage: 1 }),
                   "按认证方式筛选",
-                  "h-8 w-[112px] bg-surface text-[12.5px]",
+                  "h-8 w-[128px] bg-surface text-[13px]",
                 )}
                 {sel(
                   AUDIT_ROLE_OPTS,
                   s.auditRole,
                   (auditRole) => set({ auditRole, auditPage: 1 }),
                   "按角色筛选",
-                  "h-8 w-[108px] bg-surface text-[12.5px]",
+                  "h-8 w-[120px] bg-surface text-[13px]",
                 )}
                 {hasFilter && (
                   <Button
@@ -2544,64 +2555,68 @@ export function ProjectGovernanceView({
               )}
             </PS.PageState>
           ) : (
-            <ScrollArea className="@container min-h-0 flex-1 bg-surface">
-              <div className="grid grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,1fr)_130px_16px] items-center gap-6 border-b border-border-subtle bg-surface-subtle/60 px-4 py-2.5 text-xs font-medium text-muted-foreground min-[860px]:px-6 @max-[800px]:hidden">
-                <span>操作</span>
-                <span>操作人</span>
-                <span>对象</span>
-                <span>操作时间</span>
-              </div>
-              <div className="divide-y divide-border-subtle">
-                {auditLogs.map((l) => (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    key={l.id}
-                    className="group grid h-auto w-full grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,1fr)_130px_16px] items-center justify-normal gap-x-6 gap-y-1 rounded-none px-4 py-3 text-left font-normal whitespace-normal text-foreground hover:bg-surface-hover hover:text-foreground active:scale-100 focus-visible:outline-offset-[-2px] min-[860px]:px-6 @max-[800px]:grid-cols-[minmax(0,1fr)_auto] @max-[800px]:gap-x-2"
-                    onClick={() => set({ auditEntry: l })}
-                  >
-                    <span
-                      className="min-w-0 truncate text-[13.5px] font-medium text-foreground"
-                      title={auditLabel(l.action)}
-                    >
-                      {auditLabel(l.action)}
-                    </span>
-                    <span className="flex min-w-0 flex-col gap-0.5 @max-[800px]:col-start-1 @max-[800px]:row-start-2">
-                      <span
-                        className="truncate text-[13px] text-text-secondary"
-                        title={actor(l)}
+            <ScrollArea className="min-h-0 flex-1 bg-surface-subtle/35">
+              <div className="px-6 py-5">
+                <div className={TABLE_CARD_CLS}>
+                  <div className="grid h-9 grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,1fr)_130px_16px] items-center gap-6 border-b border-border-subtle bg-surface-subtle/50 px-5 text-[12px] font-medium text-muted-foreground">
+                    <span>操作</span>
+                    <span>操作人</span>
+                    <span>对象</span>
+                    <span>操作时间</span>
+                  </div>
+                  <div className="divide-y divide-border-subtle">
+                    {auditLogs.map((l) => (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        key={l.id}
+                        className="group grid h-auto w-full grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,1fr)_130px_16px] items-center justify-normal gap-x-6 gap-y-1 rounded-none px-5 py-3 text-left font-normal whitespace-normal text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground active:scale-100 focus-visible:outline-offset-[-2px]"
+                        onClick={() => set({ auditEntry: l })}
                       >
-                        {actor(l)}
-                      </span>
-                      <span className="truncate text-xs text-muted-foreground @max-[800px]:hidden">
-                        {RL[l.actorRole]} · {AL[l.authType ?? "api_key"]}
-                      </span>
-                    </span>
-                    <span className="flex min-w-0 flex-col gap-0.5 @max-[800px]:col-span-2 @max-[800px]:flex-row @max-[800px]:gap-2">
-                      <span className="shrink-0 text-[13px] text-text-secondary">
-                        {targets[l.resourceType] ?? l.resourceType}
-                      </span>
-                      <span
-                        className="truncate font-mono text-xs text-muted-foreground"
-                        title={resource(l) ?? undefined}
-                      >
-                        {resource(l)}
-                      </span>
-                    </span>
-                    <time
-                      dateTime={l.createdAt}
-                      title={new Date(l.createdAt).toLocaleString()}
-                      className="font-mono text-[12px] tabular-nums text-muted-foreground @max-[800px]:col-start-2 @max-[800px]:row-start-1"
-                    >
-                      {formatRelativeTime(l.createdAt)}
-                    </time>
-                    <L.ChevronRight
-                      size={15}
-                      className="text-muted-foreground transition-[transform,translate,color] duration-[160ms] ease-[var(--ease-out)] group-hover:translate-x-0.5 group-hover:text-foreground motion-reduce:transition-none @max-[800px]:hidden"
-                      aria-hidden
-                    />
-                  </Button>
-                ))}
+                        <span
+                          className="min-w-0 truncate text-[13px] font-medium text-foreground"
+                          title={auditLabel(l.action)}
+                        >
+                          {auditLabel(l.action)}
+                        </span>
+                        <span className="flex min-w-0 flex-col gap-0.5">
+                          <span
+                            className="truncate text-[13px] text-text-secondary"
+                            title={actor(l)}
+                          >
+                            {actor(l)}
+                          </span>
+                          <span className="truncate text-[12px] text-muted-foreground">
+                            {RL[l.actorRole]} · {AL[l.authType ?? "api_key"]}
+                          </span>
+                        </span>
+                        <span className="flex min-w-0 flex-col gap-0.5">
+                          <span className="shrink-0 text-[13px] text-text-secondary">
+                            {targets[l.resourceType] ?? l.resourceType}
+                          </span>
+                          <span
+                            className="truncate font-mono text-[12px] text-muted-foreground"
+                            title={resource(l) ?? undefined}
+                          >
+                            {resource(l)}
+                          </span>
+                        </span>
+                        <time
+                          dateTime={l.createdAt}
+                          title={new Date(l.createdAt).toLocaleString()}
+                          className="font-mono text-[12px] tabular-nums text-muted-foreground"
+                        >
+                          {formatRelativeTime(l.createdAt)}
+                        </time>
+                        <L.ChevronRight
+                          size={15}
+                          className="text-muted-foreground transition-[transform,translate,color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground motion-reduce:transition-none"
+                          aria-hidden
+                        />
+                      </Button>
+                    ))}
+                  </div>
+                </div>
               </div>
             </ScrollArea>
           )}
@@ -2610,15 +2625,16 @@ export function ProjectGovernanceView({
             onOpenChange={(o) => !o && set({ auditEntry: null })}
           >
             <Dlg.DialogBackdrop />
-            {entry && (
+            {displayEntry && (
               <Dlg.DialogContent className="max-w-lg">
                 <div className="flex items-start justify-between gap-4">
                   <div>
                     <Dlg.DialogTitle>
-                      {auditLabel(entry.action)}
+                      {auditLabel(displayEntry.action)}
                     </Dlg.DialogTitle>
                     <Dlg.DialogDescription className="tabular-nums">
-                      {wsTitle} · {new Date(entry.createdAt).toLocaleString()}
+                      {wsTitle} ·{" "}
+                      {new Date(displayEntry.createdAt).toLocaleString()}
                     </Dlg.DialogDescription>
                   </div>
                   <Dlg.DialogClose
@@ -2634,17 +2650,18 @@ export function ProjectGovernanceView({
                 <dl className="divide-y divide-border-subtle">
                   {(
                     [
-                      ["操作人", actor(entry)],
-                      ["认证方式", AL[entry.authType ?? "api_key"]],
-                      ["工作区角色", RL[entry.actorRole]],
-                      ["操作标识", entry.action],
+                      ["操作人", actor(displayEntry)],
+                      ["认证方式", AL[displayEntry.authType ?? "api_key"]],
+                      ["工作区角色", RL[displayEntry.actorRole]],
+                      ["操作标识", displayEntry.action],
                       [
                         "资源类型",
-                        targets[entry.resourceType] ?? entry.resourceType,
+                        targets[displayEntry.resourceType] ??
+                          displayEntry.resourceType,
                       ],
-                      ["资源 ID", entry.resourceId],
-                      ["Request ID", entry.requestId],
-                      ["Trace ID", entry.traceId],
+                      ["资源 ID", displayEntry.resourceId],
+                      ["Request ID", displayEntry.requestId],
+                      ["Trace ID", displayEntry.traceId],
                     ] as const
                   ).map(
                     ([label, value]) =>
@@ -2686,7 +2703,7 @@ export function ProjectGovernanceView({
             <AuditFooter
               page={auditMeta?.page ?? s.auditPage}
               size={s.auditSize}
-              total={auditMeta?.total ?? auditLogs.length}
+              total={auditCount}
               loading={auditLogsQuery.isFetching}
               set={set}
               totalPages={totalPages}
@@ -2705,18 +2722,34 @@ export function ProjectGovernanceView({
         meta={wsTitle}
         actions={
           effectiveCanUpd ? (
-            <>
-              {isDirty && <Badge variant="warning">未保存修改</Badge>}
-              <Button
-                type="submit"
-                form="workspace-settings-form"
-                size="sm"
-                disabled={s.busy === "save" || !isDirty || !s.wsName.trim()}
-              >
-                {ic(L.Save)}
-                {s.busy === "save" ? "保存中..." : "保存修改"}
-              </Button>
-            </>
+            isDirty ? (
+              <>
+                <Badge variant="warning">未保存修改</Badge>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={s.busy === "save"}
+                  onClick={() =>
+                    set({
+                      wsName: workspace?.name ?? "",
+                      wsDesc: workspace?.description ?? "",
+                    })
+                  }
+                >
+                  放弃
+                </Button>
+                <Button
+                  type="submit"
+                  form="workspace-settings-form"
+                  size="sm"
+                  disabled={s.busy === "save" || !s.wsName.trim()}
+                >
+                  {ic(L.Save)}
+                  {s.busy === "save" ? "保存中..." : "保存修改"}
+                </Button>
+              </>
+            ) : undefined
           ) : (
             <Badge variant="secondary">只读视图</Badge>
           )
@@ -2730,7 +2763,7 @@ export function ProjectGovernanceView({
         <PS.PageSettingBody>
           <form
             id="workspace-settings-form"
-            className="flex flex-col gap-9"
+            className="flex flex-col gap-7"
             onSubmit={onSaveWs}
           >
             <Section
@@ -2743,6 +2776,7 @@ export function ProjectGovernanceView({
               >
                 <Input
                   aria-label="工作区名称"
+                  className="h-9 w-full max-w-[400px]"
                   value={s.wsName}
                   onValueChange={(wsName) => set({ wsName })}
                   disabled={!effectiveCanUpd}
@@ -2753,7 +2787,7 @@ export function ProjectGovernanceView({
                 label="工作区 Slug"
                 description="工作区唯一标识，删除工作区时需输入该标识进行二次校验。"
               >
-                <code className="rounded-[6px] border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-[12.5px] text-foreground">
+                <code className="inline-block max-w-full break-all rounded-[6px] border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-[13px] text-foreground">
                   {workspace?.slug ?? "-"}
                 </code>
               </Row>
@@ -2764,6 +2798,7 @@ export function ProjectGovernanceView({
               >
                 <Textarea
                   aria-label="工作区描述"
+                  className="w-full max-w-[400px] resize-none"
                   rows={3}
                   value={s.wsDesc}
                   onValueChange={(wsDesc) => set({ wsDesc })}
@@ -2782,6 +2817,7 @@ export function ProjectGovernanceView({
                   variant="ghost"
                   size="icon-sm"
                   aria-label="刷新工作区用量统计"
+                  title="刷新"
                   disabled={usageQuery.isFetching}
                   onClick={() => void usageQuery.refetch()}
                 >
@@ -2806,25 +2842,24 @@ export function ProjectGovernanceView({
             <Section
               title="危险操作"
               description="以下操作仅工作区所有者可执行，删除后数据不可恢复。"
+              tone="danger"
             >
-              <div className="mt-2 rounded-[10px] border border-err-border/70 bg-err-bg/60 px-4">
-                <Row
-                  label="删除当前工作区"
-                  description={`永久删除「${workspace.name}」及其下属全部知识库、文档、原始资料、成员与 API 密钥。`}
-                  className="border-b-0 [&>div:first-child>div:first-child]:text-err"
-                >
-                  <div className="flex justify-end">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="border-err-border bg-surface text-err hover:border-[var(--destructive)] hover:bg-err-bg hover:text-err"
-                      onClick={() => set({ delSlug: "", modal: "del" })}
-                    >
-                      {ic(L.Trash2)}删除工作区
-                    </Button>
-                  </div>
-                </Row>
-              </div>
+              <Row
+                label="删除当前工作区"
+                description={`永久删除「${workspace.name}」及其下属全部知识库、文档、原始资料、成员与 API 密钥。`}
+                className="border-b-0 [&>div:first-child>div:first-child]:text-err"
+              >
+                <div className="flex justify-end">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="border-err-border bg-surface text-err [@media(hover:hover)_and_(pointer:fine)]:hover:border-[var(--destructive)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-err-bg [@media(hover:hover)_and_(pointer:fine)]:hover:text-err"
+                    onClick={() => set({ delSlug: "", modal: "del" })}
+                  >
+                    {ic(L.Trash2)}删除工作区
+                  </Button>
+                </div>
+              </Row>
             </Section>
           )}
         </PS.PageSettingBody>
@@ -2832,7 +2867,12 @@ export function ProjectGovernanceView({
     );
   };
 
-  const isKeyDlg = s.modal === "key";
+  const modalOpen =
+    govLock === null && (s.modal === "inv" || s.modal === "key");
+  if (modalOpen) {
+    lastModalKindRef.current = s.modal === "key" ? "key" : "inv";
+  }
+  const isKeyDlg = (modalOpen ? s.modal : lastModalKindRef.current) === "key";
   const alert =
     govLock !== null
       ? null
@@ -2879,7 +2919,7 @@ export function ProjectGovernanceView({
                   <>
                     此操作将不可逆地删除该工作区下的所有知识库、文档、原始资料、成员与
                     API 密钥。请输入工作区标识{" "}
-                    <code className="rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-foreground">
+                    <code className="rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-[12px] text-foreground">
                       {workspace?.slug ?? ""}
                     </code>{" "}
                     以确认删除。
@@ -2905,12 +2945,20 @@ export function ProjectGovernanceView({
               }
             : null;
 
+  const lastAlertRef = useRef<typeof alert>(null);
+  if (govLock !== null) {
+    lastAlertRef.current = null;
+  } else if (alert) {
+    lastAlertRef.current = alert;
+  }
+  const displayAlert = alert ?? lastAlertRef.current;
+
   return (
     <PS.PageShell>
       {renderPage()}
 
       <Dlg.Dialog
-        open={govLock === null && (s.modal === "inv" || isKeyDlg)}
+        open={modalOpen}
         onOpenChange={(o) => !o && set({ modal: "" })}
       >
         <Dlg.DialogBackdrop />
@@ -2953,6 +3001,8 @@ export function ProjectGovernanceView({
                   "成员邮箱",
                   <Input
                     type="email"
+                    autoFocus
+                    data-autofocus=""
                     value={s.invEmail}
                     onValueChange={(invEmail) => set({ invEmail })}
                     placeholder="engineer@company.com"
@@ -3015,34 +3065,36 @@ export function ProjectGovernanceView({
       >
         <AD.AlertDialogBackdrop />
         <AD.AlertDialogContent>
-          <AD.AlertDialogTitle>{alert?.title ?? ""}</AD.AlertDialogTitle>
+          <AD.AlertDialogTitle>{displayAlert?.title ?? ""}</AD.AlertDialogTitle>
           <AD.AlertDialogDescription>
-            {alert?.desc ?? ""}
+            {displayAlert?.desc ?? ""}
           </AD.AlertDialogDescription>
-          {alert?.body}
+          {displayAlert?.body}
           <div className="flex justify-end gap-2">
-            <AD.AlertDialogClose disabled={alert?.busy}>
+            <AD.AlertDialogClose disabled={displayAlert?.busy}>
               取消
             </AD.AlertDialogClose>
-            {alert?.busy !== undefined ? (
+            {displayAlert?.busy !== undefined ? (
               <Button
                 variant="destructive"
                 size="sm"
-                disabled={alert.busy || alert.disabled}
-                data-agent-confirm={alert.agent}
-                onClick={alert.confirm}
+                disabled={displayAlert.busy || displayAlert.disabled}
+                data-agent-confirm={displayAlert.agent}
+                onClick={() => alert?.confirm()}
               >
-                {alert.busy && ic(L.Loader2, 13, "animate-spin")}
-                {alert.busy ? alert.busyLabel : alert.label}
+                {displayAlert.busy && ic(L.Loader2, 13, "animate-spin")}
+                {displayAlert.busy
+                  ? displayAlert.busyLabel
+                  : displayAlert.label}
               </Button>
             ) : (
               <AD.AlertDialogClose
                 value="confirm"
                 destructive
-                data-agent-confirm={alert?.agent ?? ""}
+                data-agent-confirm={displayAlert?.agent ?? ""}
                 onClick={() => alert?.confirm()}
               >
-                {alert?.label ?? "确认"}
+                {displayAlert?.label ?? "确认"}
               </AD.AlertDialogClose>
             )}
           </div>

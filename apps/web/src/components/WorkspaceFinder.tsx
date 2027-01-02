@@ -8,17 +8,20 @@ import {
   GitPullRequest,
   HelpCircle,
   MessageCircleQuestion,
+  MessageSquare,
   Network,
   RefreshCw,
   Route,
-  Sparkles,
+  Search,
   X,
 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
+import { LibraryMark } from "@/components/BrandEmblem";
 import * as C from "@/components/ui/command";
 import * as D from "@/components/ui/dialog";
 import type { AppRoute } from "@/lib/router";
 import { useShell } from "@/lib/shell-context";
+import { formatShortcut } from "@/lib/utils";
 import {
   matchesKb,
   resolveWorkspaceHitRoute,
@@ -37,7 +40,10 @@ type QuickAction = {
 };
 
 const KBD_CLS =
-  "inline-flex h-5 items-center justify-center rounded-[5px] border border-border bg-surface px-1.5 font-mono text-[10.5px] font-medium text-text-secondary shadow-[0_1px_0_rgba(15,23,42,0.05)]";
+  "inline-flex h-[19px] items-center justify-center rounded-[5px] border border-border bg-surface px-1.5 font-mono text-[12px] leading-none font-medium text-text-secondary shadow-[0_1px_0_rgba(15,39,92,0.06)]";
+
+const ITEM_CLS =
+  "cursor-pointer gap-3 rounded-[8px] px-3 py-2 text-[13px] text-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] data-highlighted:bg-accent/75 data-highlighted:text-accent-foreground data-highlighted:[&_svg]:text-accent-foreground";
 
 export function WorkspaceFinder({
   config,
@@ -99,7 +105,7 @@ export function WorkspaceFinder({
         list.push(
           {
             id: "go:wiki",
-            label: `打开 ${activeKb.name} · OKF 文档`,
+            label: `打开 ${activeKb.name} · 文档`,
             hint: "知识",
             keywords: ["wiki", "文档", "okf", "知识"],
             icon: BookOpen,
@@ -115,9 +121,9 @@ export function WorkspaceFinder({
           },
           {
             id: "go:faq",
-            label: `打开 ${activeKb.name} · 标准问答`,
+            label: `打开 ${activeKb.name} · 常见问题`,
             hint: "知识",
-            keywords: ["faq", "问答", "常见问题"],
+            keywords: ["faq", "标准问答", "问答", "常见问题"],
             icon: HelpCircle,
             run: () => open({ section: "kb", wsId, kbId, kbView: "faq" }),
           },
@@ -129,22 +135,52 @@ export function WorkspaceFinder({
             icon: Network,
             run: () => open({ section: "kb", wsId, kbId, kbView: "graph" }),
           },
+          {
+            id: "go:search",
+            label: `打开 ${activeKb.name} · 全文检索`,
+            hint: "检索",
+            keywords: [
+              "search",
+              "高级全文检索",
+              "检索",
+              "全文",
+              "bm25",
+              "exact",
+            ],
+            icon: Search,
+            run: () => open({ section: "kb", wsId, kbId, kbView: "search" }),
+          },
         );
         if (canReview) {
           list.push({
             id: "go:review",
-            label: `打开 ${activeKb.name} · 修订提案与治理`,
+            label: `打开 ${activeKb.name} · 修订审批`,
             hint: "治理",
-            keywords: ["review", "治理", "提案", "quality"],
+            keywords: [
+              "review",
+              "修订审批",
+              "修订提案与治理",
+              "治理",
+              "提案",
+              "quality",
+            ],
             icon: GitPullRequest,
             run: () => open({ section: "kb", wsId, kbId, kbView: "review" }),
           });
         }
         list.push({
           id: "go:evals",
-          label: `打开 ${activeKb.name} · 评测与自查`,
+          label: `打开 ${activeKb.name} · 效果评测`,
           hint: "评测",
-          keywords: ["eval", "audit", "ledger", "评测", "自查", "台账"],
+          keywords: [
+            "eval",
+            "audit",
+            "ledger",
+            "效果评测",
+            "评测",
+            "自查",
+            "台账",
+          ],
           icon: FlaskConical,
           run: () => open({ section: "kb", wsId, kbId, kbView: "evals" }),
         });
@@ -152,9 +188,18 @@ export function WorkspaceFinder({
       if (canSync) {
         list.push({
           id: "go:sync",
-          label: `打开 ${activeKb.name} · 同步遥测`,
+          label: `打开 ${activeKb.name} · 数据源连接`,
           hint: "同步",
-          keywords: ["sync", "sources", "jobs", "同步", "资料", "编译"],
+          keywords: [
+            "sync",
+            "sources",
+            "jobs",
+            "数据源连接",
+            "同步遥测",
+            "同步",
+            "资料",
+            "编译",
+          ],
           icon: Cable,
           run: () => open({ section: "kb", wsId, kbId, kbView: "sync" }),
         });
@@ -163,10 +208,10 @@ export function WorkspaceFinder({
     if (allowAsk) {
       list.push({
         id: "cmd:ask",
-        label: "打开右侧 AI 问答抽屉",
-        hint: "⌘I",
-        keywords: ["ask", "ai", "问答", "chat", "助手"],
-        icon: Sparkles,
+        label: "打开知识问答",
+        hint: formatShortcut("I"),
+        keywords: ["ask", "ai", "问答", "知识问答", "抽屉", "chat", "助手"],
+        icon: MessageSquare,
         run: () => {
           onClose();
           openAskDrawer();
@@ -221,9 +266,22 @@ export function WorkspaceFinder({
             e.preventDefault();
             e.stopPropagation();
             onClose();
+            return;
+          }
+          if (
+            allowAsk &&
+            (e.metaKey || e.ctrlKey) &&
+            !e.altKey &&
+            e.key.toLowerCase() === "i"
+          ) {
+            e.preventDefault();
+            e.stopPropagation();
+            const trimmed = commandMode ? "" : query;
+            onClose();
+            openAskDrawer(trimmed ? { prompt: trimmed } : undefined);
           }
         }}
-        className="top-[min(14dvh,128px)] max-h-[78dvh] max-w-[640px] translate-y-0 gap-0 overflow-hidden rounded-[14px] border border-border bg-surface p-0 shadow-[var(--shadow-popover)] max-[520px]:top-3 max-[520px]:max-h-[calc(100dvh-1.5rem)] max-[520px]:p-0"
+        className="top-[min(14dvh,128px)] max-h-[78dvh] max-w-[640px] translate-y-0 gap-0 overflow-hidden rounded-[14px] border border-border-strong/60 bg-surface p-0 shadow-[var(--shadow-popover)]"
       >
         <D.DialogTitle className="sr-only">快速查找与命令面板</D.DialogTitle>
         <D.DialogDescription className="sr-only">
@@ -237,17 +295,18 @@ export function WorkspaceFinder({
           }}
           filter={false}
           status={status}
-          className="h-auto min-h-0 rounded-none bg-surface [&_[data-slot=command-input-wrapper]]:h-14 [&_[data-slot=command-input-wrapper]]:shrink-0 [&_[data-slot=command-input-wrapper]]:gap-3 [&_[data-slot=command-input-wrapper]]:border-border-subtle [&_[data-slot=command-input-wrapper]]:px-4 [&_[data-slot=command-input-wrapper]]:pr-14"
+          className="h-auto min-h-0 rounded-none bg-surface [&_[data-slot=command-input-wrapper]]:h-12 [&_[data-slot=command-input-wrapper]]:shrink-0 [&_[data-slot=command-input-wrapper]]:gap-3 [&_[data-slot=command-input-wrapper]]:border-border-subtle [&_[data-slot=command-input-wrapper]]:px-4 [&_[data-slot=command-input-wrapper]]:pr-14"
         >
           <C.CommandInput
             autoFocus
+            data-autofocus=""
             enterKeyHint="search"
             aria-label="输入知识库名称或文档关键词"
             placeholder="搜索知识库、文档或输入 > 执行快捷操作…"
             className="min-w-0 text-[15px] tracking-normal"
           />
           <D.DialogClose
-            className="absolute top-3 right-3 flex size-8 cursor-pointer items-center justify-center rounded-[8px] text-muted-foreground outline-none transition-[background-color,color,transform,scale] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:shadow-[0_0_0_2px_var(--ring)]"
+            className="absolute top-2 right-3 flex size-8 cursor-pointer items-center justify-center rounded-[8px] text-muted-foreground outline-none transition-[background-color,color,transform,scale] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:shadow-[0_0_0_2px_var(--ring)]"
             aria-label="关闭快速查找"
           >
             <X size={16} aria-hidden />
@@ -258,7 +317,7 @@ export function WorkspaceFinder({
                 <C.CommandItem
                   value={`recent:${lastRead.kbId}:${lastRead.page}`}
                   label={lastRead.title}
-                  className="cursor-pointer gap-3 rounded-[8px] px-3 py-2 text-[13.5px] transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] data-highlighted:bg-surface-hover"
+                  className={ITEM_CLS}
                   onSelect={() =>
                     open({
                       section: "kb",
@@ -270,10 +329,10 @@ export function WorkspaceFinder({
                   }
                 >
                   <FileText aria-hidden />
-                  <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                  <span className="min-w-0 flex-1 truncate font-medium">
                     {lastRead.title}
                   </span>
-                  <span className="font-mono text-xs text-muted-foreground">
+                  <span className="font-mono text-[12px] text-muted-foreground">
                     {lastRead.page}
                   </span>
                 </C.CommandItem>
@@ -286,16 +345,18 @@ export function WorkspaceFinder({
                     key={kb.id}
                     value={`kb:${kb.id}`}
                     label={kb.name}
-                    className="cursor-pointer gap-3 rounded-[8px] px-3 py-2 text-[13.5px] transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] data-highlighted:bg-surface-hover"
+                    className="cursor-pointer gap-3 rounded-[8px] px-3 py-2 text-[13px] text-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] data-highlighted:bg-accent/75 data-highlighted:text-accent-foreground"
                     onSelect={() =>
                       open({ section: "kb", wsId, kbId: kb.id, kbView: "wiki" })
                     }
                   >
-                    <BookOpen aria-hidden />
-                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                    <span className="inline-flex size-[18px] shrink-0 items-center justify-center [&_svg]:size-[18px]!">
+                      <LibraryMark mode={kb.mode} size={18} />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-medium">
                       {highlight(kb.name, query)}
                     </span>
-                    <span className="text-xs tabular-nums text-muted-foreground">
+                    <span className="text-[12px] tabular-nums text-muted-foreground">
                       {kb.pageCount ? `${kb.pageCount} 篇文档` : "暂无文档"}
                     </span>
                   </C.CommandItem>
@@ -306,7 +367,7 @@ export function WorkspaceFinder({
               <C.CommandItem
                 value="retry"
                 label="文档检索失败，点击重试"
-                className="cursor-pointer rounded-[8px] p-3 text-[13px] text-err"
+                className="cursor-pointer gap-3 rounded-[8px] px-3 py-2 text-[13px] text-err data-highlighted:bg-err-bg data-highlighted:text-err [&_svg]:text-err"
                 onSelect={() => retry()}
               >
                 <RefreshCw aria-hidden />
@@ -332,16 +393,16 @@ export function WorkspaceFinder({
                       key={key}
                       value={`hit:${key}`}
                       label={hit.title}
-                      className="cursor-pointer gap-3 rounded-[8px] px-3 py-2 text-[13.5px] transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] data-highlighted:bg-surface-hover"
+                      className={ITEM_CLS}
                       onSelect={() => open(route)}
                     >
                       <Icon aria-hidden />
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="truncate font-medium text-foreground">
+                        <span className="truncate font-medium">
                           {highlight(hit.title, query)}
                         </span>
-                        <span className="truncate text-xs text-muted-foreground">
-                          {hit.kbName}{" "}
+                        <span className="truncate text-[12px] text-muted-foreground">
+                          {hit.kbName}
                           {faq
                             ? " · 常见问题"
                             : scenario
@@ -352,7 +413,7 @@ export function WorkspaceFinder({
                         </span>
                       </span>
                       {hit.status === "deprecated" && (
-                        <span className="rounded-[6px] border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[11px] font-medium text-warn">
+                        <span className="rounded-[6px] border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[12px] font-medium text-warn">
                           已弃用
                         </span>
                       )}
@@ -370,17 +431,17 @@ export function WorkspaceFinder({
                       key={action.id}
                       value={action.id}
                       label={action.label}
-                      className="cursor-pointer gap-3 rounded-[8px] px-3 py-2 text-[13.5px] transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] data-highlighted:bg-surface-hover"
+                      className={ITEM_CLS}
                       onSelect={action.run}
                     >
                       <Icon aria-hidden />
-                      <span className="min-w-0 flex-1 truncate text-foreground">
+                      <span className="min-w-0 flex-1 truncate">
                         {action.label}
                       </span>
-                      {action.hint === "⌘I" ? (
+                      {action.id === "cmd:ask" ? (
                         <kbd className={KBD_CLS}>{action.hint}</kbd>
                       ) : (
-                        <span className="text-xs text-muted-foreground">
+                        <span className="text-[12px] text-muted-foreground">
                           {action.hint}
                         </span>
                       )}
@@ -394,23 +455,44 @@ export function WorkspaceFinder({
                 {showFurtherAsk && (
                   <C.CommandItem
                     value={`ask:${query}`}
-                    label={`向 AI 提问「${query}」`}
-                    className="cursor-pointer gap-3 rounded-[8px] px-3 py-2 text-[13.5px] text-accent-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] data-highlighted:bg-accent [&_svg]:text-accent-foreground"
+                    label={`基于知识库提问「${query}」`}
+                    className="cursor-pointer gap-3 rounded-[8px] px-3 py-2 text-[13px] text-accent-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] data-highlighted:bg-accent/75 data-highlighted:text-accent-foreground [&_svg]:text-accent-foreground"
                     onSelect={() => {
                       onClose();
                       openAskDrawer({ prompt: query });
                     }}
                   >
-                    <Sparkles aria-hidden />
+                    <MessageSquare aria-hidden />
                     <span className="min-w-0 flex-1 truncate font-medium">
-                      直接向 AI 提问「{query}」
+                      基于知识库提问「{query}」
                     </span>
-                    <kbd className={KBD_CLS}>⌘I</kbd>
+                    <kbd className={KBD_CLS}>{formatShortcut("I")}</kbd>
+                  </C.CommandItem>
+                )}
+                {showFurtherAll && activeKb && (
+                  <C.CommandItem
+                    className={`${ITEM_CLS} font-medium`}
+                    value={`kb-search:${query}`}
+                    label={`在「${activeKb.name}」高级检索「${query}」`}
+                    onSelect={() =>
+                      open({
+                        section: "kb",
+                        wsId,
+                        kbId: activeKb.id,
+                        kbView: "search",
+                        searchQuery: query,
+                      })
+                    }
+                  >
+                    <Search aria-hidden />
+                    <span className="min-w-0 flex-1 truncate">
+                      在「{activeKb.name}」高级检索「{query}」
+                    </span>
                   </C.CommandItem>
                 )}
                 {showFurtherAll && (
                   <C.CommandItem
-                    className="cursor-pointer gap-3 rounded-[8px] bg-accent/65 px-3 py-2 text-[13px] font-medium text-accent-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] data-highlighted:bg-accent data-highlighted:text-accent-foreground [&_svg]:text-accent-foreground"
+                    className={`${ITEM_CLS} font-medium text-accent-foreground [&_svg]:text-accent-foreground`}
                     value="all"
                     label="在工作区查看全部结果"
                     onSelect={() =>
@@ -428,25 +510,25 @@ export function WorkspaceFinder({
             {(state) => (state.loading ? "正在检索文档…" : null)}
           </C.CommandStatus>
           {!hasResults && !loading && (
-            <C.CommandEmpty className="px-4 py-10 text-center text-sm text-muted-foreground data-loading:hidden">
+            <C.CommandEmpty className="px-4 py-10 text-center text-[13px] text-muted-foreground data-loading:hidden">
               {query
-                ? "没有匹配结果，试试更短的关键词或直接向 AI 提问。"
+                ? "没有匹配结果，试试更短的关键词或基于知识库提问。"
                 : "此工作区还没有知识库"}
             </C.CommandEmpty>
           )}
         </C.Command>
-        <div className="flex shrink-0 items-center justify-between gap-4 border-t border-border-subtle bg-surface-subtle/80 px-4 py-2.5 text-xs text-muted-foreground">
+        <div className="flex shrink-0 items-center justify-between gap-4 border-t border-border-subtle bg-surface-subtle/60 px-4 py-2.5 text-[12px] text-muted-foreground">
           <span className="truncate">
             范围 ·{" "}
             {activeKb ? `${workspace.name} / ${activeKb.name}` : workspace.name}
           </span>
-          <span className="flex shrink-0 items-center gap-3.5 max-[520px]:hidden">
+          <span className="flex shrink-0 items-center gap-3.5">
             <span className="inline-flex items-center gap-1.5">
               <kbd className={KBD_CLS}>&gt;</kbd>
               命令
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <kbd className={`${KBD_CLS} min-w-5 px-1`}>
+              <kbd className={`${KBD_CLS} min-w-[19px] px-1`}>
                 <CornerDownLeft size={11} aria-hidden />
               </kbd>
               打开

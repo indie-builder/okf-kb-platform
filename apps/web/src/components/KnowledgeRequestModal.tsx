@@ -77,8 +77,8 @@ export function KnowledgeRequestModal(p: {
             <span
               className={
                 question.length > 1900
-                  ? "text-[11.5px] font-normal tabular-nums text-warn"
-                  : "text-[11.5px] font-normal tabular-nums text-muted-foreground"
+                  ? "text-[12px] font-normal tabular-nums text-warn"
+                  : "text-[12px] font-normal tabular-nums text-muted-foreground"
               }
             >
               {question.length}/2000
@@ -98,7 +98,7 @@ export function KnowledgeRequestModal(p: {
         <div className="flex items-center justify-end gap-2 border-t border-border-subtle pt-3.5">
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
             disabled={!!busy}
             onClick={p.onClose}

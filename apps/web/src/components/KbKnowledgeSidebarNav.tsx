@@ -7,12 +7,11 @@ import {
   FileText,
   Folder,
   HelpCircle,
+  MessageSquare,
   Network,
   Route,
   Search,
-  ShieldCheck,
-  Sparkles,
-  Upload,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import {
@@ -60,9 +59,8 @@ import * as R from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type * as T from "@/types";
 
-export interface KbSidebarOpItem {
-  key: string;
-  kbView: R.KbSubView;
+export interface KbSidebarHub {
+  key: "ops" | "intake" | "settings";
   label: string;
   href: string;
   active: boolean;
@@ -81,19 +79,15 @@ export interface KbKnowledgeSidebarNavProps {
   wsId: string;
   kb: T.KnowledgeBase;
   canBrowseKnowledge: boolean;
-  directoryActive: boolean;
   activeKbView: R.KbSubView;
   activePage?: string;
   scenarioReview?: boolean;
   scenarioQuery?: string;
   onToggleScenarioReview?: (reviewOnly: boolean) => void;
   collapsed: boolean;
-  mobile?: boolean;
-  governanceItems: KbSidebarOpItem[];
-  verificationItems: KbSidebarOpItem[];
-  sourcesItems: KbSidebarOpItem[];
-  governancePending: number;
-  sourcesBusy: boolean;
+  workbenchActive: boolean;
+  returnToReading?: { href: string; onClick: () => void };
+  hubs: KbSidebarHub[];
   onOpenWikiPage: (pagePath: string) => void;
   onOpenScenarioPage: (pagePath?: string) => void;
   onOpenKbView: (view: R.KbSubView) => void;
@@ -132,19 +126,13 @@ const collectFolderKeys = (nodes: readonly WikiTreeNode[]): string[] =>
   );
 
 const ACTIVE_PILL =
-  "bg-surface font-medium text-foreground shadow-[var(--shadow-pill)] hover:bg-surface hover:text-foreground";
+  "bg-sidebar-active font-medium text-sidebar-accent [@media(hover:hover)_and_(pointer:fine)]:hover:bg-sidebar-active [@media(hover:hover)_and_(pointer:fine)]:hover:text-sidebar-accent";
 
 const FULL_ROW_BASE =
-  "w-full justify-start gap-2 rounded-[8px] px-2 text-left text-[13px] font-normal text-text-secondary active:scale-100 motion-reduce:active:scale-100 hover:bg-sidebar-hover hover:text-sidebar-foreground";
+  "w-full justify-start gap-2 rounded-[8px] px-2 text-left text-[13px] font-normal text-text-secondary active:scale-100 motion-reduce:active:scale-100 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-sidebar-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-sidebar-foreground";
 
 const RAIL_ICON_BTN =
-  "relative size-9 rounded-[9px] text-sidebar-muted transition-[transform,scale,background-color,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:bg-sidebar-hover hover:text-sidebar-foreground data-open:bg-surface data-open:text-foreground data-open:shadow-[var(--shadow-pill)]";
-
-const SHORTCUTS = [
-  { key: "faq" as const, label: "标准问答", Icon: HelpCircle },
-  { key: "search" as const, label: "全文检索", Icon: Search },
-  { key: "graph" as const, label: "知识图谱", Icon: Network },
-];
+  "relative size-9 rounded-[9px] text-sidebar-muted transition-[transform,scale,background-color,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-sidebar-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-sidebar-foreground data-open:bg-surface data-open:text-foreground data-open:shadow-[var(--shadow-pill)]";
 
 const EMPTY_PAGES: T.OkfPageSummary[] = [];
 const EMPTY_SCENARIOS: T.ScenarioList = { domains: [], items: [], invalid: [] };
@@ -204,27 +192,21 @@ export function KbKnowledgeSidebarNav({
   wsId,
   kb,
   canBrowseKnowledge,
-  directoryActive,
   activeKbView,
   activePage,
   scenarioReview = false,
   scenarioQuery,
   onToggleScenarioReview,
   collapsed,
-  mobile = false,
-  governanceItems,
-  verificationItems,
-  sourcesItems,
-  governancePending,
-  sourcesBusy,
+  workbenchActive,
+  returnToReading,
+  hubs,
   onOpenWikiPage,
   onOpenScenarioPage,
   onOpenKbView,
   onAccessDenied,
 }: KbKnowledgeSidebarNavProps): ReactNode {
   const [libraryOpen, setLibraryOpen] = useState(false);
-  const [govPopoverOpen, setGovPopoverOpen] = useState(false);
-  const [sourcesPopoverOpen, setSourcesPopoverOpen] = useState(false);
 
   const [filterState, setFilterState] = useState({ kbId: kb.id, value: "" });
   const filter = filterState.kbId === kb.id ? filterState.value : "";
@@ -243,64 +225,7 @@ export function KbKnowledgeSidebarNav({
     map: Record<string, boolean>;
   }>({ kbId: kb.id, activeKey: "", map: {} });
 
-  const govActive =
-    governanceItems.some((item) => item.active) ||
-    verificationItems.some((item) => item.active);
-  const sourcesActive = sourcesItems.some((item) => item.active);
-
-  const routeKey = `${kb.id}:${activeKbView}`;
-  const prevRouteKeyRef = useRef(routeKey);
-  const opsContainerRef = useRef<HTMLDivElement | null>(null);
-
-  const [govDisclosure, setGovDisclosure] = useState({
-    kbId: kb.id,
-    routeKey,
-    open: govActive,
-  });
-  const [sourcesDisclosure, setSourcesDisclosure] = useState({
-    kbId: kb.id,
-    routeKey,
-    open: sourcesActive,
-  });
-
-  useEffect(() => {
-    if (prevRouteKeyRef.current === routeKey) return;
-    prevRouteKeyRef.current = routeKey;
-    setGovDisclosure((prev) => ({
-      kbId: kb.id,
-      routeKey,
-      open: govActive ? true : prev.kbId === kb.id ? prev.open : false,
-    }));
-    setSourcesDisclosure((prev) => ({
-      kbId: kb.id,
-      routeKey,
-      open: sourcesActive ? true : prev.kbId === kb.id ? prev.open : false,
-    }));
-  }, [routeKey, kb.id, govActive, sourcesActive]);
-
-  const govOpen =
-    govDisclosure.routeKey === routeKey
-      ? govDisclosure.open
-      : govActive || (govDisclosure.kbId === kb.id && govDisclosure.open);
-
-  const sourcesOpen =
-    sourcesDisclosure.routeKey === routeKey
-      ? sourcesDisclosure.open
-      : sourcesActive ||
-        (sourcesDisclosure.kbId === kb.id && sourcesDisclosure.open);
-
-  useEffect(() => {
-    if (collapsed) return;
-    const container = opsContainerRef.current;
-    if (!container) return;
-    const activeEl = container.querySelector<HTMLElement>(
-      '[aria-current="page"]',
-    );
-    activeEl?.scrollIntoView({ block: "nearest", behavior: "instant" });
-  }, [collapsed, mobile, routeKey, govOpen, sourcesOpen]);
-
-  const queriesEnabled =
-    canBrowseKnowledge && directoryActive && (!collapsed || libraryOpen);
+  const queriesEnabled = canBrowseKnowledge && (!collapsed || libraryOpen);
 
   const pagesQuery = useQuery({
     ...kbPagesQuery(config, kb.id),
@@ -463,94 +388,41 @@ export function KbKnowledgeSidebarNav({
     });
   };
 
-  const closeOverlays = () => {
-    setLibraryOpen(false);
-    setGovPopoverOpen(false);
-    setSourcesPopoverOpen(false);
-  };
-
   const openWiki = (pagePath: string) => {
-    closeOverlays();
+    setLibraryOpen(false);
     onOpenWikiPage(pagePath);
   };
 
   const openScenario = (pagePath?: string) => {
-    closeOverlays();
+    setLibraryOpen(false);
     onOpenScenarioPage(pagePath);
   };
 
   const openView = (view: R.KbSubView) => {
-    closeOverlays();
+    setLibraryOpen(false);
     onOpenKbView(view);
-  };
-
-  const renderOpButton = (item: KbSidebarOpItem) => {
-    const Icon = item.icon;
-    return (
-      <Button
-        key={item.key}
-        variant="ghost"
-        size="sm"
-        aria-current={item.active ? "page" : undefined}
-        className={cn(
-          FULL_ROW_BASE,
-          mobile ? "h-9" : "h-8",
-          "no-underline",
-          item.active && ACTIVE_PILL,
-        )}
-        render={
-          <a
-            href={item.href}
-            onClick={(event) => {
-              if (!isPlainLeftClick(event)) return;
-              event.preventDefault();
-              closeOverlays();
-              item.onClick();
-            }}
-          />
-        }
-      >
-        <Icon
-          size={14}
-          className={cn(
-            "shrink-0",
-            item.active ? "text-sidebar-accent" : "text-muted-foreground",
-          )}
-          aria-hidden
-        />
-        <span className="min-w-0 flex-1 truncate">{item.label}</span>
-        {item.busy ? (
-          <Spinner
-            className="size-3.5 shrink-0 text-muted-foreground"
-            aria-label="运行中"
-          />
-        ) : item.pending && item.pending > 0 ? (
-          <Badge variant="warning" className="h-[18px] px-1.5 text-[11px]">
-            {item.pending}
-          </Badge>
-        ) : null}
-      </Button>
-    );
   };
 
   const renderTreeNode = (node: WikiTreeNode): ReactNode => {
     if (node.kind === "folder") {
       return (
         <TreeItem key={node.key} value={node.key}>
-          <TreeItemLabel className="py-1 text-[12.5px] font-medium text-text-secondary hover:bg-sidebar-hover hover:text-sidebar-foreground">
+          <TreeItemLabel className="gap-1.5 rounded-[7px] px-2 py-[5px] text-[13px] font-medium text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-sidebar-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-sidebar-foreground">
             <TreeItemIndicator>
               <ChevronRight size={13} aria-hidden />
             </TreeItemIndicator>
             <Folder
               size={13.5}
-              className="shrink-0 text-muted-foreground"
+              className="shrink-0 text-muted-foreground/70"
               aria-hidden
             />
             <span className="min-w-0 flex-1 truncate" title={node.path}>
               {node.name}
             </span>
           </TreeItemLabel>
-          <TreeGroup>{node.children.map(renderTreeNode)}</TreeGroup>
+          <TreeGroup className="gap-px pl-3">
+            {node.children.map(renderTreeNode)}
+          </TreeGroup>
         </TreeItem>
       );
     }
@@ -577,36 +449,39 @@ export function KbKnowledgeSidebarNav({
       <TreeItem key={node.key} value={page.path}>
         <TreeItemLabel
           aria-current={isActive ? "page" : undefined}
-          className={cn(
-            mobile ? "min-h-9 py-1.5" : "py-1",
-            "text-[12.5px] font-normal text-text-secondary no-underline hover:bg-sidebar-hover hover:text-sidebar-foreground data-current:bg-surface data-current:font-medium data-current:text-foreground data-current:shadow-[var(--shadow-pill)]",
-          )}
+          className="gap-1.5 rounded-[7px] px-2 py-[5px] text-[13px] font-normal text-text-secondary no-underline [@media(hover:hover)_and_(pointer:fine)]:hover:bg-sidebar-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-sidebar-foreground data-current:bg-sidebar-active data-current:font-medium data-current:text-sidebar-accent [@media(hover:hover)_and_(pointer:fine)]:data-current:hover:bg-sidebar-active [@media(hover:hover)_and_(pointer:fine)]:data-current:hover:text-sidebar-accent"
           render={<a href={href} />}
         >
           <Icon
             size={13.5}
             className={cn(
               "shrink-0",
-              isActive ? "text-sidebar-accent" : "text-muted-foreground",
+              isActive ? "text-sidebar-accent" : "text-muted-foreground/70",
             )}
             aria-hidden
           />
-          <span className="min-w-0 flex-1 truncate" title={page.title}>
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate",
+              isActive && "font-medium text-sidebar-accent",
+            )}
+            title={page.title}
+          >
             {page.title}
           </span>
           {page.status === "deprecated" ? (
-            <span className="shrink-0 rounded-[5px] border border-err-border bg-err-bg px-1 py-px text-[10.5px] font-medium text-err">
+            <span className="shrink-0 rounded-[5px] border border-err-border bg-err-bg px-1 py-px text-[12px] font-medium text-err">
               已废弃
             </span>
           ) : page.isStale || page.status === "draft" ? (
             <span
-              className="size-1.5 shrink-0 rounded-full bg-warn-dot"
+              className="size-[5px] shrink-0 rounded-full bg-warn-dot"
               title={page.isStale ? "内容可能已过期" : "草稿"}
               aria-hidden
             />
           ) : page.trustTier === "human-reviewed" ? (
             <span
-              className="size-1.5 shrink-0 rounded-full bg-ok-dot"
+              className="size-[5px] shrink-0 rounded-full bg-ok-dot"
               title="人工核验"
               aria-hidden
             />
@@ -631,7 +506,7 @@ export function KbKnowledgeSidebarNav({
     return (
       <div
         role="alert"
-        className="flex items-center justify-between gap-2 rounded-[7px] border border-warn-border bg-warn-bg px-2 py-1.5 text-[11.5px] text-warn"
+        className="flex items-center justify-between gap-2 rounded-[7px] border border-warn-border bg-warn-bg px-2 py-1.5 text-[12px] text-warn"
       >
         <span className="min-w-0 truncate">
           {target === "pages" ? "文档目录" : "业务场景"}
@@ -641,7 +516,7 @@ export function KbKnowledgeSidebarNav({
           type="button"
           size="xs"
           variant="outline"
-          className="h-6 shrink-0 bg-surface px-2 text-[11px]"
+          className="h-6 shrink-0 bg-surface px-2 text-[12px]"
           onClick={() => void query.refetch()}
         >
           重试
@@ -663,52 +538,56 @@ export function KbKnowledgeSidebarNav({
       !scenariosQuery.data;
     const scenarioIndexActive = activeKbView === "scenarios" && !activePage;
     const wikiIndexActive = activeKbView === "wiki" && !activePage;
+    const showInlineFilter =
+      filter.length > 0 || pages.length + scenariosReport.items.length >= 15;
 
     return (
       <div className="flex flex-col gap-3">
-        <InputGroup className={cn("bg-surface", mobile ? "h-9" : "h-8")}>
-          <Search
-            size={13}
-            className="shrink-0 text-muted-foreground"
-            aria-hidden
-          />
-          <Input
-            enterKeyHint="search"
-            aria-label="筛选文档或业务场景"
-            value={filter}
-            onValueChange={setFilter}
-            placeholder="筛选文档或业务场景…"
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === "Escape" && filter) {
-                event.preventDefault();
-                event.stopPropagation();
-                setFilter("");
-                return;
-              }
-              if (event.key === "Enter" && term) {
-                const firstScenario = groupedScenarios.groups.find(
-                  (g) => g.items.length > 0,
-                )?.items[0];
-                if (firstScenario) {
+        {showInlineFilter && (
+          <InputGroup className="h-7 rounded-none border-0 border-b border-sidebar-border bg-transparent px-1 shadow-none [@media(hover:hover)_and_(pointer:fine)]:hover:border-[var(--border-hover)] focus-within:border-[var(--ring)] focus-within:shadow-none">
+            <Search
+              size={13}
+              className="shrink-0 text-muted-foreground"
+              aria-hidden
+            />
+            <Input
+              enterKeyHint="search"
+              aria-label="筛选文档或业务场景"
+              value={filter}
+              onValueChange={setFilter}
+              placeholder="筛选文档或业务场景…"
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Escape" && filter) {
                   event.preventDefault();
-                  openScenario(firstScenario.path);
+                  event.stopPropagation();
+                  setFilter("");
                   return;
                 }
-                const firstPage = orderedPages[0];
-                if (firstPage) {
-                  event.preventDefault();
-                  openWiki(firstPage.path);
+                if (event.key === "Enter" && term) {
+                  const firstScenario = groupedScenarios.groups.find(
+                    (g) => g.items.length > 0,
+                  )?.items[0];
+                  if (firstScenario) {
+                    event.preventDefault();
+                    openScenario(firstScenario.path);
+                    return;
+                  }
+                  const firstPage = orderedPages[0];
+                  if (firstPage) {
+                    event.preventDefault();
+                    openWiki(firstPage.path);
+                  }
                 }
-              }
-            }}
-          />
-          {filter && (
-            <InputClear aria-label="清空筛选">
-              <X size={12} aria-hidden />
-            </InputClear>
-          )}
-        </InputGroup>
+              }}
+            />
+            {filter && (
+              <InputClear aria-label="清空筛选">
+                <X size={12} aria-hidden />
+              </InputClear>
+            )}
+          </InputGroup>
+        )}
 
         <section aria-label="业务场景目录" className="flex flex-col gap-1">
           <div className="flex items-center gap-1">
@@ -717,7 +596,7 @@ export function KbKnowledgeSidebarNav({
               size="xs"
               aria-current={scenarioIndexActive ? "page" : undefined}
               className={cn(
-                "h-7 min-w-0 flex-1 justify-between rounded-[7px] px-2 text-[11.5px] font-semibold text-sidebar-muted no-underline active:scale-100 motion-reduce:active:scale-100 hover:bg-sidebar-hover hover:text-sidebar-foreground",
+                "h-7 min-w-0 flex-1 justify-between rounded-[7px] px-2 text-[12px] font-semibold text-sidebar-muted no-underline active:scale-100 motion-reduce:active:scale-100 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-sidebar-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-sidebar-foreground",
                 scenarioIndexActive && ACTIVE_PILL,
               )}
               render={
@@ -737,10 +616,17 @@ export function KbKnowledgeSidebarNav({
               }
             >
               <span className="inline-flex min-w-0 items-center gap-1.5">
-                <Route size={13} className="shrink-0" aria-hidden />
+                <Route
+                  size={13}
+                  className={cn(
+                    "shrink-0",
+                    scenarioIndexActive && "text-sidebar-accent",
+                  )}
+                  aria-hidden
+                />
                 <span className="truncate">业务场景</span>
               </span>
-              <span className="shrink-0 tabular-nums text-[11px] font-medium text-muted-foreground">
+              <span className="shrink-0 tabular-nums text-[12px] font-medium text-muted-foreground">
                 {groupedScenarios.totalCount}
               </span>
             </Button>
@@ -752,10 +638,10 @@ export function KbKnowledgeSidebarNav({
                 aria-pressed={Boolean(scenarioReview)}
                 onClick={() => onToggleScenarioReview(!scenarioReview)}
                 className={cn(
-                  "h-7 shrink-0 rounded-[7px] px-1.5 text-[11px] font-medium tabular-nums active:scale-100 motion-reduce:active:scale-100",
+                  "h-7 shrink-0 rounded-[7px] px-1.5 text-[12px] font-medium tabular-nums active:scale-100 motion-reduce:active:scale-100",
                   scenarioReview
-                    ? "border-warn-border bg-warn-bg text-warn hover:bg-warn-bg"
-                    : "text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-foreground",
+                    ? "border border-warn-border bg-warn-bg text-warn shadow-[0_1px_2px_rgba(154,82,0,0.08)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-warn-bg"
+                    : "border border-transparent text-sidebar-muted [@media(hover:hover)_and_(pointer:fine)]:hover:bg-sidebar-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-sidebar-foreground",
                 )}
               >
                 需复核 {reviewCount}
@@ -777,15 +663,13 @@ export function KbKnowledgeSidebarNav({
           ) : scenariosQuery.isError &&
             !scenariosQuery.data ? null : groupedScenarios.groups.length ===
             0 ? (
-            <p className="m-0 px-2 py-1 text-[12px] text-muted-foreground">
-              {scenarioTerm
-                ? "未匹配到业务场景"
-                : scenarioReview
-                  ? "暂无待复核场景"
-                  : "暂无业务场景"}
-            </p>
+            scenarioTerm || scenarioReview ? (
+              <p className="m-0 px-2 py-1 text-[12px] text-muted-foreground">
+                {scenarioTerm ? "未匹配到业务场景" : "暂无待复核场景"}
+              </p>
+            ) : null
           ) : (
-            <div className="flex flex-col gap-0.5">
+            <div className="flex flex-col gap-px">
               {groupedScenarios.groups.map((group, index) => {
                 const expanded = isDomainExpanded(group.domainPath, index);
                 const domainActive =
@@ -799,10 +683,10 @@ export function KbKnowledgeSidebarNav({
                   page: group.domainPath,
                 });
                 return (
-                  <div key={group.domainPath} className="flex flex-col gap-0.5">
+                  <div key={group.domainPath} className="flex flex-col gap-px">
                     <div
                       className={cn(
-                        "flex items-center gap-0.5 rounded-[7px] px-1 transition-[background-color,color] duration-[160ms] ease-[var(--ease-out)] hover:bg-sidebar-hover",
+                        "flex items-center gap-0.5 rounded-[7px] px-1 transition-[background-color,color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-sidebar-hover",
                         domainActive && ACTIVE_PILL,
                       )}
                     >
@@ -811,7 +695,7 @@ export function KbKnowledgeSidebarNav({
                         aria-expanded={expanded}
                         aria-label={`${expanded ? "收起" : "展开"}业务域 ${group.title}`}
                         onClick={() => toggleDomain(group.domainPath, expanded)}
-                        className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-muted-foreground outline-none hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]"
+                        className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-muted-foreground outline-none [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]"
                       >
                         <ChevronRight
                           size={12.5}
@@ -831,30 +715,47 @@ export function KbKnowledgeSidebarNav({
                             event.preventDefault();
                             openScenario(group.domainPath);
                           }}
-                          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-[6px] py-1 pr-1.5 text-[12.5px] font-medium text-text-secondary no-underline outline-none hover:text-sidebar-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]"
+                          className={cn(
+                            "flex min-w-0 flex-1 items-center gap-1.5 rounded-[6px] py-[5px] pr-1.5 text-[13px] font-medium text-text-secondary no-underline outline-none [@media(hover:hover)_and_(pointer:fine)]:hover:text-sidebar-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
+                            domainActive &&
+                              "text-sidebar-accent [@media(hover:hover)_and_(pointer:fine)]:hover:text-sidebar-accent",
+                          )}
                         >
                           <Folder
                             size={13}
-                            className="shrink-0 text-muted-foreground"
+                            className={cn(
+                              "shrink-0",
+                              domainActive
+                                ? "text-sidebar-accent"
+                                : "text-muted-foreground/70",
+                            )}
                             aria-hidden
                           />
                           <span
-                            className="min-w-0 flex-1 truncate"
+                            className={cn(
+                              "min-w-0 flex-1 truncate",
+                              domainActive && "font-medium text-sidebar-accent",
+                            )}
                             title={group.title}
                           >
                             {group.title}
                           </span>
-                          <span className="shrink-0 tabular-nums text-[11px] font-normal text-muted-foreground">
+                          <span className="shrink-0 tabular-nums text-[12px] font-normal text-muted-foreground">
                             {group.state === "draft"
                               ? "草稿"
                               : group.items.length}
                           </span>
                         </a>
                       ) : (
-                        <span className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pr-1.5 text-[12.5px] font-medium text-text-secondary">
+                        <span className="flex min-w-0 flex-1 items-center gap-1.5 py-[5px] pr-1.5 text-[13px] font-medium text-text-secondary">
                           <Folder
                             size={13}
-                            className="shrink-0 text-muted-foreground"
+                            className={cn(
+                              "shrink-0",
+                              domainActive
+                                ? "text-sidebar-accent"
+                                : "text-muted-foreground/70",
+                            )}
                             aria-hidden
                           />
                           <span
@@ -863,14 +764,14 @@ export function KbKnowledgeSidebarNav({
                           >
                             {group.title}
                           </span>
-                          <span className="shrink-0 tabular-nums text-[11px] font-normal text-muted-foreground">
+                          <span className="shrink-0 tabular-nums text-[12px] font-normal text-muted-foreground">
                             {group.items.length}
                           </span>
                         </span>
                       )}
                     </div>
                     {expanded && group.items.length > 0 && (
-                      <div className="ml-3.5 flex flex-col gap-0.5 border-l border-sidebar-border pl-2">
+                      <div className="ml-3 flex flex-col gap-px border-l border-sidebar-border pl-2">
                         {group.items.map((item) => {
                           const itemActive =
                             activeKbView === "scenarios" &&
@@ -893,21 +794,24 @@ export function KbKnowledgeSidebarNav({
                                 openScenario(item.path);
                               }}
                               className={cn(
-                                "flex min-w-0 items-center gap-1.5 rounded-[7px] px-2 text-[12.5px] text-text-secondary no-underline outline-none transition-[background-color,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] hover:bg-sidebar-hover hover:text-sidebar-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
-                                mobile ? "min-h-9 py-1.5" : "py-1",
+                                "flex min-w-0 items-center gap-1.5 rounded-[7px] px-2 py-[5px] text-[13px] text-text-secondary no-underline outline-none transition-[background-color,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-sidebar-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-sidebar-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
                                 itemActive && ACTIVE_PILL,
                               )}
                             >
                               <span
                                 className={cn(
-                                  "size-1.5 shrink-0 rounded-full",
+                                  "size-[5px] shrink-0 rounded-full",
                                   dot.cls,
                                 )}
                                 title={dot.title}
                                 aria-hidden
                               />
                               <span
-                                className="min-w-0 flex-1 truncate"
+                                className={cn(
+                                  "min-w-0 flex-1 truncate",
+                                  itemActive &&
+                                    "font-medium text-sidebar-accent",
+                                )}
                                 title={item.title}
                               >
                                 {item.title}
@@ -940,7 +844,7 @@ export function KbKnowledgeSidebarNav({
                     event.preventDefault();
                     openWiki(path);
                   }}
-                  className="flex items-start gap-1.5 rounded-[7px] border border-warn-border bg-warn-bg px-2 py-1.5 text-[11.5px] text-warn no-underline outline-none hover:bg-warn-bg/80 focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]"
+                  className="flex items-start gap-1.5 rounded-[7px] border border-warn-border bg-warn-bg px-2 py-1.5 text-[12px] text-warn no-underline outline-none [@media(hover:hover)_and_(pointer:fine)]:hover:bg-warn-bg/80 focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]"
                 >
                   <AlertTriangle
                     size={12.5}
@@ -956,13 +860,13 @@ export function KbKnowledgeSidebarNav({
           )}
         </section>
 
-        <section aria-label="OKF 文档目录" className="flex flex-col gap-1">
+        <section aria-label="文档目录" className="flex flex-col gap-1">
           <Button
             variant="ghost"
             size="xs"
             aria-current={wikiIndexActive ? "page" : undefined}
             className={cn(
-              "h-7 w-full justify-between rounded-[7px] px-2 text-[11.5px] font-semibold text-sidebar-muted no-underline active:scale-100 motion-reduce:active:scale-100 hover:bg-sidebar-hover hover:text-sidebar-foreground",
+              "h-7 w-full justify-between rounded-[7px] px-2 text-[12px] font-semibold text-sidebar-muted no-underline active:scale-100 motion-reduce:active:scale-100 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-sidebar-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-sidebar-foreground",
               wikiIndexActive && ACTIVE_PILL,
             )}
             render={
@@ -982,10 +886,17 @@ export function KbKnowledgeSidebarNav({
             }
           >
             <span className="inline-flex min-w-0 items-center gap-1.5">
-              <BookOpen size={13} className="shrink-0" aria-hidden />
-              <span className="truncate">OKF 文档</span>
+              <BookOpen
+                size={13}
+                className={cn(
+                  "shrink-0",
+                  wikiIndexActive && "text-sidebar-accent",
+                )}
+                aria-hidden
+              />
+              <span className="truncate">文档</span>
             </span>
-            <span className="shrink-0 tabular-nums text-[11px] font-medium text-muted-foreground">
+            <span className="shrink-0 tabular-nums text-[12px] font-medium text-muted-foreground">
               {orderedPages.length}
             </span>
           </Button>
@@ -1009,7 +920,8 @@ export function KbKnowledgeSidebarNav({
             </p>
           ) : (
             <Tree
-              aria-label="OKF 文档目录树"
+              className="gap-px"
+              aria-label="文档目录树"
               mode="none"
               current={matchedActiveWikiPath || null}
               expanded={expandedDirs}
@@ -1044,19 +956,146 @@ export function KbKnowledgeSidebarNav({
 
         {!inPopover && (
           <div className="flex flex-col gap-0.5 pt-1">
-            {SHORTCUTS.map(({ key, label, Icon }) => {
-              const active = activeKbView === key;
-              return (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-current={activeKbView === "faq" ? "page" : undefined}
+              className={cn(
+                FULL_ROW_BASE,
+                "h-8 no-underline",
+                activeKbView === "faq" && ACTIVE_PILL,
+              )}
+              render={
+                <a
+                  href={R.buildAppUrl({
+                    section: "kb",
+                    wsId,
+                    kbId: kb.id,
+                    kbView: "faq",
+                  })}
+                  onClick={(event) => {
+                    if (!isPlainLeftClick(event)) return;
+                    event.preventDefault();
+                    openView("faq");
+                  }}
+                />
+              }
+            >
+              <HelpCircle
+                size={14}
+                className={cn(
+                  "shrink-0",
+                  activeKbView === "faq"
+                    ? "text-sidebar-accent"
+                    : "text-muted-foreground",
+                )}
+                aria-hidden
+              />
+              <span className="truncate">常见问题</span>
+            </Button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const totalPending = hubs.reduce((sum, h) => sum + (h.pending ?? 0), 0);
+  const anyBusy = hubs.some((h) => h.busy);
+  const workbenchEntryHub =
+    hubs.find((h) => (h.pending ?? 0) > 0) ??
+    hubs.find((h) => h.busy) ??
+    hubs[0];
+
+  if (collapsed) {
+    if (!workbenchActive && canBrowseKnowledge) {
+      return (
+        <div className="flex w-full shrink-0 flex-col items-center gap-1 px-2 py-1">
+          <Popover open={libraryOpen} onOpenChange={setLibraryOpen}>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label="知识目录"
+                        className={cn(
+                          RAIL_ICON_BTN,
+                          (activeKbView === "wiki" ||
+                            activeKbView === "scenarios" ||
+                            activeKbView === "faq") &&
+                            ACTIVE_PILL,
+                        )}
+                      >
+                        <BookOpen
+                          size={16}
+                          className={
+                            activeKbView === "wiki" ||
+                            activeKbView === "scenarios" ||
+                            activeKbView === "faq"
+                              ? "text-sidebar-accent"
+                              : undefined
+                          }
+                          aria-hidden
+                        />
+                      </Button>
+                    }
+                  />
+                }
+              />
+              <TooltipContent side="right">知识目录</TooltipContent>
+            </Tooltip>
+            <PopoverContent
+              side="right"
+              align="start"
+              className="flex max-h-[75dvh] w-[288px] flex-col gap-2 overflow-hidden p-2.5"
+            >
+              <div className="flex items-center justify-between px-1">
+                <PopoverTitle className="text-[13px]">知识目录</PopoverTitle>
                 <Button
-                  key={key}
                   variant="ghost"
-                  size="sm"
-                  aria-current={active ? "page" : undefined}
+                  size="xs"
+                  className="h-6 gap-1 px-1.5 text-[12px] no-underline"
+                  render={
+                    <a
+                      href={R.buildAppUrl({
+                        section: "kb",
+                        wsId,
+                        kbId: kb.id,
+                        kbView: "faq",
+                      })}
+                      onClick={(event) => {
+                        if (!isPlainLeftClick(event)) return;
+                        event.preventDefault();
+                        openView("faq");
+                      }}
+                    />
+                  }
+                >
+                  <MessageSquare size={11.5} aria-hidden />
+                  常见问题
+                </Button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5">
+                {renderKnowledgeDirectory(true)}
+              </div>
+            </PopoverContent>
+          </Popover>
+
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="知识图谱"
+                  aria-current={activeKbView === "graph" ? "page" : undefined}
                   className={cn(
-                    FULL_ROW_BASE,
-                    mobile ? "h-9" : "h-8",
+                    RAIL_ICON_BTN,
                     "no-underline",
-                    active && ACTIVE_PILL,
+                    activeKbView === "graph" && ACTIVE_PILL,
                   )}
                   render={
                     <a
@@ -1064,431 +1103,319 @@ export function KbKnowledgeSidebarNav({
                         section: "kb",
                         wsId,
                         kbId: kb.id,
-                        kbView: key,
+                        kbView: "graph",
                       })}
                       onClick={(event) => {
                         if (!isPlainLeftClick(event)) return;
                         event.preventDefault();
-                        openView(key);
+                        openView("graph");
                       }}
                     />
                   }
                 >
-                  <Icon
-                    size={14}
-                    className={cn(
-                      "shrink-0",
-                      active ? "text-sidebar-accent" : "text-muted-foreground",
-                    )}
+                  <Network
+                    size={16}
+                    className={
+                      activeKbView === "graph"
+                        ? "text-sidebar-accent"
+                        : undefined
+                    }
                     aria-hidden
                   />
-                  <span className="truncate">{label}</span>
                 </Button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    );
-  };
+              }
+            />
+            <TooltipContent side="right">知识图谱</TooltipContent>
+          </Tooltip>
 
-  const hasGovernance = governanceItems.length + verificationItems.length > 0;
-  const hasSources = sourcesItems.length > 0;
-
-  if (collapsed) {
-    return (
-      <div className="flex w-full shrink-0 flex-col items-center gap-1 px-2 py-1">
-        {canBrowseKnowledge && (
-          <>
-            <Popover open={libraryOpen} onOpenChange={setLibraryOpen}>
+          {workbenchEntryHub && (
+            <>
+              <div className="my-1 h-px w-6 bg-sidebar-border" aria-hidden />
               <Tooltip>
                 <TooltipTrigger
                   render={
-                    <PopoverTrigger
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label="管理与设置"
+                      className={cn(RAIL_ICON_BTN, "no-underline")}
                       render={
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          aria-label="知识目录"
-                          className={cn(
-                            RAIL_ICON_BTN,
-                            (activeKbView === "wiki" ||
-                              activeKbView === "scenarios" ||
-                              activeKbView === "faq") &&
-                              ACTIVE_PILL,
-                          )}
-                        >
-                          <BookOpen
-                            size={16}
-                            className={
-                              activeKbView === "wiki" ||
-                              activeKbView === "scenarios" ||
-                              activeKbView === "faq"
-                                ? "text-sidebar-accent"
-                                : undefined
-                            }
-                            aria-hidden
-                          />
-                        </Button>
+                        <a
+                          href={workbenchEntryHub.href}
+                          onClick={(event) => {
+                            if (!isPlainLeftClick(event)) return;
+                            event.preventDefault();
+                            setLibraryOpen(false);
+                            workbenchEntryHub.onClick();
+                          }}
+                        />
                       }
-                    />
+                    >
+                      {anyBusy ? (
+                        <Spinner
+                          className="size-4 text-sidebar-accent"
+                          aria-label="正在同步或编译"
+                        />
+                      ) : (
+                        <SlidersHorizontal size={16} aria-hidden />
+                      )}
+                      {totalPending > 0 && (
+                        <span
+                          className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-warn-dot"
+                          aria-hidden
+                        />
+                      )}
+                    </Button>
                   }
                 />
-                <TooltipContent side="right">知识目录</TooltipContent>
+                <TooltipContent side="right">
+                  {totalPending > 0
+                    ? `管理与设置（${totalPending} 待处理）`
+                    : "管理与设置"}
+                </TooltipContent>
               </Tooltip>
-              <PopoverContent
-                side="right"
-                align="start"
-                className="flex max-h-[75dvh] w-[288px] flex-col gap-2 overflow-hidden p-2.5"
-              >
-                <div className="flex items-center justify-between px-1">
-                  <PopoverTitle className="text-[12.5px]">
-                    知识目录
-                  </PopoverTitle>
+            </>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex w-full shrink-0 flex-col items-center gap-1 px-2 py-1">
+        {canBrowseKnowledge && returnToReading && (
+          <>
+            <Tooltip>
+              <TooltipTrigger
+                render={
                   <Button
                     variant="ghost"
-                    size="xs"
-                    className="h-6 gap-1 px-1.5 text-[11.5px] no-underline"
+                    size="icon"
+                    aria-label="返回阅读"
+                    className={cn(RAIL_ICON_BTN, "no-underline")}
                     render={
                       <a
-                        href={R.buildAppUrl({
-                          section: "kb",
-                          wsId,
-                          kbId: kb.id,
-                          kbView: "faq",
-                        })}
+                        href={returnToReading.href}
                         onClick={(event) => {
                           if (!isPlainLeftClick(event)) return;
                           event.preventDefault();
-                          openView("faq");
+                          setLibraryOpen(false);
+                          returnToReading.onClick();
                         }}
                       />
                     }
                   >
-                    <Sparkles size={11.5} aria-hidden />
-                    标准问答
+                    <BookOpen size={16} aria-hidden />
                   </Button>
-                </div>
-                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5">
-                  {renderKnowledgeDirectory(true)}
-                </div>
-              </PopoverContent>
-            </Popover>
-
-            {SHORTCUTS.filter((item) => item.key !== "faq").map(
-              ({ key, label, Icon }) => {
-                const active = activeKbView === key;
-                return (
-                  <Tooltip key={key}>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label={label}
-                          aria-current={active ? "page" : undefined}
-                          className={cn(
-                            RAIL_ICON_BTN,
-                            "no-underline",
-                            active && ACTIVE_PILL,
-                          )}
-                          render={
-                            <a
-                              href={R.buildAppUrl({
-                                section: "kb",
-                                wsId,
-                                kbId: kb.id,
-                                kbView: key,
-                              })}
-                              onClick={(event) => {
-                                if (!isPlainLeftClick(event)) return;
-                                event.preventDefault();
-                                openView(key);
-                              }}
-                            />
-                          }
-                        >
-                          <Icon
-                            size={16}
-                            className={
-                              active ? "text-sidebar-accent" : undefined
-                            }
-                            aria-hidden
-                          />
-                        </Button>
-                      }
-                    />
-                    <TooltipContent side="right">{label}</TooltipContent>
-                  </Tooltip>
-                );
-              },
+                }
+              />
+              <TooltipContent side="right">返回阅读</TooltipContent>
+            </Tooltip>
+            {hubs.length > 0 && (
+              <div className="my-1 h-px w-6 bg-sidebar-border" aria-hidden />
             )}
           </>
         )}
 
-        {(hasGovernance || hasSources) && (
-          <div className="my-1 h-px w-6 bg-sidebar-border" aria-hidden />
-        )}
-
-        {hasGovernance && (
-          <Popover open={govPopoverOpen} onOpenChange={setGovPopoverOpen}>
-            <Tooltip>
+        {hubs.map((hub) => {
+          const Icon = hub.icon;
+          const pending = hub.pending ?? 0;
+          return (
+            <Tooltip key={hub.key}>
               <TooltipTrigger
                 render={
-                  <PopoverTrigger
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={hub.label}
+                    aria-current={hub.active ? "page" : undefined}
+                    className={cn(
+                      RAIL_ICON_BTN,
+                      "no-underline",
+                      hub.active && ACTIVE_PILL,
+                    )}
                     render={
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        aria-label="可信治理"
-                        className={cn(RAIL_ICON_BTN, govActive && ACTIVE_PILL)}
-                      >
-                        <ShieldCheck
-                          size={16}
-                          className={
-                            govActive ? "text-sidebar-accent" : undefined
-                          }
-                          aria-hidden
-                        />
-                        {governancePending > 0 && (
-                          <span
-                            className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-warn-dot"
-                            aria-hidden
-                          />
-                        )}
-                      </Button>
+                      <a
+                        href={hub.href}
+                        onClick={(event) => {
+                          if (!isPlainLeftClick(event)) return;
+                          event.preventDefault();
+                          setLibraryOpen(false);
+                          hub.onClick();
+                        }}
+                      />
                     }
-                  />
+                  >
+                    {hub.busy ? (
+                      <Spinner
+                        className="size-4 text-sidebar-accent"
+                        aria-label="正在同步或编译"
+                      />
+                    ) : (
+                      <Icon
+                        size={16}
+                        className={
+                          hub.active ? "text-sidebar-accent" : undefined
+                        }
+                        aria-hidden
+                      />
+                    )}
+                    {pending > 0 && (
+                      <span
+                        className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-warn-dot"
+                        aria-hidden
+                      />
+                    )}
+                  </Button>
                 }
               />
               <TooltipContent side="right">
-                {governancePending > 0
-                  ? `可信治理（${governancePending} 待处理）`
-                  : "可信治理"}
+                {pending > 0 ? `${hub.label}（${pending} 待处理）` : hub.label}
               </TooltipContent>
             </Tooltip>
-            <PopoverContent
-              side="right"
-              align="start"
-              className="flex w-[240px] flex-col gap-1 p-2"
-            >
-              <PopoverTitle className="px-2 py-1 text-[12px] text-sidebar-muted">
-                可信治理
-              </PopoverTitle>
-              {governanceItems.map(renderOpButton)}
-              {verificationItems.length > 0 && (
-                <nav
-                  aria-label="评测与验证"
-                  className="mt-1 flex flex-col gap-0.5 border-t border-border-subtle pt-1"
-                >
-                  {verificationItems.map(renderOpButton)}
-                </nav>
-              )}
-            </PopoverContent>
-          </Popover>
-        )}
-
-        {hasSources && (
-          <Popover
-            open={sourcesPopoverOpen}
-            onOpenChange={setSourcesPopoverOpen}
-          >
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <PopoverTrigger
-                    render={
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        aria-label="来源与接入"
-                        className={cn(
-                          RAIL_ICON_BTN,
-                          sourcesActive && ACTIVE_PILL,
-                        )}
-                      >
-                        {sourcesBusy ? (
-                          <Spinner
-                            className="size-4 text-sidebar-accent"
-                            aria-label="正在同步或编译"
-                          />
-                        ) : (
-                          <Upload
-                            size={16}
-                            className={
-                              sourcesActive ? "text-sidebar-accent" : undefined
-                            }
-                            aria-hidden
-                          />
-                        )}
-                      </Button>
-                    }
-                  />
-                }
-              />
-              <TooltipContent side="right">来源与接入</TooltipContent>
-            </Tooltip>
-            <PopoverContent
-              side="right"
-              align="start"
-              className="flex w-[240px] flex-col gap-1 p-2"
-            >
-              <PopoverTitle className="px-2 py-1 text-[12px] text-sidebar-muted">
-                来源与接入
-              </PopoverTitle>
-              {sourcesItems.map(renderOpButton)}
-            </PopoverContent>
-          </Popover>
-        )}
-      </div>
-    );
-  }
-
-  const opsContent = (hasGovernance || hasSources) && (
-    <>
-      {hasGovernance && (
-        <div className="flex flex-col gap-0.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            aria-expanded={govOpen}
-            onClick={() =>
-              setGovDisclosure({
-                kbId: kb.id,
-                routeKey,
-                open: !govOpen,
-              })
-            }
-            className={cn(
-              FULL_ROW_BASE,
-              mobile ? "h-9" : "h-8",
-              "font-medium text-sidebar-muted",
-              govOpen &&
-                "sticky top-0 z-[1] bg-sidebar/95 backdrop-blur-xs hover:bg-[color-mix(in_srgb,var(--sidebar)_95.5%,var(--foreground))]",
-            )}
-          >
-            <ChevronRight
-              size={13}
-              aria-hidden
-              className={cn(
-                "shrink-0 transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none",
-                govOpen && "rotate-90",
-              )}
-            />
-            <span className="min-w-0 flex-1 truncate">可信治理</span>
-            {governancePending > 0 && (
-              <Badge variant="warning" className="h-[18px] px-1.5 text-[11px]">
-                {governancePending}
-              </Badge>
-            )}
-          </Button>
-          {govOpen && (
-            <div className="ml-2 flex flex-col gap-0.5 border-l border-sidebar-border pl-2">
-              {governanceItems.map(renderOpButton)}
-              {verificationItems.length > 0 && (
-                <nav
-                  aria-label="评测与验证"
-                  className="flex flex-col gap-0.5 pt-0.5"
-                >
-                  {verificationItems.map(renderOpButton)}
-                </nav>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {hasSources && (
-        <div className="flex flex-col gap-0.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            aria-expanded={sourcesOpen}
-            onClick={() =>
-              setSourcesDisclosure({
-                kbId: kb.id,
-                routeKey,
-                open: !sourcesOpen,
-              })
-            }
-            className={cn(
-              FULL_ROW_BASE,
-              mobile ? "h-9" : "h-8",
-              "font-medium text-sidebar-muted",
-              sourcesOpen &&
-                "sticky top-0 z-[1] bg-sidebar/95 backdrop-blur-xs hover:bg-[color-mix(in_srgb,var(--sidebar)_95.5%,var(--foreground))]",
-            )}
-          >
-            <ChevronRight
-              size={13}
-              aria-hidden
-              className={cn(
-                "shrink-0 transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none",
-                sourcesOpen && "rotate-90",
-              )}
-            />
-            <span className="min-w-0 flex-1 truncate">来源与接入</span>
-            {sourcesBusy && (
-              <Spinner
-                className="size-3.5 shrink-0 text-muted-foreground"
-                aria-label="正在同步或编译"
-              />
-            )}
-          </Button>
-          {sourcesOpen && (
-            <div className="ml-2 flex flex-col gap-0.5 border-l border-sidebar-border pl-2">
-              {sourcesItems.map(renderOpButton)}
-            </div>
-          )}
-        </div>
-      )}
-    </>
-  );
-
-  if (mobile) {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-2.5 py-2">
-        {canBrowseKnowledge && renderKnowledgeDirectory(false)}
-
-        {opsContent && (
-          <div
-            ref={opsContainerRef}
-            className={cn(
-              "flex flex-col gap-1",
-              canBrowseKnowledge && "border-t border-sidebar-border pt-2.5",
-            )}
-          >
-            {opsContent}
-          </div>
-        )}
+          );
+        })}
       </div>
     );
   }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {canBrowseKnowledge && (
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 py-2">
-          {renderKnowledgeDirectory(false)}
-        </div>
-      )}
+      {!workbenchActive && canBrowseKnowledge ? (
+        <>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 py-2">
+            {renderKnowledgeDirectory(false)}
+          </div>
 
-      {opsContent && (
-        <div
-          ref={opsContainerRef}
-          className={cn(
-            "flex flex-col gap-1 overflow-y-auto overscroll-contain px-2.5 pb-1.5",
-            canBrowseKnowledge
-              ? "max-h-[50%] shrink-0 border-t border-sidebar-border pt-2"
-              : "min-h-0 flex-1 py-2",
+          {workbenchEntryHub && (
+            <div className="shrink-0 border-t border-sidebar-border px-2.5 pt-2 pb-1.5">
+              <Button
+                variant="ghost"
+                size="sm"
+                className={cn(
+                  FULL_ROW_BASE,
+                  "h-8 text-sidebar-muted no-underline [@media(hover:hover)_and_(pointer:fine)]:hover:text-sidebar-foreground",
+                )}
+                render={
+                  <a
+                    href={workbenchEntryHub.href}
+                    onClick={(event) => {
+                      if (!isPlainLeftClick(event)) return;
+                      event.preventDefault();
+                      setLibraryOpen(false);
+                      workbenchEntryHub.onClick();
+                    }}
+                  />
+                }
+              >
+                <SlidersHorizontal
+                  size={14}
+                  className="shrink-0 text-muted-foreground"
+                  aria-hidden
+                />
+                <span className="min-w-0 flex-1 truncate">管理与设置</span>
+                {anyBusy && (
+                  <Spinner
+                    className="size-3.5 shrink-0 text-sidebar-accent"
+                    aria-label="正在同步或编译"
+                  />
+                )}
+                {totalPending > 0 && (
+                  <Badge
+                    variant="warning"
+                    className="h-[18px] px-1.5 text-[12px]"
+                  >
+                    {totalPending > 99 ? "99+" : totalPending}
+                  </Badge>
+                )}
+              </Button>
+            </div>
           )}
-        >
-          {opsContent}
+        </>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-2.5 py-2">
+          {canBrowseKnowledge && returnToReading && (
+            <div className="mb-2 border-b border-sidebar-border pb-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                className={cn(
+                  FULL_ROW_BASE,
+                  "h-8 font-medium text-sidebar-muted no-underline",
+                )}
+                render={
+                  <a
+                    href={returnToReading.href}
+                    onClick={(event) => {
+                      if (!isPlainLeftClick(event)) return;
+                      event.preventDefault();
+                      setLibraryOpen(false);
+                      returnToReading.onClick();
+                    }}
+                  />
+                }
+              >
+                <BookOpen size={13.5} className="shrink-0" aria-hidden />
+                <span>返回阅读</span>
+              </Button>
+            </div>
+          )}
+          <div className="px-2 pb-1 text-[12px] font-medium text-sidebar-muted">
+            管理与设置
+          </div>
+          {hubs.map((hub) => {
+            const Icon = hub.icon;
+            const pending = hub.pending ?? 0;
+            return (
+              <Button
+                key={hub.key}
+                variant="ghost"
+                size="sm"
+                aria-current={hub.active ? "page" : undefined}
+                className={cn(
+                  FULL_ROW_BASE,
+                  "h-8 no-underline",
+                  hub.active && ACTIVE_PILL,
+                )}
+                render={
+                  <a
+                    href={hub.href}
+                    onClick={(event) => {
+                      if (!isPlainLeftClick(event)) return;
+                      event.preventDefault();
+                      setLibraryOpen(false);
+                      hub.onClick();
+                    }}
+                  />
+                }
+              >
+                <Icon
+                  size={14}
+                  className={cn(
+                    "shrink-0",
+                    hub.active
+                      ? "text-sidebar-accent"
+                      : "text-muted-foreground",
+                  )}
+                  aria-hidden
+                />
+                <span className="min-w-0 flex-1 truncate">{hub.label}</span>
+                {hub.busy && (
+                  <Spinner
+                    className="size-3.5 shrink-0 text-sidebar-accent"
+                    aria-label="正在同步或编译"
+                  />
+                )}
+                {pending > 0 && (
+                  <Badge
+                    variant="warning"
+                    className="h-[18px] px-1.5 text-[12px]"
+                  >
+                    {pending > 99 ? "99+" : pending}
+                  </Badge>
+                )}
+              </Button>
+            );
+          })}
         </div>
       )}
     </div>

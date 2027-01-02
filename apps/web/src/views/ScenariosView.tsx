@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as I from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as api from "@/api";
 import {
   invalidateQueryFamily,
@@ -30,11 +30,16 @@ import {
   type MiniGraphNeighbor,
 } from "@/components/LocalMiniGraph";
 import {
-  PageHeader,
   PageLoading,
   PageShell,
   PageState,
 } from "@/components/layout/PageShell";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { MarkdownView } from "@/components/MarkdownView";
 import * as Q from "@/components/quality/QualitySectionShell";
 import { matchScenarioText, scenarioBody } from "@okf-kb/shared";
@@ -46,13 +51,15 @@ import {
   CollapsiblePanel,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { Input, InputClear, InputGroup } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 
 const STALE_CONFIRM_WARNING =
   "内容或依赖已更新，请关闭并重新审阅最新内容后再确认发布";
+
+const SURFACE_CARD_CLS =
+  "overflow-hidden rounded-[12px] border border-border-subtle bg-surface";
 
 type ReviewedScenarioSnapshot = {
   path: string;
@@ -285,7 +292,7 @@ const hydrationStateLabel: Record<T.ScenarioHydrationState, string> = {
 const pill = (dot: string, text: string, cls: string) => (
   <span
     className={cn(
-      "inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-[11.5px] font-medium tabular-nums whitespace-nowrap",
+      "inline-flex items-center gap-1.5 text-[12px] font-medium tabular-nums whitespace-nowrap",
       cls,
     )}
   >
@@ -295,18 +302,10 @@ const pill = (dot: string, text: string, cls: string) => (
 );
 
 const state = {
-  ready: pill("bg-ok-dot", "已核验", "bg-ok-bg text-ok"),
-  review: pill("bg-warn-dot", "需复核", "bg-warn-bg text-warn"),
-  draft: pill(
-    "bg-muted-foreground",
-    "草稿",
-    "bg-surface-muted text-muted-foreground",
-  ),
-  historical: pill(
-    "bg-muted-foreground",
-    "已归档",
-    "bg-surface-muted text-muted-foreground",
-  ),
+  ready: pill("bg-ok-dot", "已核验", "text-ok"),
+  review: pill("bg-warn-dot", "需复核", "text-warn"),
+  draft: pill("bg-muted-foreground/65", "草稿", "text-muted-foreground"),
+  historical: pill("bg-muted-foreground/65", "已归档", "text-muted-foreground"),
 };
 
 const status: Record<T.DependencyState, string> = {
@@ -372,7 +371,7 @@ function RefreshWarning(p: {
     <div
       role="alert"
       className={cn(
-        "flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn",
+        "flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn",
         p.className,
       )}
     >
@@ -450,7 +449,7 @@ function VersionDialog(p: {
     enabled && diffQuery.isError && (!diff || terminalError) ? (
       <PageState
         className="border-b border-border py-6"
-        title="无法读取原先的 Git 版本。若文档已移动，请从文档历史核对。"
+        title="无法读取原先的版本记录。若文档已移动，请从版本历史核对。"
         retry={retry}
       />
     ) : null;
@@ -625,7 +624,7 @@ function EvidenceDialog(p: {
                   </span>
                 ))}
             </pre>
-            <div className="flex justify-end gap-2">
+            <div className="flex justify-end gap-2 border-t border-border-subtle pt-4">
               <Button
                 size="sm"
                 variant="outline"
@@ -708,27 +707,25 @@ export function ScenariosView(p: {
     onRetryKbAccess,
   } = p;
   const { hasPermission } = usePermissions(kb.workspaceId);
-  const { openAskDrawer, setAskPageContext } = useShell();
+  const { setAskPageContext } = useShell();
   const canReadSync = hasPermission("sync:read");
   const [panel, show] = useState<ConfirmPanelState | null>(null);
-  const [scenesEl, setScenesEl] = useState<HTMLDivElement | null>(null);
-  const [isNarrowContainer, setIsNarrowContainer] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth < 780 : false,
-  );
-  useLayoutEffect(() => {
-    if (!scenesEl) return;
-    const syncWidth = () => {
-      const width = scenesEl.getBoundingClientRect().width;
-      if (width > 0) setIsNarrowContainer(width < 780);
-    };
-    syncWidth();
-    const observer = new ResizeObserver(syncWidth);
-    observer.observe(scenesEl);
-    return () => observer.disconnect();
-  }, [scenesEl]);
+  const lastPublishPanelRef = useRef<Extract<
+    ConfirmPanelState,
+    { kind: "publish-domain" }
+  > | null>(null);
+  const lastVerifyPanelRef = useRef<Extract<
+    ConfirmPanelState,
+    { kind: "verify" }
+  > | null>(null);
+  if (panel?.kind === "publish-domain") lastPublishPanelRef.current = panel;
+  if (panel?.kind === "verify") lastVerifyPanelRef.current = panel;
+  const publishPanel =
+    panel?.kind === "publish-domain" ? panel : lastPublishPanelRef.current;
+  const verifyPanel =
+    panel?.kind === "verify" ? panel : lastVerifyPanelRef.current;
   const [diff, compare] = useState<{ page: string; from: string }>();
   const [evidence, read] = useState<{ page: string; resource: string }>();
-  const [collapsedDomains, setCollapsedDomains] = useState<string[]>([]);
   const [chainFilter, setChainFilter] = useState<{
     scenario: string;
     chainId: string;
@@ -851,8 +848,6 @@ export function ScenariosView(p: {
     list.push(item);
     groups.set(item.domainPath, list);
   }
-  const hasExplicitSelection = Boolean(p.page);
-  const suppressImplicitSelection = isNarrowContainer && !hasExplicitSelection;
   const normalizedRequestedPage = p.page ? normalizeWikiPath(p.page) : "";
   const inCatalog =
     Boolean(normalizedRequestedPage) &&
@@ -862,14 +857,13 @@ export function ScenariosView(p: {
       domains.some(
         (d) => normalizeWikiPath(d.path) === normalizedRequestedPage,
       ));
-  const active =
-    catalogBlocked || suppressImplicitSelection
-      ? undefined
-      : p.page
-        ? filtered.find((c) => c.path === p.page)
-        : (filtered.find((c) => c.state === "ready") ?? filtered[0]);
+  const active = catalogBlocked
+    ? undefined
+    : p.page
+      ? filtered.find((c) => c.path === p.page)
+      : (filtered.find((c) => c.state === "ready") ?? filtered[0]);
   const selectedDomain =
-    catalogBlocked || suppressImplicitSelection || active
+    catalogBlocked || active
       ? undefined
       : domainMap.get(p.page ?? groups.keys().next().value ?? "");
   const missingFromCatalog =
@@ -1112,7 +1106,6 @@ export function ScenariosView(p: {
     lastProposalDeniedSigRef.current = "";
     lastMiniGraphDeniedSigRef.current = "";
     setLocalAccessDenied(false);
-    setCollapsedDomains([]);
     show(null);
   }, [queryClient, config, kb.id]);
   useEffect(() => {
@@ -1359,7 +1352,6 @@ export function ScenariosView(p: {
     );
   };
   const showStaleWarning = panelDrifted || error === STALE_CONFIRM_WARNING;
-  const go = (path?: string) => p.onChange(path, p.query, p.review);
   const openExternalWiki = (
     targetKbId: string,
     pagePath: string,
@@ -1526,221 +1518,37 @@ export function ScenariosView(p: {
     (active?.controls ?? []).map((ctrl) => [ctrl.id, ctrl]),
   );
 
-  const toggleDomain = (domainPath: string) =>
-    setCollapsedDomains((prev) =>
-      prev.includes(domainPath)
-        ? prev.filter((item) => item !== domainPath)
-        : [...prev, domainPath],
-    );
-
-  const mainIndex = (
-    <section
-      aria-label="按业务域浏览"
-      className={cn(
-        "flex min-h-0 min-w-0 flex-1 flex-col bg-surface @min-[780px]/scenes:hidden",
-        hasExplicitSelection && "hidden",
-      )}
-    >
-      <div className="space-y-2.5 border-b border-border-subtle px-4 pt-3 pb-3">
-        <InputGroup className="h-9 w-full bg-surface">
-          <I.Search aria-hidden size={14} className="text-muted-foreground" />
-          <Input
-            aria-label="筛选业务场景"
-            placeholder="场景、业务域或负责人"
-            value={p.query}
-            onValueChange={(q) => p.onChange(undefined, q, p.review, true)}
-          />
-          <InputClear aria-label="清空场景筛选">
-            <I.X size={13} />
-          </InputClear>
-        </InputGroup>
-        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span className="truncate whitespace-nowrap tabular-nums">
-            {groups.size} 域 · {filtered.length} 场景
-          </span>
-          <div className="flex items-center gap-1">
-            {canWrite && (
-              <Button
-                size="xs"
-                variant={p.review ? "secondary" : "ghost"}
-                aria-pressed={p.review}
-                className="tabular-nums"
-                onClick={() => p.onChange(undefined, p.query, !p.review)}
-              >
-                <I.ListFilter size={13} />
-                需复核 {all.filter((s) => s.state === "review").length}
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="刷新场景"
-              disabled={catalogQuery.isFetching}
-              onClick={refresh}
-            >
-              <I.RefreshCw size={13} />
-            </Button>
-          </div>
-        </div>
-      </div>
-      <ScrollArea className="min-h-0 flex-1">
-        <div className="flex min-w-0 flex-col gap-5 px-4 pt-4 pb-8">
-          {[...groups].map(([domain, items]) => {
-            const domainMeta = domainMap.get(domain);
-            const domainTitle = domainMeta?.title ?? "业务域未关联";
-            const collapsed = collapsedDomains.includes(domain);
-            return (
-              <section key={domain} className="flex flex-col gap-2">
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    aria-expanded={!collapsed}
-                    aria-label={
-                      collapsed
-                        ? `展开业务域 ${domainTitle}`
-                        : `收起业务域 ${domainTitle}`
-                    }
-                    onClick={() => toggleDomain(domain)}
-                    className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-muted-foreground outline-none transition-[background-color,color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-1 focus-visible:outline-[var(--ring)]"
-                  >
-                    <I.ChevronRight
-                      size={14}
-                      aria-hidden
-                      className={cn(
-                        "transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none",
-                        !collapsed && "rotate-90",
-                      )}
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!domainMeta}
-                    aria-current={
-                      selectedDomain?.path === domain ? "page" : undefined
-                    }
-                    onClick={() => go(domain)}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[7px] px-2 py-1.5 text-left text-[13px] font-semibold text-foreground outline-none transition-[background-color,color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover disabled:cursor-default disabled:opacity-70 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-1 focus-visible:outline-[var(--ring)]"
-                  >
-                    <I.Folder
-                      size={14}
-                      className="shrink-0 text-muted-foreground"
-                      aria-hidden
-                    />
-                    <span className="truncate" title={domainTitle}>
-                      {domainTitle}
-                    </span>
-                    <span className="ml-auto shrink-0 text-[11.5px] font-medium tabular-nums text-muted-foreground">
-                      {domainMeta?.state === "draft" ? "草稿" : items.length}
-                    </span>
-                  </button>
-                </div>
-                {!collapsed && items.length > 0 && (
-                  <div className="flex flex-col gap-2 pl-2">
-                    {items.map((item) => (
-                      <button
-                        key={item.path}
-                        type="button"
-                        onClick={() => go(item.path)}
-                        className="flex w-full min-w-0 cursor-pointer flex-col gap-1.5 rounded-[10px] border border-border-subtle bg-surface px-3.5 py-3 text-left outline-none transition-[background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] hover:border-border hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-1 focus-visible:outline-[var(--ring)]"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <span
-                            title={item.title}
-                            className="min-w-0 flex-1 text-[14px] font-medium leading-snug wrap-anywhere text-foreground"
-                          >
-                            {item.title}
-                          </span>
-                          <span className="shrink-0">{state[item.state]}</span>
-                        </div>
-                        {item.owner && (
-                          <span
-                            className="truncate text-xs text-muted-foreground"
-                            title={item.owner}
-                          >
-                            {item.owner}
-                          </span>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </section>
-            );
-          })}
-          {!groups.size && (
-            <div className="flex flex-col items-center gap-3 px-2 py-7 text-center text-[13px] text-muted-foreground">
-              {p.review && !term ? "没有待复核的场景" : "没有匹配的场景"}
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => p.onChange(undefined, "", false, true)}
-              >
-                查看全部
-              </Button>
-              {term && request}
-            </div>
-          )}
-          {catalog?.invalid.map((path) => (
-            <button
-              key={path}
-              type="button"
-              onClick={() => p.onOpenPage(path)}
-              className="cursor-pointer rounded-[8px] border border-warn-border bg-warn-bg p-3 text-left text-xs break-all text-warn"
-            >
-              场景格式有误，打开文档检查
-              <br />
-              {path}
-            </button>
-          ))}
-        </div>
-      </ScrollArea>
-    </section>
-  );
-
-  const back = (
-    <Button
-      size="sm"
-      variant="ghost"
-      className="-mb-2 -ml-2 self-start @min-[780px]/scenes:hidden"
-      onClick={() => go()}
-    >
-      <I.ChevronLeft size={15} />
-      返回场景列表
-    </Button>
-  );
-
   const domainDetail = selectedDomain && (
     <div
       key={selectedDomain.path}
-      className={cn(
-        "min-w-0 flex-1 overflow-y-auto bg-surface",
-        !hasExplicitSelection && "@max-[780px]/scenes:hidden",
-      )}
+      className="min-w-0 flex-1 overflow-y-auto bg-surface"
     >
-      <div className="mx-auto flex max-w-[960px] flex-col gap-6 px-10 py-8 @max-[930px]/scenes:px-6 @max-[780px]/scenes:px-4 @max-[780px]/scenes:pt-3">
-        {back}
+      <div className="mx-auto flex max-w-[960px] flex-col gap-6 px-10 py-8 @max-[930px]/scenes:px-6">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle pb-5">
           <div className="min-w-0">
-            <h2 className="text-2xl font-semibold tracking-normal wrap-anywhere text-foreground">
+            <h1 className="m-0 text-[28px] font-bold leading-[1.2] tracking-[-0.03em] wrap-anywhere text-foreground">
               {selectedDomain.title}
-            </h2>
-            <div className="mt-2 flex flex-wrap items-center gap-3 text-[13px] text-muted-foreground">
-              业务域 ·{" "}
-              {
+            </h1>
+            <div className="mt-2.5 flex flex-wrap items-center gap-3 text-[13px] text-muted-foreground">
+              <span>
+                业务域 ·{" "}
                 {
-                  current: "已发布",
-                  draft: "草稿",
-                  expired: "已到复核期",
-                  historical: "已归档",
-                }[selectedDomain.state]
-              }
+                  {
+                    current: "已发布",
+                    draft: "草稿",
+                    expired: "已到复核期",
+                    historical: "已归档",
+                  }[selectedDomain.state]
+                }
+              </span>
               {selectedDomain.owner && <span>{selectedDomain.owner}</span>}
               <button
                 type="button"
-                className="cursor-pointer text-accent-foreground hover:underline"
+                className="inline-flex cursor-pointer items-center gap-1 text-text-secondary transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                 onClick={() => p.onOpenPage(selectedDomain.path)}
               >
-                查看 OKF 文档
+                查看源文档
+                <I.ArrowUpRight aria-hidden size={13} />
               </button>
             </div>
           </div>
@@ -1805,35 +1613,43 @@ export function ScenariosView(p: {
             常用叫法　{selectedDomain.aliases.join("、")}
           </p>
         )}
-        <section>
-          <h3 className="border-b border-border-subtle pb-3 text-[15px] font-semibold text-foreground">
+        <section className="space-y-2.5">
+          <h3 className="text-[15px] font-semibold text-foreground">
             所属场景
           </h3>
-          {all
-            .filter((item) => item.domainPath === selectedDomain.path)
-            .map((item) => (
-              <button
-                key={item.path}
-                type="button"
-                onClick={() => p.onChange(item.path, "", false)}
-                className="flex w-full cursor-pointer flex-wrap items-center gap-3 border-b border-border-subtle py-3.5 text-left text-sm font-medium text-foreground transition-[background-color,color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-subtle hover:text-accent-foreground"
-              >
-                <I.Route
-                  size={15}
-                  className="shrink-0 text-accent-foreground"
-                />
-                <span className="min-w-0 flex-1 wrap-anywhere">
-                  {item.title}
-                </span>
-                <span className="text-xs font-normal text-muted-foreground">
-                  {item.owner}
-                </span>
-                {state[item.state]}
-                <I.ChevronRight size={14} className="text-muted-foreground" />
-              </button>
-            ))}
-          {!all.some((item) => item.domainPath === selectedDomain.path) && (
-            <div className="py-6 text-sm leading-6 text-muted-foreground">
+          {all.some((item) => item.domainPath === selectedDomain.path) ? (
+            <div
+              className={cn(SURFACE_CARD_CLS, "divide-y divide-border-subtle")}
+            >
+              {all
+                .filter((item) => item.domainPath === selectedDomain.path)
+                .map((item) => (
+                  <button
+                    key={item.path}
+                    type="button"
+                    onClick={() => p.onChange(item.path, "", false)}
+                    className="group flex w-full cursor-pointer flex-wrap items-center gap-3 px-4 py-3.5 text-left text-[13px] font-medium text-foreground transition-[background-color,color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle/60"
+                  >
+                    <I.Route
+                      size={14}
+                      className="shrink-0 text-muted-foreground transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground"
+                    />
+                    <span className="min-w-0 flex-1 wrap-anywhere">
+                      {item.title}
+                    </span>
+                    <span className="text-[12px] font-normal text-muted-foreground">
+                      {item.owner}
+                    </span>
+                    {state[item.state]}
+                    <I.ChevronRight
+                      size={14}
+                      className="text-muted-foreground transition-[transform,translate,color] duration-[140ms] ease-[var(--ease-out)] motion-reduce:transition-none [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground"
+                    />
+                  </button>
+                ))}
+            </div>
+          ) : (
+            <div className="py-6 text-[13px] leading-6 text-muted-foreground">
               该业务域还没有场景。
               {selectedDomain.state === "draft" && canWrite
                 ? "先核对业务边界并发布，再通过 CLI / MCP 同步并编纂场景。"
@@ -1848,49 +1664,23 @@ export function ScenariosView(p: {
   const detail = active && (
     <div
       key={active.path}
-      className={cn(
-        "min-w-0 flex-1 overflow-y-auto bg-surface",
-        !hasExplicitSelection && "@max-[780px]/scenes:hidden",
-      )}
+      className="min-w-0 flex-1 overflow-y-auto bg-surface"
     >
-      <div className="mx-auto grid w-full max-w-[1156px] grid-cols-1 items-start gap-8 px-10 py-8 @max-[930px]/scenes:px-6 @max-[780px]/scenes:px-4 @max-[780px]/scenes:pt-3 @min-[1040px]/scenes:grid-cols-[minmax(0,780px)_264px]">
-        <div className="flex min-w-0 flex-col gap-6 pb-6 @max-[780px]/scenes:gap-5">
-          {back}
+      <div
+        className={cn(
+          "mx-auto grid w-full grid-cols-1 items-start gap-7 px-8 py-8 @min-[1100px]/scenes:gap-8 @min-[1100px]/scenes:px-10",
+          miniGraphNode
+            ? "max-w-[1140px] @min-[920px]/scenes:grid-cols-[minmax(0,1fr)_256px]"
+            : "max-w-[780px]",
+        )}
+      >
+        <div className="flex min-w-0 flex-col gap-6 pb-6">
           <div className="border-b border-border-subtle pb-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-2xl font-semibold tracking-normal wrap-anywhere text-foreground @max-[780px]/scenes:text-xl">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <h1 className="m-0 text-[28px] font-bold leading-[1.2] tracking-[-0.03em] wrap-anywhere text-foreground">
                 {active.title}
-              </h2>
-              <div className="flex flex-wrap gap-1.5">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="text-accent-foreground hover:bg-accent hover:text-accent-foreground"
-                  onClick={() =>
-                    openAskDrawer({
-                      pageContext: {
-                        kbId: kb.id,
-                        path: active.path,
-                        title: active.title,
-                      },
-                    })
-                  }
-                >
-                  <I.Sparkles size={14} aria-hidden />
-                  询问此场景
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    p.onOpenLedgers
-                      ? p.onOpenLedgers(active.path)
-                      : p.onView("ledgers")
-                  }
-                >
-                  <I.ClipboardCheck size={14} aria-hidden />
-                  核验台账
-                </Button>
+              </h1>
+              <div className="flex shrink-0 flex-wrap gap-1.5">
                 {canWrite && active.proposalId && (
                   <Button
                     size="sm"
@@ -1934,11 +1724,11 @@ export function ScenariosView(p: {
                 )}
               </div>
             </div>
-            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] text-muted-foreground">
+            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] text-muted-foreground">
               {state[active.state]}
               <button
                 type="button"
-                className="cursor-pointer wrap-anywhere hover:text-accent-foreground hover:underline"
+                className="cursor-pointer wrap-anywhere transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                 disabled={!domainMap.has(active.domainPath)}
                 onClick={() => p.onChange(active.domainPath, "", false)}
               >
@@ -1959,11 +1749,15 @@ export function ScenariosView(p: {
               </span>
               <button
                 type="button"
-                className="inline-flex cursor-pointer items-center gap-1 text-accent-foreground hover:underline"
+                className="group/src inline-flex cursor-pointer items-center gap-1 text-text-secondary transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                 onClick={() => p.onOpenPage(active.path)}
               >
-                查看 OKF 文档
-                <I.ArrowUpRight aria-hidden size={14} />
+                查看源文档
+                <I.ArrowUpRight
+                  aria-hidden
+                  size={13}
+                  className="text-muted-foreground transition-[transform,translate,color] duration-[140ms] ease-[var(--ease-out)] motion-reduce:transition-none [@media(hover:hover)_and_(pointer:fine)]:group-hover/src:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover/src:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover/src:text-foreground"
+                />
               </button>
             </div>
           </div>
@@ -1976,7 +1770,7 @@ export function ScenariosView(p: {
           )}
 
           {activeProposal?.candidateBranch && (
-            <div className="space-y-2 rounded-[10px] border border-accent-border/70 bg-accent/55 px-4 py-3 text-xs text-foreground">
+            <div className="space-y-2 rounded-[12px] border border-border-subtle bg-surface-subtle/80 px-4 py-3 text-[12px] text-foreground">
               {proposalRefreshWarning && (
                 <RefreshWarning
                   label="待审提案刷新失败，当前保留上次内容"
@@ -1987,12 +1781,12 @@ export function ScenariosView(p: {
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <I.GitBranch
                     size={14}
-                    className="shrink-0 text-accent-foreground"
+                    className="shrink-0 text-text-secondary"
                   />
                   <span className="font-semibold">候选分支隔离提案</span>
                   <code
                     title={activeProposal.candidateBranch}
-                    className="rounded-[5px] border border-accent-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                    className="rounded-[6px] border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-[12px] text-foreground"
                   >
                     {middleTruncate(activeProposal.candidateBranch, 44)}
                   </code>
@@ -2034,7 +1828,7 @@ export function ScenariosView(p: {
                 </div>
               </div>
               {activeProposal.rebasedFromSha && (
-                <div className="font-mono text-[11px] tabular-nums text-text-secondary">
+                <div className="font-mono text-[12px] tabular-nums text-text-secondary">
                   已从基线 {activeProposal.rebasedFromSha.slice(0, 8)}{" "}
                   变基到最新主干
                 </div>
@@ -2045,9 +1839,9 @@ export function ScenariosView(p: {
           {active.state === "review" && (
             <div
               role="status"
-              className="flex items-start gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-4 py-3 text-[13px] leading-relaxed text-warn"
+              className="flex items-start gap-2.5 rounded-[12px] border border-warn-border/80 bg-warn-bg/50 px-4 py-3 text-[13px] leading-relaxed text-warn"
             >
-              <I.AlertCircle size={16} className="mt-0.5 shrink-0" />
+              <I.AlertCircle size={15} className="mt-0.5 shrink-0" />
               <div>
                 <strong>暂不作为现行场景使用</strong>
                 <p className="mt-1">
@@ -2068,7 +1862,7 @@ export function ScenariosView(p: {
             (!loaded ? (
               <PageState title="文档版本已变化" retry={refreshSelected} />
             ) : (
-              <div className="min-w-0 text-sm leading-7 text-foreground">
+              <div className="min-w-0 text-[13px] leading-7 text-foreground">
                 {contentRefreshWarning && (
                   <RefreshWarning
                     className="mb-3"
@@ -2121,7 +1915,7 @@ export function ScenariosView(p: {
               </div>
             )}
           {!!active.questions.length && (
-            <div className="rounded-[8px] border border-warn-border bg-warn-bg px-4 py-3 text-[13px] leading-relaxed text-warn">
+            <div className="rounded-[12px] border border-warn-border/80 bg-warn-bg/50 px-4 py-3 text-[13px] leading-relaxed text-warn">
               <h3 className="mb-1 font-medium">待确认问题 · 暂不能发布</h3>
               {active.questions.map((q, i) => (
                 <p key={i} className="wrap-anywhere">
@@ -2136,36 +1930,42 @@ export function ScenariosView(p: {
               <h3 className="text-[15px] font-semibold tracking-normal text-foreground">
                 运行时开关与环境控制
               </h3>
-              <div className="grid gap-2.5 sm:grid-cols-2">
+              <div
+                className={cn(
+                  SURFACE_CARD_CLS,
+                  "divide-y divide-border-subtle",
+                )}
+              >
                 {active.controls.map((ctrl) => (
                   <div
                     key={ctrl.id}
-                    className="space-y-1.5 rounded-[10px] border border-border-subtle bg-surface-subtle/60 p-3.5 text-xs"
+                    className="space-y-1.5 px-4 py-3.5 text-[12px] transition-[background-color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle/55"
                   >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant="accent">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-[6px] border border-border-subtle bg-surface-subtle px-1.5 py-0.5 text-[12px] font-medium text-text-secondary">
                         {controlKindLabel[ctrl.kind]}
-                      </Badge>
-                      <code className="font-mono font-semibold text-foreground">
+                      </span>
+                      <code className="font-mono text-[13px] font-semibold text-foreground">
                         {ctrl.key}
                       </code>
-                      {ctrl.defaultValue !== undefined && (
-                        <span className="ml-auto font-mono tabular-nums text-muted-foreground">
-                          默认: {ctrl.defaultValue}
-                        </span>
+                      {(ctrl.environments.length > 0 ||
+                        ctrl.defaultValue !== undefined) && (
+                        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1 font-mono text-[12px] tabular-nums text-muted-foreground">
+                          {ctrl.environments.map((env) => (
+                            <span key={env}>{env}</span>
+                          ))}
+                          {ctrl.defaultValue !== undefined && (
+                            <span>默认: {ctrl.defaultValue}</span>
+                          )}
+                        </div>
                       )}
                     </div>
-                    <p className="text-[13px] text-text-secondary wrap-anywhere">
-                      {ctrl.condition}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {ctrl.environments.map((env) => (
-                        <Badge key={env} variant="outline">
-                          {env}
-                        </Badge>
-                      ))}
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                      <p className="min-w-0 text-[13px] text-text-secondary wrap-anywhere">
+                        {ctrl.condition}
+                      </p>
                       {ctrl.resource && (
-                        <span className="font-mono text-[11px] text-muted-foreground wrap-anywhere">
+                        <span className="font-mono text-[12px] text-muted-foreground wrap-anywhere">
                           {ctrl.resource}
                         </span>
                       )}
@@ -2179,24 +1979,27 @@ export function ScenariosView(p: {
           <section>
             {(() => {
               const selectedChainCard = selectedChain && (
-                <div className="mb-4 space-y-2 rounded-[10px] bg-accent/45 px-4 py-3.5 text-xs">
+                <div
+                  className={cn(
+                    SURFACE_CARD_CLS,
+                    "mb-3 space-y-2 px-4 py-3 text-[12px]",
+                  )}
+                >
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge
                       variant={
                         selectedChain.kind === "fallback" ||
                         selectedChain.kind === "compensation"
                           ? "warning"
-                          : selectedChain.kind === "async"
-                            ? "secondary"
-                            : "accent"
+                          : "secondary"
                       }
                     >
                       {chainKindLabel[selectedChain.kind]}
                     </Badge>
-                    <span className="font-semibold text-foreground">
+                    <span className="text-[13px] font-semibold text-foreground">
                       {selectedChain.name}
                     </span>
-                    <code className="rounded-[5px] bg-surface px-1.5 py-0.5 text-[11px] text-text-secondary">
+                    <code className="rounded-[6px] border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-[12px] text-text-secondary">
                       入口: {selectedChain.entry}
                     </code>
                   </div>
@@ -2206,20 +2009,23 @@ export function ScenariosView(p: {
                     </p>
                   )}
                   {!!selectedChain.controlIds?.length && (
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="text-muted-foreground">受控开关：</span>
                       {selectedChain.controlIds.map((cid) => {
                         const ctrl = controlsById.get(cid);
                         return (
-                          <Badge key={cid} variant="outline">
+                          <code
+                            key={cid}
+                            className="rounded-[6px] border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-[12px] text-text-secondary"
+                          >
                             {ctrl ? `${ctrl.key} (${cid})` : cid}
-                          </Badge>
+                          </code>
                         );
                       })}
                     </div>
                   )}
                   {!!selectedChain.branches?.length && (
-                    <div className="space-y-1 border-t border-accent-border pt-2">
+                    <div className="space-y-1 border-t border-border-subtle pt-2">
                       <span className="font-medium text-foreground">
                         分支跳转：
                       </span>
@@ -2236,7 +2042,7 @@ export function ScenariosView(p: {
                             {targetExists ? (
                               <button
                                 type="button"
-                                className="cursor-pointer font-medium text-accent-foreground hover:underline"
+                                className="cursor-pointer font-medium text-foreground transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                                 onClick={() =>
                                   setChainFilter({
                                     scenario: active.path,
@@ -2264,51 +2070,43 @@ export function ScenariosView(p: {
                 </div>
               );
 
-              const stepsList = (
-                <ol className="flex flex-col border-t border-border-subtle pt-4">
+              const stepsList = displayedSteps.length > 0 && (
+                <ol
+                  className={cn(
+                    SURFACE_CARD_CLS,
+                    "divide-y divide-border-subtle",
+                  )}
+                >
                   {displayedSteps.map((s, i) => {
                     const warning =
                       s.state !== "current" && s.state !== "pending";
                     const stepKbId = s.refKbId;
                     const isCrossKb = !!stepKbId && stepKbId !== kb.id;
-                    const isLast = i === displayedSteps.length - 1;
                     return (
-                      <li key={i} className="flex items-stretch gap-3.5">
-                        <div className="flex w-6 shrink-0 flex-col items-center pt-0.5">
-                          <span
-                            className={cn(
-                              "relative z-[1] grid size-6 shrink-0 place-items-center rounded-full text-[11.5px] font-semibold tabular-nums",
-                              warning
-                                ? "bg-warn-bg text-warn ring-1 ring-warn-border"
-                                : s.state === "current"
-                                  ? "bg-ok-bg text-ok ring-1 ring-ok-border"
-                                  : "bg-accent text-accent-foreground ring-1 ring-accent-border",
-                            )}
-                          >
-                            {i + 1}
-                          </span>
-                          {!isLast && (
-                            <span
-                              aria-hidden
-                              className="my-1.5 w-px flex-1 bg-border-subtle"
-                            />
-                          )}
-                        </div>
-                        <div
+                      <li
+                        key={i}
+                        className="group flex items-start gap-3.5 px-4 py-3.5 transition-[background-color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle/55"
+                      >
+                        <span
                           className={cn(
-                            "min-w-0 flex-1",
-                            !isLast &&
-                              "mb-4 border-b border-border-subtle/70 pb-4",
-                            isLast && "pb-1",
+                            "mt-0.5 grid size-6 shrink-0 place-items-center rounded-full border text-[12px] font-medium tabular-nums",
+                            warning
+                              ? "border-warn-border/80 bg-warn-bg text-warn"
+                              : s.state === "current"
+                                ? "border-ok-border/70 bg-ok-bg text-ok"
+                                : "border-border-subtle bg-surface-subtle text-text-secondary",
                           )}
                         >
+                          {i + 1}
+                        </span>
+                        <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                            <h4 className="text-[14.5px] leading-6 font-medium wrap-anywhere text-foreground">
+                            <h4 className="text-[15px] leading-6 font-medium wrap-anywhere text-foreground">
                               {s.action}
                             </h4>
                             <span
                               className={cn(
-                                "inline-flex items-center gap-1 text-xs",
+                                "inline-flex items-center gap-1 text-[12px]",
                                 warning
                                   ? "font-medium text-warn"
                                   : s.state === "current"
@@ -2328,7 +2126,7 @@ export function ScenariosView(p: {
                             {!isCrossKb && s.title ? (
                               <button
                                 type="button"
-                                className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-[13px] break-all text-accent-foreground hover:underline"
+                                className="group/lnk inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-[13px] break-all text-text-secondary transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                                 onClick={() =>
                                   s.refKind === "scenario"
                                     ? p.onChange(s.page, "", false)
@@ -2340,21 +2138,27 @@ export function ScenariosView(p: {
                                 }
                               >
                                 {s.refKind === "scenario" ? (
-                                  <I.Route size={14} className="shrink-0" />
+                                  <I.Route
+                                    size={14}
+                                    className="shrink-0 text-muted-foreground transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover/lnk:text-foreground"
+                                  />
                                 ) : (
-                                  <I.FileText size={14} className="shrink-0" />
+                                  <I.FileText
+                                    size={14}
+                                    className="shrink-0 text-muted-foreground transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover/lnk:text-foreground"
+                                  />
                                 )}
                                 {s.title}
                                 <I.ArrowUpRight
                                   size={13}
-                                  className="shrink-0"
+                                  className="shrink-0 text-muted-foreground transition-[color,transform,translate] duration-[140ms] ease-[var(--ease-out)] motion-reduce:transition-none [@media(hover:hover)_and_(pointer:fine)]:group-hover/lnk:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover/lnk:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover/lnk:text-foreground"
                                 />
                               </button>
                             ) : isCrossKb && stepKbId ? (
                               <button
                                 type="button"
                                 title={`${stepKbId}/${s.page}`}
-                                className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-[13px] break-all text-accent-foreground hover:underline"
+                                className="group/lnk inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-[13px] break-all text-text-secondary transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                                 onClick={() =>
                                   s.refKind === "scenario"
                                     ? openExternalScenario(stepKbId, s.page)
@@ -2364,25 +2168,25 @@ export function ScenariosView(p: {
                                 {s.refKind === "scenario" ? (
                                   <I.Route
                                     size={14}
-                                    className="shrink-0"
+                                    className="shrink-0 text-muted-foreground transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover/lnk:text-foreground"
                                     aria-hidden
                                   />
                                 ) : (
                                   <I.FileText
                                     size={14}
-                                    className="shrink-0"
+                                    className="shrink-0 text-muted-foreground transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover/lnk:text-foreground"
                                     aria-hidden
                                   />
                                 )}
                                 <span>{s.title ?? s.page}</span>
                                 <I.ArrowUpRight
                                   size={13}
-                                  className="shrink-0"
+                                  className="shrink-0 text-muted-foreground transition-[color,transform,translate] duration-[140ms] ease-[var(--ease-out)] motion-reduce:transition-none [@media(hover:hover)_and_(pointer:fine)]:group-hover/lnk:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover/lnk:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover/lnk:text-foreground"
                                   aria-hidden
                                 />
                               </button>
                             ) : (
-                              <span className="text-xs break-all text-muted-foreground">
+                              <span className="text-[12px] break-all text-muted-foreground">
                                 {s.title ? `${s.title} (${s.page})` : s.page}
                               </span>
                             )}
@@ -2391,7 +2195,8 @@ export function ScenariosView(p: {
                               active.baseline && (
                                 <Button
                                   size="xs"
-                                  variant="outline"
+                                  variant="ghost"
+                                  className="text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:group-hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground"
                                   onClick={() =>
                                     compare({
                                       page: s.page,
@@ -2411,26 +2216,26 @@ export function ScenariosView(p: {
                             s.direction ||
                             isCrossKb ||
                             (!selectedChain && s.chainId)) && (
-                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs leading-5 wrap-anywhere text-muted-foreground">
+                            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-5 wrap-anywhere text-muted-foreground">
                               {s.refKind && s.refKind !== "page" && (
-                                <Badge variant="accent">
+                                <span className="rounded-[6px] border border-border-subtle bg-surface-subtle px-1.5 py-0.5 text-[12px] font-medium text-text-secondary">
                                   {stepRefKindLabel[s.refKind]}
-                                </Badge>
+                                </span>
                               )}
                               {s.direction && (
-                                <Badge variant="secondary">
+                                <span className="font-medium text-text-secondary">
                                   {stepDirectionLabel[s.direction]}
-                                </Badge>
+                                </span>
                               )}
                               {isCrossKb && s.refKbId && (
-                                <Badge variant="outline">
+                                <span>
                                   跨库: {kbNameMap.get(s.refKbId) ?? s.refKbId}
-                                </Badge>
+                                </span>
                               )}
                               {!selectedChain && s.chainId && (
-                                <Badge variant="outline">
+                                <span className="font-mono text-[12px]">
                                   链路: {s.chainId}
-                                </Badge>
+                                </span>
                               )}
                               {s.kind && <span>{kindLabel[s.kind]}</span>}
                               {s.symbol && <code>{s.symbol}</code>}
@@ -2469,18 +2274,24 @@ export function ScenariosView(p: {
                     <h3 className="text-[15px] font-semibold text-foreground">
                       链路与核验步骤
                     </h3>
-                    <TabsList aria-label="选择业务链路" className="flex-wrap">
-                      <TabsTab value="__all__" className="tabular-nums">
+                    <TabsList
+                      aria-label="选择业务链路"
+                      className="min-h-8 flex-wrap"
+                    >
+                      <TabsTab
+                        value="__all__"
+                        className="h-[26px] py-0 tabular-nums"
+                      >
                         全部步骤 ({active.steps.length})
                       </TabsTab>
                       {activeChains.map((ch) => (
                         <TabsTab
                           key={ch.id}
                           value={ch.id}
-                          className="gap-1 data-selected:text-accent-foreground"
+                          className="h-[26px] gap-1 py-0"
                         >
                           {ch.name}
-                          <span className="text-[11px] tabular-nums opacity-80">
+                          <span className="text-[12px] tabular-nums opacity-80">
                             ({ch.steps.length})
                           </span>
                         </TabsTab>
@@ -2506,28 +2317,33 @@ export function ScenariosView(p: {
           </section>
 
           {!!active.sharedDependencies?.length && (
-            <section className="space-y-2">
-              <h3 className="border-b border-border-subtle pb-2.5 text-[15px] font-semibold text-foreground">
+            <section className="space-y-2.5">
+              <h3 className="text-[15px] font-semibold text-foreground">
                 跨场景与共享能力依赖
               </h3>
-              <div className="divide-y divide-border-subtle">
+              <div
+                className={cn(
+                  SURFACE_CARD_CLS,
+                  "divide-y divide-border-subtle",
+                )}
+              >
                 {active.sharedDependencies.map((dep) => {
                   const depKbId = dep.kbId;
                   const isCrossKb = !!depKbId && depKbId !== kb.id;
                   return (
                     <div
                       key={dep.id}
-                      className="flex flex-wrap items-start justify-between gap-2 py-3 text-[13px]"
+                      className="group flex flex-wrap items-start justify-between gap-2 px-4 py-3.5 text-[13px] transition-[background-color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle/55"
                     >
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant="accent">
+                          <Badge variant="secondary">
                             {sharedRefKindLabel[dep.kind]}
                           </Badge>
                           {!isCrossKb ? (
                             <button
                               type="button"
-                              className="cursor-pointer font-medium text-accent-foreground hover:underline"
+                              className="cursor-pointer font-medium text-foreground transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                               onClick={() =>
                                 dep.kind === "scenario"
                                   ? p.onChange(dep.page, "", false)
@@ -2540,7 +2356,7 @@ export function ScenariosView(p: {
                             <button
                               type="button"
                               title={`${depKbId}/${dep.page}`}
-                              className="inline-flex cursor-pointer items-center gap-1 font-medium text-accent-foreground hover:underline"
+                              className="group/lnk inline-flex cursor-pointer items-center gap-1 font-medium text-foreground transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                               onClick={() =>
                                 dep.kind === "scenario"
                                   ? openExternalScenario(depKbId, dep.page)
@@ -2550,7 +2366,7 @@ export function ScenariosView(p: {
                               <span>{dep.title ?? dep.page}</span>
                               <I.ArrowUpRight
                                 size={13}
-                                className="shrink-0"
+                                className="shrink-0 text-muted-foreground transition-[color,transform,translate] duration-[140ms] ease-[var(--ease-out)] motion-reduce:transition-none [@media(hover:hover)_and_(pointer:fine)]:group-hover/lnk:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover/lnk:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover/lnk:text-foreground"
                                 aria-hidden
                               />
                             </button>
@@ -2560,15 +2376,17 @@ export function ScenariosView(p: {
                             </span>
                           )}
                           {isCrossKb && dep.kbId && (
-                            <Badge variant="outline">
+                            <span className="text-[12px] text-muted-foreground">
                               跨库: {kbNameMap.get(dep.kbId) ?? dep.kbId}
-                            </Badge>
+                            </span>
                           )}
                           {dep.chainId && (
-                            <Badge variant="outline">链路: {dep.chainId}</Badge>
+                            <span className="font-mono text-[12px] text-muted-foreground">
+                              链路: {dep.chainId}
+                            </span>
                           )}
                         </div>
-                        <p className="text-xs text-muted-foreground wrap-anywhere">
+                        <p className="text-[12px] text-muted-foreground wrap-anywhere">
                           {dep.role} ·{" "}
                           <span className="font-mono">{dep.page}</span>
                         </p>
@@ -2584,11 +2402,16 @@ export function ScenariosView(p: {
           )}
 
           {!!active.claimBindings?.length && (
-            <section className="space-y-2">
-              <h3 className="border-b border-border-subtle pb-2.5 text-[15px] font-semibold text-foreground">
+            <section className="space-y-2.5">
+              <h3 className="text-[15px] font-semibold text-foreground">
                 逐断言依据绑定
               </h3>
-              <div className="divide-y divide-border-subtle">
+              <div
+                className={cn(
+                  SURFACE_CARD_CLS,
+                  "divide-y divide-border-subtle",
+                )}
+              >
                 {active.claimBindings.map((binding) => {
                   const readable = active.evidence.some(
                     (ev) =>
@@ -2597,28 +2420,28 @@ export function ScenariosView(p: {
                   return (
                     <div
                       key={binding.id}
-                      className="flex flex-wrap items-start justify-between gap-2 py-3 text-[13px]"
+                      className="group flex flex-wrap items-start justify-between gap-2 px-4 py-3.5 text-[13px] transition-[background-color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle/55"
                     >
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-xs text-muted-foreground">
+                          <span className="font-mono text-[12px] text-muted-foreground">
                             {binding.id}
                           </span>
                           <span className="font-medium text-foreground wrap-anywhere">
                             {binding.statement}
                           </span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground wrap-anywhere">
+                        <div className="flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground wrap-anywhere">
                           <code className="font-mono">{binding.resource}</code>
                           {binding.chainId && (
-                            <Badge variant="outline">
+                            <span className="font-mono text-[12px] text-muted-foreground">
                               链路: {binding.chainId}
-                            </Badge>
+                            </span>
                           )}
                           {binding.environment && (
-                            <Badge variant="outline">
+                            <span className="font-mono text-[12px] text-muted-foreground">
                               {binding.environment}
-                            </Badge>
+                            </span>
                           )}
                           {binding.revision && (
                             <span className="font-mono">
@@ -2639,9 +2462,9 @@ export function ScenariosView(p: {
                         </Badge>
                         {readable && (
                           <Button
-                            variant="outline"
+                            variant="ghost"
                             size="xs"
-                            className="border-accent-border bg-accent/45 text-accent-foreground hover:border-accent-border hover:bg-accent hover:text-accent-foreground"
+                            className="text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:group-hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-active [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
                             onClick={() =>
                               read({
                                 page: active.path,
@@ -2661,96 +2484,121 @@ export function ScenariosView(p: {
           )}
 
           {!!active.repoBaselines?.length && (
-            <section className="space-y-2">
-              <h3 className="border-b border-border-subtle pb-2.5 text-[15px] font-semibold text-foreground">
-                多仓库基线快照
-              </h3>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {active.repoBaselines.map((baseline, idx) => (
-                  <div
-                    key={idx}
-                    className="space-y-1.5 rounded-[10px] border border-border-subtle bg-surface-subtle/60 px-3.5 py-2.5 text-xs"
-                  >
-                    <div className="font-mono font-semibold text-foreground wrap-anywhere">
-                      {baseline.repository}
+            <section>
+              <Collapsible className={SURFACE_CARD_CLS}>
+                <CollapsibleTrigger className="group justify-between px-4 py-3 text-[13px] font-medium text-foreground">
+                  <span className="inline-flex items-center gap-2">
+                    <span>多仓库基线快照</span>
+                    <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[12px] font-normal tabular-nums text-muted-foreground">
+                      {active.repoBaselines.length}
+                    </span>
+                  </span>
+                  <I.ChevronDown
+                    size={14}
+                    aria-hidden
+                    className="shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] group-data-open:rotate-180 motion-reduce:transition-none"
+                  />
+                </CollapsibleTrigger>
+                <CollapsiblePanel className="divide-y divide-border-subtle p-0">
+                  {active.repoBaselines.map((baseline, idx) => (
+                    <div
+                      key={idx}
+                      className="space-y-1.5 px-4 py-3 text-[12px]"
+                    >
+                      <div className="font-mono font-semibold text-foreground wrap-anywhere">
+                        {baseline.repository}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[12px] tabular-nums text-muted-foreground">
+                        {baseline.branch && (
+                          <span>分支: {baseline.branch}</span>
+                        )}
+                        <span className="rounded-[6px] border border-border-subtle bg-surface-subtle px-1.5 py-0.5 text-text-secondary">
+                          Commit: {baseline.commitSha.slice(0, 12)}
+                        </span>
+                        {baseline.environment && (
+                          <span>{baseline.environment}</span>
+                        )}
+                        {baseline.configUnit && (
+                          <span className="rounded-[6px] border border-border-subtle bg-surface-subtle px-1.5 py-0.5 text-text-secondary">
+                            {baseline.configUnit}
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums text-muted-foreground">
-                      {baseline.branch && <span>分支: {baseline.branch}</span>}
-                      <span className="rounded-[5px] bg-surface px-1.5 py-0.5 text-text-secondary">
-                        Commit: {baseline.commitSha.slice(0, 12)}
-                      </span>
-                      {baseline.environment && (
-                        <Badge variant="outline">{baseline.environment}</Badge>
-                      )}
-                      {baseline.configUnit && (
-                        <Badge variant="secondary">{baseline.configUnit}</Badge>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </CollapsiblePanel>
+              </Collapsible>
             </section>
           )}
 
           {!!active.evidence.length && (
-            <section>
-              <h3 className="border-b border-border-subtle pb-3 text-[15px] font-semibold text-foreground">
+            <section className="space-y-2.5">
+              <h3 className="text-[15px] font-semibold text-foreground">
                 原始依据
               </h3>
-              {active.evidence.map((entry, i) => (
-                <div
-                  key={i}
-                  className="flex flex-wrap items-center gap-2 border-b border-border-subtle py-3 text-[13px]"
-                >
-                  <div className="min-w-0 flex-1 basis-48">
-                    <div className="font-medium wrap-anywhere text-foreground">
-                      {entry.title ?? entry.resource}
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs wrap-anywhere text-muted-foreground">
-                      <span>{evidenceOrigin(entry.resource)}</span>
-                      {entry.title && <span>{entry.resource}</span>}
-                      {entry.state === "changed" && (
-                        <span title={entry.version}>
-                          版本 {(entry.revision ?? entry.version)?.slice(0, 12)}{" "}
-                          →
-                        </span>
-                      )}
-                      {entry.currentVersion && (
-                        <span
-                          title={entry.currentRevision ?? entry.currentVersion}
-                        >
-                          版本{" "}
-                          {(
-                            entry.currentRevision ?? entry.currentVersion
-                          ).slice(0, 12)}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <span
-                    className={cn(
-                      "text-xs",
-                      ["changed", "missing", "unlinked"].includes(entry.state)
-                        ? "font-medium text-warn"
-                        : "text-muted-foreground",
-                    )}
+              <div
+                className={cn(
+                  SURFACE_CARD_CLS,
+                  "divide-y divide-border-subtle",
+                )}
+              >
+                {active.evidence.map((entry, i) => (
+                  <div
+                    key={i}
+                    className="group flex flex-wrap items-center gap-2 px-4 py-3.5 text-[13px] transition-[background-color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle/55"
                   >
-                    {sourceLabels[entry.state]}
-                  </span>
-                  {entry.currentVersion && (
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      className="border-accent-border bg-accent/45 text-accent-foreground hover:border-accent-border hover:bg-accent hover:text-accent-foreground"
-                      onClick={() =>
-                        read({ page: active.path, resource: entry.resource })
-                      }
+                    <div className="min-w-0 flex-1 basis-48">
+                      <div className="font-medium wrap-anywhere text-foreground">
+                        {entry.title ?? entry.resource}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] wrap-anywhere text-muted-foreground">
+                        <span>{evidenceOrigin(entry.resource)}</span>
+                        {entry.title && <span>{entry.resource}</span>}
+                        {entry.state === "changed" && (
+                          <span title={entry.version}>
+                            版本{" "}
+                            {(entry.revision ?? entry.version)?.slice(0, 12)} →
+                          </span>
+                        )}
+                        {entry.currentVersion && (
+                          <span
+                            title={
+                              entry.currentRevision ?? entry.currentVersion
+                            }
+                          >
+                            版本{" "}
+                            {(
+                              entry.currentRevision ?? entry.currentVersion
+                            ).slice(0, 12)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <span
+                      className={cn(
+                        "text-[12px]",
+                        ["changed", "missing", "unlinked"].includes(entry.state)
+                          ? "font-medium text-warn"
+                          : "text-muted-foreground",
+                      )}
                     >
-                      查看原文
-                    </Button>
-                  )}
-                </div>
-              ))}
+                      {sourceLabels[entry.state]}
+                    </span>
+                    {entry.currentVersion && (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:group-hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-active [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
+                        onClick={() =>
+                          read({ page: active.path, resource: entry.resource })
+                        }
+                      >
+                        查看原文
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
             </section>
           )}
           {active.evidence.some((entry) => entry.state === "unlinked") && (
@@ -2767,58 +2615,9 @@ export function ScenariosView(p: {
               )}
             </p>
           )}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-4">
-            <span className="text-[13px] text-muted-foreground">
-              {active.state === "ready"
-                ? "用本地智能体按步骤查阅"
-                : "本场景不在现行检索范围内"}
-            </span>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  copy(
-                    `okfkb context --kb ${kb.id} --scenario ${shellArg(active.path)}${selectedChain ? ` --chain ${shellArg(selectedChain.id)}` : ""}${active.research?.environment ? ` --environment ${shellArg(active.research.environment)}` : ""}${active.state === "ready" ? " --trust current" : ""}`,
-                  )
-                }
-              >
-                <I.Terminal size={14} />
-                复制 CLI 命令
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  copy(
-                    JSON.stringify(
-                      {
-                        name: "kb_context",
-                        arguments: {
-                          kbId: kb.id,
-                          scenario: active.path,
-                          ...(selectedChain ? { chain: selectedChain.id } : {}),
-                          ...(active.research?.environment
-                            ? { environment: active.research.environment }
-                            : {}),
-                          includeShared: true,
-                          trust: active.state === "ready" ? "current" : "all",
-                        },
-                      },
-                      null,
-                      2,
-                    ),
-                  )
-                }
-              >
-                <I.Copy size={14} />
-                复制 MCP 调用
-              </Button>
-            </div>
-          </div>
           {miniGraphNode && (
-            <Collapsible className="@min-[1040px]/scenes:hidden">
-              <CollapsibleTrigger className="group justify-between py-2 text-[12.5px] font-medium">
+            <Collapsible className="@min-[920px]/scenes:hidden">
+              <CollapsibleTrigger className="group justify-between py-2 text-[13px] font-medium">
                 <span className="inline-flex items-center gap-1.5">
                   <I.Network
                     size={13}
@@ -2826,7 +2625,7 @@ export function ScenariosView(p: {
                     aria-hidden
                   />
                   <span>关联业务图谱</span>
-                  <span className="font-mono text-[11.5px] tabular-nums text-muted-foreground">
+                  <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                     {uniqueMiniNeighborCount}
                   </span>
                 </span>
@@ -2836,18 +2635,17 @@ export function ScenariosView(p: {
                   className="shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] group-data-open:rotate-180 motion-reduce:transition-none"
                 />
               </CollapsibleTrigger>
-              <CollapsiblePanel className="border-t border-border-subtle bg-transparent p-2">
+              <CollapsiblePanel className="border-t border-border-subtle bg-transparent px-0 pt-3 pb-1">
                 {miniGraphNode}
               </CollapsiblePanel>
             </Collapsible>
           )}
         </div>
-        <aside
-          aria-hidden={!miniGraphNode || undefined}
-          className="sticky top-6 hidden w-[264px] shrink-0 @min-[1040px]/scenes:block"
-        >
-          {miniGraphNode}
-        </aside>
+        {miniGraphNode && (
+          <aside className="sticky top-6 hidden w-[256px] shrink-0 @min-[920px]/scenes:block">
+            {miniGraphNode}
+          </aside>
+        )}
       </div>
     </div>
   );
@@ -2855,11 +2653,28 @@ export function ScenariosView(p: {
   if (accessDenied) {
     return (
       <PageShell>
-        <PageHeader
-          title="业务场景"
-          icon={<I.Route size={17} />}
-          meta={kb.name}
-        />
+        <header className="@container/navigation apple-glass flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border-subtle/70 px-6">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[12px] text-muted-foreground">
+            <I.Route
+              size={13}
+              className="shrink-0 text-muted-foreground/80"
+              aria-hidden
+            />
+            <h1 className="m-0 shrink-0 text-[12px] font-medium text-foreground">
+              业务场景
+            </h1>
+            {kb.name && (
+              <>
+                <I.ChevronRight
+                  size={12}
+                  className="shrink-0 text-border-strong"
+                  aria-hidden
+                />
+                <span className="truncate">{kb.name}</span>
+              </>
+            )}
+          </div>
+        </header>
         <PageState
           title="没有访问权限"
           description="当前账号没有查看此知识库业务场景的权限，请联系工作区管理员或重试。"
@@ -2879,84 +2694,195 @@ export function ScenariosView(p: {
     !all.length &&
     !domains.length &&
     !catalog?.invalid.length;
+  const hasDetailHeading = Boolean(
+    !loading && !failed && (detail || domainDetail),
+  );
+  const topDomainTitle = hasDetailHeading
+    ? (active?.domain ?? selectedDomain?.title)
+    : undefined;
+  const copyCli = () => {
+    if (!active) return;
+    copy(
+      `okfkb context --kb ${kb.id} --scenario ${shellArg(active.path)}${selectedChain ? ` --chain ${shellArg(selectedChain.id)}` : ""}${active.research?.environment ? ` --environment ${shellArg(active.research.environment)}` : ""}${active.state === "ready" ? " --trust current" : ""}`,
+    );
+  };
+  const copyMcp = () => {
+    if (!active) return;
+    copy(
+      JSON.stringify(
+        {
+          name: "kb_context",
+          arguments: {
+            kbId: kb.id,
+            scenario: active.path,
+            ...(selectedChain ? { chain: selectedChain.id } : {}),
+            ...(active.research?.environment
+              ? { environment: active.research.environment }
+              : {}),
+            includeShared: true,
+            trust: active.state === "ready" ? "current" : "all",
+          },
+        },
+        null,
+        2,
+      ),
+    );
+  };
 
   return (
     <PageShell>
-      <PageHeader
-        title="业务场景"
-        icon={<I.Route size={17} />}
-        actions={
-          all.length ? (
+      <header className="@container/navigation apple-glass flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border-subtle/70 px-6">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[12px] text-muted-foreground">
+          <I.Route
+            size={13}
+            className="shrink-0 text-muted-foreground/80"
+            aria-hidden
+          />
+          {hasDetailHeading ? (
+            <span className="shrink-0 whitespace-nowrap text-[12px] text-muted-foreground">
+              业务场景
+            </span>
+          ) : (
+            <h1 className="m-0 shrink-0 whitespace-nowrap text-[12px] font-medium text-foreground">
+              业务场景
+            </h1>
+          )}
+          {topDomainTitle && (
             <>
-              <Button
-                aria-label="全量自查"
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  p.onOpenAudit ? p.onOpenAudit() : p.onView("audits")
-                }
-              >
-                <I.ShieldAlert size={15} />
-                <span className="@max-[490px]/navigation:hidden">全量自查</span>
-                <span className="hidden @max-[490px]/navigation:inline">
-                  自查
+              <I.ChevronRight
+                size={12}
+                className="shrink-0 text-border-strong"
+                aria-hidden
+              />
+              {active && domainMap.has(active.domainPath) ? (
+                <button
+                  type="button"
+                  onClick={() => p.onChange(active.domainPath, "", false)}
+                  className="min-w-0 cursor-pointer truncate text-[12px] font-medium text-foreground transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
+                >
+                  {topDomainTitle}
+                </button>
+              ) : (
+                <span className="min-w-0 truncate text-[12px] font-medium text-foreground">
+                  {topDomainTitle}
                 </span>
-              </Button>
-              <Button
-                aria-label="变更影响"
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  p.onOpenGraphImpact
-                    ? p.onOpenGraphImpact({
-                        target: active?.path,
-                        targetKind: active ? "scenario" : undefined,
-                      })
-                    : p.onView("graph")
-                }
-              >
-                <I.GitCompare size={15} />
-                <span className="@max-[490px]/navigation:hidden">变更影响</span>
-                <span className="hidden @max-[490px]/navigation:inline">
-                  影响
-                </span>
-              </Button>
-              <Button
-                aria-label="任务评测"
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  p.onOpenEvals ? p.onOpenEvals() : p.onView("evals")
-                }
-              >
-                <I.ListChecks size={15} />
-                <span className="@max-[490px]/navigation:hidden">任务评测</span>
-                <span className="hidden @max-[490px]/navigation:inline">
-                  评测
-                </span>
-              </Button>
+              )}
             </>
-          ) : isEmptyCatalog ? (
+          )}
+        </div>
+        {all.length ? (
+          <div className="flex shrink-0 items-center gap-0.5">
             <Button
+              aria-label="全量自查"
+              size="xs"
               variant="ghost"
-              size="icon-sm"
-              aria-label="刷新场景"
-              disabled={catalogQuery.isFetching}
-              onClick={refresh}
+              className="h-7 shrink-0 gap-1.5 px-2 text-[12px] font-medium text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
+              onClick={() =>
+                p.onOpenAudit ? p.onOpenAudit() : p.onView("audits")
+              }
             >
-              <I.RefreshCw size={14} />
+              <I.ShieldAlert size={13} />
+              <span className="@max-[560px]/navigation:hidden">全量自查</span>
+              <span className="hidden @max-[560px]/navigation:inline">
+                自查
+              </span>
             </Button>
-          ) : undefined
-        }
-      />
+            <Button
+              aria-label="变更影响"
+              size="xs"
+              variant="ghost"
+              className="h-7 shrink-0 gap-1.5 px-2 text-[12px] font-medium text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
+              onClick={() =>
+                p.onOpenGraphImpact
+                  ? p.onOpenGraphImpact({
+                      target: active?.path,
+                      targetKind: active ? "scenario" : undefined,
+                    })
+                  : p.onView("graph")
+              }
+            >
+              <I.GitCompare size={13} />
+              <span className="@max-[560px]/navigation:hidden">变更影响</span>
+              <span className="hidden @max-[560px]/navigation:inline">
+                影响
+              </span>
+            </Button>
+            <Button
+              aria-label="任务评测"
+              size="xs"
+              variant="ghost"
+              className="h-7 shrink-0 gap-1.5 px-2 text-[12px] font-medium text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
+              onClick={() =>
+                p.onOpenEvals ? p.onOpenEvals() : p.onView("evals")
+              }
+            >
+              <I.ListChecks size={13} />
+              <span className="@max-[560px]/navigation:hidden">任务评测</span>
+              <span className="hidden @max-[560px]/navigation:inline">
+                评测
+              </span>
+            </Button>
+            <Button
+              aria-label="核验台账"
+              size="xs"
+              variant="ghost"
+              className="h-7 shrink-0 gap-1.5 px-2 text-[12px] font-medium text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
+              onClick={() =>
+                p.onOpenLedgers
+                  ? p.onOpenLedgers(active?.path)
+                  : p.onView("ledgers")
+              }
+            >
+              <I.ClipboardCheck size={13} aria-hidden />
+              <span className="@max-[560px]/navigation:hidden">核验台账</span>
+              <span className="hidden @max-[560px]/navigation:inline">
+                台账
+              </span>
+            </Button>
+            {active && (
+              <>
+                <span
+                  aria-hidden
+                  className="mx-1 h-3.5 w-px shrink-0 bg-border-subtle"
+                />
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    aria-label="更多操作"
+                    className="size-7 text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
+                  >
+                    <I.MoreHorizontal size={14} aria-hidden />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent>
+                    <DropdownMenuItem onSelect={copyCli}>
+                      <I.Terminal size={13} aria-hidden />
+                      复制 CLI 命令
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={copyMcp}>
+                      <I.Copy size={13} aria-hidden />
+                      复制 MCP 调用
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </>
+            )}
+          </div>
+        ) : isEmptyCatalog ? (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="刷新场景"
+            disabled={catalogQuery.isFetching}
+            onClick={refresh}
+          >
+            <I.RefreshCw size={14} />
+          </Button>
+        ) : null}
+      </header>
       {loading ? (
         <PageLoading />
       ) : (
         failed || (
-          <div
-            ref={setScenesEl}
-            className="flex min-h-0 min-w-0 flex-1 flex-col"
-          >
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {catalogRefreshWarning && (
               <RefreshWarning
                 className="shrink-0 rounded-none border-x-0 border-t-0"
@@ -2971,7 +2897,7 @@ export function ScenariosView(p: {
               <PageState
                 title="还没有业务场景"
                 icon={<I.Route size={20} />}
-                description="业务域与场景由 CLI / MCP 自动同步接入并编纂生成。你可以先查阅 OKF 文档、查看同步连接状态，或提交知识需求。"
+                description="业务域与场景由 CLI / MCP 自动同步接入并编纂生成。你可以先查阅源文档、查看同步连接状态，或提交知识需求。"
               >
                 <Button
                   variant="outline"
@@ -2993,14 +2919,8 @@ export function ScenariosView(p: {
               </PageState>
             ) : (
               <div className="@container/scenes flex min-h-0 min-w-0 flex-1">
-                {mainIndex}
                 {detail || domainDetail || (
                   <PageState
-                    className={
-                      !hasExplicitSelection
-                        ? "@max-[780px]/scenes:hidden"
-                        : undefined
-                    }
                     title={
                       missingFromCatalog
                         ? "未在业务场景目录中找到该文档"
@@ -3010,7 +2930,7 @@ export function ScenariosView(p: {
                     }
                     description={
                       missingFromCatalog
-                        ? "该路径可能是普通 OKF 文档、格式尚未通过校验，或已被移除。"
+                        ? "该路径可能是普通源文档、格式尚未通过校验，或已被移除。"
                         : "调整筛选条件或从左侧重新选择。"
                     }
                   >
@@ -3021,17 +2941,6 @@ export function ScenariosView(p: {
                         onClick={() => p.onOpenPage(p.page!)}
                       >
                         在 Wiki 中打开此文档
-                      </Button>
-                    )}
-                    {hasExplicitSelection && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="@min-[780px]/scenes:hidden"
-                        onClick={() => go()}
-                      >
-                        <I.ChevronLeft size={15} />
-                        返回场景列表
                       </Button>
                     )}
                   </PageState>
@@ -3057,146 +2966,161 @@ export function ScenariosView(p: {
           close={() => read(undefined)}
         />
       )}
-      {panel?.kind === "publish-domain" && (
-        <Q.Modal
-          open
-          busy={!!busy}
-          title="发布业务域"
-          desc={`确认「${panel.title}」的业务边界与维护人。发布后，场景可以引用这版业务域。`}
-          closeLabel="关闭发布"
-          onClose={onClose}
-        >
-          {showStaleWarning && (
-            <p
-              role="alert"
-              className="flex items-start gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-[13px] leading-relaxed text-warn"
-            >
-              <I.AlertCircle size={15} className="mt-0.5 shrink-0" />
-              <span>{STALE_CONFIRM_WARNING}</span>
-            </p>
-          )}
-          {error && error !== STALE_CONFIRM_WARNING && (
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
-          )}
-          <div className="flex justify-end gap-2">
-            <Button size="sm" variant="ghost" onClick={onClose}>
-              取消
-            </Button>
-            <Button
-              size="sm"
-              disabled={!!busy || showStaleWarning}
-              data-agent-confirm={`核验并发布业务域「${panel.title}」`}
-              onClick={() => {
-                const snapshot = panel;
-                void run(
-                  "domain",
-                  async () => {
-                    if (hasLiveSnapshotDrift(snapshot)) {
-                      report(STALE_CONFIRM_WARNING);
-                      return;
-                    }
-                    await api.verifyPage(config, kb.id, {
-                      page: snapshot.path,
-                      publish: true,
-                      expectedVersionHash: snapshot.versionHash,
-                    });
-                    p.onNotify("业务域已发布", "success");
-                    await change(snapshot.path);
-                  },
-                  "业务域发布失败",
-                );
-              }}
-            >
-              确认发布
-            </Button>
-          </div>
-        </Q.Modal>
-      )}
-      {panel?.kind === "verify" && (
-        <Q.Modal
-          open
-          busy={!!busy}
-          title={panel.publish ? "核验并发布场景" : "重新核验场景"}
-          desc="确认已逐项核对业务规则与关联文档。系统将记录你的身份和本次核验的文档版本。"
-          closeLabel="关闭核验"
-          onClose={onClose}
-        >
-          <p className="text-sm font-medium wrap-anywhere">
-            {panel.title} · {panel.stepCount} 个步骤
+      <Q.Modal
+        open={panel?.kind === "publish-domain"}
+        busy={!!busy}
+        title="发布业务域"
+        desc={
+          publishPanel
+            ? `确认「${publishPanel.title}」的业务边界与维护人。发布后，场景可以引用这版业务域。`
+            : undefined
+        }
+        closeLabel="关闭发布"
+        onClose={onClose}
+      >
+        {showStaleWarning && (
+          <p
+            role="alert"
+            className="flex items-start gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-[13px] leading-relaxed text-warn"
+          >
+            <I.AlertCircle size={15} className="mt-0.5 shrink-0" />
+            <span>{STALE_CONFIRM_WARNING}</span>
           </p>
-          <label className="flex flex-col gap-1 text-[13px]">
-            下次复核日期{!panel.expired && "（选填）"}
-            <Input
-              type="date"
-              aria-label="下次复核日期"
-              value={date}
-              onValueChange={setDate}
-            />
-          </label>
-          {showStaleWarning && (
-            <p
-              role="alert"
-              className="flex items-start gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-[13px] leading-relaxed text-warn"
-            >
-              <I.AlertCircle size={15} className="mt-0.5 shrink-0" />
-              <span>{STALE_CONFIRM_WARNING}</span>
-            </p>
-          )}
-          {error && error !== STALE_CONFIRM_WARNING && (
-            <p role="alert" className="text-[13px] text-destructive">
-              {error}
-            </p>
-          )}
-          <div className="flex justify-end gap-2">
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={onClose}
-              disabled={!!busy}
-            >
-              取消
-            </Button>
-            <Button
-              size="sm"
-              disabled={!!busy || showStaleWarning || (!date && panel.expired)}
-              data-agent-confirm={
-                panel.publish
-                  ? `核验并发布业务场景「${panel.title}」`
-                  : `重新核验业务场景「${panel.title}」`
-              }
-              onClick={() => {
-                const snapshot = panel;
-                void run(
-                  "verify",
-                  async () => {
-                    if (hasLiveSnapshotDrift(snapshot)) {
-                      report(STALE_CONFIRM_WARNING);
-                      return;
-                    }
-                    await api.verifyPage(config, kb.id, {
-                      page: snapshot.path,
-                      publish: snapshot.publish || undefined,
-                      expectedVersionHash: snapshot.versionHash,
-                      expectedDependencies: snapshot.dependencyHashes,
-                      staleAfter: date || undefined,
-                    });
-                    p.onNotify(
-                      snapshot.publish ? "已核验并发布场景" : "场景核验已更新",
-                      "success",
-                    );
-                    await change(snapshot.path);
-                  },
-                  "核验失败，请重新检查当前版本",
-                );
-              }}
-            >
-              {busy ? "正在核验…" : panel.publish ? "确认发布" : "确认核验"}
-            </Button>
-          </div>
-        </Q.Modal>
-      )}
+        )}
+        {error && error !== STALE_CONFIRM_WARNING && (
+          <p role="alert" className="text-[13px] text-destructive">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2 border-t border-border-subtle pt-4">
+          <Button size="sm" variant="ghost" onClick={onClose} disabled={!!busy}>
+            取消
+          </Button>
+          <Button
+            size="sm"
+            disabled={!!busy || showStaleWarning}
+            data-agent-confirm={
+              publishPanel
+                ? `核验并发布业务域「${publishPanel.title}」`
+                : undefined
+            }
+            onClick={() => {
+              if (panel?.kind !== "publish-domain") return;
+              const snapshot = panel;
+              void run(
+                "domain",
+                async () => {
+                  if (hasLiveSnapshotDrift(snapshot)) {
+                    report(STALE_CONFIRM_WARNING);
+                    return;
+                  }
+                  await api.verifyPage(config, kb.id, {
+                    page: snapshot.path,
+                    publish: true,
+                    expectedVersionHash: snapshot.versionHash,
+                  });
+                  p.onNotify("业务域已发布", "success");
+                  await change(snapshot.path);
+                },
+                "业务域发布失败",
+              );
+            }}
+          >
+            确认发布
+          </Button>
+        </div>
+      </Q.Modal>
+      <Q.Modal
+        open={panel?.kind === "verify"}
+        busy={!!busy}
+        title={verifyPanel?.publish ? "核验并发布场景" : "重新核验场景"}
+        desc="确认已逐项核对业务规则与关联文档。系统将记录你的身份和本次核验的文档版本。"
+        closeLabel="关闭核验"
+        onClose={onClose}
+      >
+        {verifyPanel && (
+          <p className="text-[13px] font-medium wrap-anywhere">
+            {verifyPanel.title} · {verifyPanel.stepCount} 个步骤
+          </p>
+        )}
+        <label className="flex flex-col gap-1 text-[13px]">
+          下次复核日期{!verifyPanel?.expired && "（选填）"}
+          <Input
+            type="date"
+            aria-label="下次复核日期"
+            autoFocus
+            data-autofocus=""
+            value={date}
+            onValueChange={setDate}
+          />
+        </label>
+        {showStaleWarning && (
+          <p
+            role="alert"
+            className="flex items-start gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-[13px] leading-relaxed text-warn"
+          >
+            <I.AlertCircle size={15} className="mt-0.5 shrink-0" />
+            <span>{STALE_CONFIRM_WARNING}</span>
+          </p>
+        )}
+        {error && error !== STALE_CONFIRM_WARNING && (
+          <p role="alert" className="text-[13px] text-destructive">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2 border-t border-border-subtle pt-4">
+          <Button size="sm" variant="ghost" onClick={onClose} disabled={!!busy}>
+            取消
+          </Button>
+          <Button
+            size="sm"
+            disabled={
+              !!busy ||
+              showStaleWarning ||
+              (!date && Boolean(verifyPanel?.expired))
+            }
+            data-agent-confirm={
+              verifyPanel
+                ? verifyPanel.publish
+                  ? `核验并发布业务场景「${verifyPanel.title}」`
+                  : `重新核验业务场景「${verifyPanel.title}」`
+                : undefined
+            }
+            onClick={() => {
+              if (panel?.kind !== "verify") return;
+              const snapshot = panel;
+              void run(
+                "verify",
+                async () => {
+                  if (hasLiveSnapshotDrift(snapshot)) {
+                    report(STALE_CONFIRM_WARNING);
+                    return;
+                  }
+                  await api.verifyPage(config, kb.id, {
+                    page: snapshot.path,
+                    publish: snapshot.publish || undefined,
+                    expectedVersionHash: snapshot.versionHash,
+                    expectedDependencies: snapshot.dependencyHashes,
+                    staleAfter: date || undefined,
+                  });
+                  p.onNotify(
+                    snapshot.publish ? "已核验并发布场景" : "场景核验已更新",
+                    "success",
+                  );
+                  await change(snapshot.path);
+                },
+                "核验失败，请重新检查当前版本",
+              );
+            }}
+          >
+            {busy
+              ? "正在核验…"
+              : verifyPanel?.publish
+                ? "确认发布"
+                : "确认核验"}
+          </Button>
+        </div>
+      </Q.Modal>
     </PageShell>
   );
 }

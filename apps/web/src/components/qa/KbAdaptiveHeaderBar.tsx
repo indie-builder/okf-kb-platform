@@ -13,7 +13,7 @@ import {
 import { copyText, type NotifyFn } from "./qa-helpers";
 
 const CROSS =
-  "h-7 gap-1 rounded-[7px] px-2 text-xs font-medium text-muted-foreground hover:bg-surface-hover hover:text-foreground";
+  "h-7 gap-1 rounded-[7px] px-2 text-[12px] font-medium text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground";
 
 export function KbAdaptiveHeaderBar(p: {
   workspaceId: string;
@@ -22,7 +22,6 @@ export function KbAdaptiveHeaderBar(p: {
   hasMessages: boolean;
   isBusy: boolean;
   canShare: boolean;
-  isMobile: boolean;
   sidebarCollapsed: boolean;
   inspectorOpen: boolean;
   citationCount: number;
@@ -31,7 +30,6 @@ export function KbAdaptiveHeaderBar(p: {
   onCreateShare: () => Promise<string | null>;
   onRevokeShare: () => Promise<void> | void;
   onToggleSidebar: () => void;
-  onOpenSessionsSheet: () => void;
   onToggleInspector: () => void;
   onExpandToCrossKb?: (kbId: string) => void;
   onNotify: NotifyFn;
@@ -71,27 +69,19 @@ export function KbAdaptiveHeaderBar(p: {
     } else p.onNotify("复制失败，请手动复制链接", "error");
   };
 
-  const navLbl = p.isMobile
-    ? "打开会话列表"
-    : p.sidebarCollapsed
-      ? "展开会话列表"
-      : "收起会话列表";
+  const navLbl = p.sidebarCollapsed ? "展开会话列表" : "收起会话列表";
   const title =
-    p.activeSession?.title || (p.lockedKbId ? "库内问答" : "跨库问答");
+    p.activeSession?.title || (p.lockedKbId ? "库内问答" : "知识问答");
+  const hideEmptyTitle = !p.activeSession && !p.hasMessages && !p.lockedKbId;
 
   return (
     <>
-      <header className="flex min-h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface px-4">
+      <header className="flex min-h-[48px] shrink-0 items-center justify-between gap-3 border-b border-border-subtle/70 bg-surface px-4">
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          {iconBtn(
-            I.PanelLeft,
-            navLbl,
-            p.isMobile ? p.onOpenSessionsSheet : p.onToggleSidebar,
-            16,
-          )}
+          {iconBtn(I.PanelLeft, navLbl, p.onToggleSidebar, 16)}
           <h1
             title={title}
-            className={`m-0 min-w-0 flex-1 truncate tracking-normal text-foreground ${p.activeSession ? "text-[14px] font-medium" : "text-[15px] font-semibold"}`}
+            className={`m-0 min-w-0 flex-1 truncate tracking-normal text-foreground ${hideEmptyTitle ? "sr-only" : p.activeSession ? "text-[13px] font-medium" : "text-[15px] font-semibold"}`}
           >
             {title}
           </h1>
@@ -108,7 +98,7 @@ export function KbAdaptiveHeaderBar(p: {
               <I.ArrowUpRight size={12.5} aria-hidden />
             </Button>
           )}
-          {(p.sidebarCollapsed || p.isMobile) &&
+          {p.sidebarCollapsed &&
             iconBtn(
               I.MessageSquarePlus,
               "新建会话",
@@ -131,7 +121,7 @@ export function KbAdaptiveHeaderBar(p: {
               "end",
               <DropdownMenuTrigger
                 aria-label="更多会话操作"
-                className="size-7 rounded-[7px] text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+                className="size-7 rounded-[7px] text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
               >
                 <I.MoreHorizontal size={15} aria-hidden />
               </DropdownMenuTrigger>,
@@ -142,7 +132,7 @@ export function KbAdaptiveHeaderBar(p: {
               p.citationCount,
               p.onToggleInspector,
               "切换右侧证据与溯源面板",
-              "h-7 rounded-[7px] px-2.5 text-xs font-medium",
+              "h-7 rounded-[7px] px-2.5 text-[12px] font-medium",
             )}
         </div>
       </header>
@@ -158,7 +148,7 @@ export function KbAdaptiveHeaderBar(p: {
             <div className="flex items-center gap-1.5 rounded-[8px] border border-border-subtle bg-surface-subtle/70 px-2.5 py-1.5">
               <code
                 title={shareUrl}
-                className="min-w-0 flex-1 truncate font-mono text-xs text-text-secondary"
+                className="min-w-0 flex-1 truncate font-mono text-[12px] text-text-secondary"
               >
                 {shareUrl}
               </code>
@@ -180,7 +170,7 @@ export function KbAdaptiveHeaderBar(p: {
               <Button
                 variant="outline"
                 size="xs"
-                className="border-err-border text-err hover:bg-err-bg"
+                className="border-err-border text-err [@media(hover:hover)_and_(pointer:fine)]:hover:bg-err-bg"
                 onClick={() => setConfirmRevoke(true)}
               >
                 <I.Unlink2 size={12} aria-hidden />

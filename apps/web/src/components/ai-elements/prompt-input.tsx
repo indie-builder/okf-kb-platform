@@ -63,7 +63,7 @@ export const PromptInput = ({
       onSubmit={handleSubmit}
       {...props}
     >
-      <InputGroup className="overflow-hidden rounded-[14px] bg-surface shadow-[var(--shadow-card)] transition-[border-color,box-shadow] duration-[160ms] ease-[var(--ease-out)] focus-within:border-[var(--ring)] focus-within:shadow-[0_0_0_3px_rgba(37,99,235,0.10)] has-[[data-slot=input-group-control]:focus]:border-[var(--ring)] has-[[data-slot=input-group-control]:focus]:shadow-[0_0_0_3px_rgba(37,99,235,0.10)] has-[[data-input-group-control]:focus]:border-[var(--ring)] has-[[data-input-group-control]:focus]:shadow-[0_0_0_3px_rgba(37,99,235,0.10)]">
+      <InputGroup className="overflow-hidden rounded-[14px] border border-[var(--border-control)] bg-surface shadow-[0_2px_10px_rgba(15,39,92,0.055)] transition-[border-color,box-shadow] duration-[160ms] ease-[var(--ease-out)] focus-within:border-[var(--ring)] focus-within:shadow-[0_4px_16px_rgba(37,111,232,0.12),0_0_0_3px_rgba(55,130,255,0.12)] has-[[data-slot=input-group-control]:focus]:border-[var(--ring)] has-[[data-slot=input-group-control]:focus]:shadow-[0_4px_16px_rgba(37,111,232,0.12),0_0_0_3px_rgba(55,130,255,0.12)] has-[[data-input-group-control]:focus]:border-[var(--ring)] has-[[data-input-group-control]:focus]:shadow-[0_4px_16px_rgba(37,111,232,0.12),0_0_0_3px_rgba(55,130,255,0.12)]">
         {children}
       </InputGroup>
     </form>

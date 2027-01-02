@@ -38,7 +38,7 @@ export const TabsList = ({
     <UiTabsIndicator
       className={
         variant === "underline"
-          ? "after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[var(--brand-blue)]"
+          ? "after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[var(--primary)]"
           : "rounded-[6px] bg-surface shadow-[var(--shadow-pill)]"
       }
     />
@@ -54,8 +54,8 @@ export const TabsTab = ({
   <UiTabsTab
     className={cn(
       variant === "underline"
-        ? "relative z-[1] inline-flex h-full cursor-pointer select-none touch-manipulation items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-3 text-[13px] font-medium text-muted-foreground outline-none transition-[color,box-shadow] duration-[160ms] ease-[var(--ease-out)] hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] data-selected:text-accent-foreground"
-        : "relative z-[1] inline-flex cursor-pointer select-none touch-manipulation items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 py-1 text-xs font-medium text-muted-foreground outline-none transition-[transform,scale,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] data-selected:text-foreground data-disabled:active:scale-100",
+        ? "relative z-[1] inline-flex h-full cursor-pointer select-none items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-3 text-[13px] font-medium text-muted-foreground outline-none transition-[color,box-shadow] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] data-selected:text-accent-foreground"
+        : "relative z-[1] inline-flex cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 py-1 text-[12px] font-medium text-muted-foreground outline-none transition-[transform,scale,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] data-selected:text-foreground data-disabled:active:scale-100",
       className,
     )}
     {...props}

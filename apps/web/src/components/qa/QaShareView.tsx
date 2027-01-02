@@ -186,7 +186,7 @@ export function QaShareView(p: {
               </div>
             ) : (
               <C.Conversation>
-                <C.ConversationContent className="mx-auto w-full max-w-[740px] gap-8 px-6 pt-6 pb-10 max-[860px]:px-4">
+                <C.ConversationContent className="mx-auto w-full max-w-[740px] gap-8 px-6 pt-6 pb-10">
                   {uiMsgs.map((msg) => {
                     const text = H.extractMessageText(msg);
                     if (msg.role === "user")
@@ -220,7 +220,7 @@ export function QaShareView(p: {
                     );
                   })}
                 </C.ConversationContent>
-                <C.ConversationScrollButton className="bottom-3 size-8 border-border bg-surface/95 text-text-secondary shadow-[var(--shadow-popover)] backdrop-blur-xs hover:border-border-strong hover:bg-surface hover:text-foreground" />
+                <C.ConversationScrollButton className="bottom-3 size-8 border-border bg-surface/95 text-text-secondary shadow-[var(--shadow-popover)] backdrop-blur-xs [@media(hover:hover)_and_(pointer:fine)]:hover:border-border-strong [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground" />
               </C.Conversation>
             )}
           </div>

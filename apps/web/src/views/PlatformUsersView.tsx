@@ -63,6 +63,9 @@ export default function PlatformUsersView({
   const [debouncedQ, setDebouncedQ] = useState("");
   const [page, setPage] = useState(1);
   const [action, setAction] = useState<Action | null>(null);
+  const lastActionRef = useRef<Action | null>(null);
+  if (action) lastActionRef.current = action;
+  const displayAction = action ?? lastActionRef.current;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [mutationDenied, setMutationDenied] = useState<{
@@ -220,8 +223,13 @@ export default function PlatformUsersView({
     <PageShell>
       <PageHeader
         title="平台账号"
-        count={data?.pagination?.total}
+        count={data?.pagination?.total ? data.pagination.total : undefined}
         icon={<Users size={16} />}
+        meta={
+          <span className="truncate text-[12px] text-muted-foreground">
+            全平台范围 · 团队角色请前往对应工作区的成员与权限
+          </span>
+        }
         actions={
           <Button
             variant="ghost"
@@ -241,38 +249,32 @@ export default function PlatformUsersView({
           </Button>
         }
       />
-      <PageToolbar
-        left={
-          <InputGroup className="h-9 w-[292px] bg-surface max-[640px]:w-full">
-            <Search size={14} className="text-muted-foreground" aria-hidden />
-            <Input
-              aria-label="搜索平台账号"
-              placeholder="搜索姓名或邮箱"
-              value={query}
-              onValueChange={(v) => {
-                setQuery(v);
-                if (!v.trim()) setDebouncedQ("");
-                setPage(1);
-              }}
-            />
-            <InputClear aria-label="清空账号筛选">
-              <X size={13} />
-            </InputClear>
-          </InputGroup>
-        }
-      />
-      <div className="flex shrink-0 items-start gap-2 border-b border-border-subtle bg-surface-subtle/35 px-4 py-2 text-xs leading-relaxed text-muted-foreground min-[860px]:px-6">
-        <Shield
-          size={13}
-          className="mt-0.5 shrink-0 text-muted-foreground"
-          aria-hidden
+      {((data?.pagination?.total ?? 0) > 5 || Boolean(query)) && (
+        <PageToolbar
+          left={
+            <InputGroup className="h-8 w-[240px] bg-surface">
+              <Search size={14} className="text-muted-foreground" aria-hidden />
+              <Input
+                aria-label="搜索平台账号"
+                placeholder="搜索姓名或邮箱"
+                value={query}
+                onValueChange={(v) => {
+                  setQuery(v);
+                  if (!v.trim()) setDebouncedQ("");
+                  setPage(1);
+                }}
+              />
+              <InputClear aria-label="清空账号筛选">
+                <X size={13} />
+              </InputClear>
+            </InputGroup>
+          }
         />
-        这里的变更影响整个平台。要调整一个团队的权限，请前往该工作区的成员与权限。
-      </div>
+      )}
       {refreshWarning && (
         <div
           role="alert"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn min-[860px]:px-6"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-6 py-2 text-[12px] text-warn"
         >
           <span className="min-w-0 truncate" title={refreshWarning}>
             平台账号刷新失败，当前保留上次内容
@@ -344,153 +346,154 @@ export default function PlatformUsersView({
           )}
         </PageState>
       ) : (
-        <ScrollArea className="@container min-h-0 flex-1">
-          <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(116px,0.65fr)_96px_140px_52px] gap-4 border-b border-border-subtle bg-surface-subtle/60 px-4 py-2.5 text-[12px] font-medium text-muted-foreground min-[860px]:px-6 @max-[790px]:hidden">
-            <span>账号</span>
-            <span>平台角色</span>
-            <span>状态</span>
-            <span>最近登录</span>
-            <span className="text-right">操作</span>
-          </div>
-          <ul className="divide-y divide-border-subtle">
-            {data.users.map((account) => {
-              const admin = account.systemRole === "platform_admin";
-              const disabled = account.status === "disabled";
-              const me = user?.id === account.id;
-              return (
-                <li
-                  key={account.id}
-                  className="grid grid-cols-[minmax(0,1.4fr)_minmax(116px,0.65fr)_96px_140px_52px] items-center gap-4 px-4 py-3.5 text-[13px] text-text-secondary transition-[background-color] duration-[140ms] ease-[var(--ease-out)] hover:bg-surface-hover min-[860px]:px-6 @max-[790px]:grid-cols-[minmax(0,1fr)_auto_auto] @max-[790px]:gap-2.5 @max-[790px]:px-4"
-                >
-                  <div className="flex min-w-0 items-center gap-3 @max-[790px]:col-span-2">
-                    <Avatar
-                      className={cn("shrink-0", disabled && "opacity-60")}
+        <ScrollArea className="min-h-0 flex-1 bg-surface-subtle/35">
+          <div className="px-6 py-5">
+            <div className="overflow-hidden rounded-[12px] border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(15,39,92,0.03)]">
+              <div className="grid h-9 grid-cols-[minmax(0,1.4fr)_minmax(116px,0.65fr)_96px_140px_52px] items-center gap-4 border-b border-border-subtle bg-surface-subtle/50 px-5 text-[12px] font-medium text-muted-foreground">
+                <span>账号</span>
+                <span>平台角色</span>
+                <span>状态</span>
+                <span>最近登录</span>
+                <span className="text-right">操作</span>
+              </div>
+              <ul className="divide-y divide-border-subtle">
+                {data.users.map((account) => {
+                  const admin = account.systemRole === "platform_admin";
+                  const disabled = account.status === "disabled";
+                  const me = user?.id === account.id;
+                  return (
+                    <li
+                      key={account.id}
+                      className="grid grid-cols-[minmax(0,1.4fr)_minmax(116px,0.65fr)_96px_140px_52px] items-center gap-4 px-5 py-3.5 text-[13px] text-text-secondary transition-[background-color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover"
                     >
-                      <AvatarFallback
-                        className={cn(
-                          "font-mono text-[11.5px]",
-                          admin
-                            ? "bg-accent font-semibold text-accent-foreground ring-1 ring-inset ring-accent-border/80"
-                            : "bg-surface-muted font-medium text-text-secondary ring-1 ring-inset ring-border-subtle",
-                        )}
-                      >
-                        {formatInitials(account.name, account.email)}
-                      </AvatarFallback>
-                    </Avatar>
-                    <div className="min-w-0">
-                      <p
-                        className="truncate text-[13.5px] font-medium text-foreground"
-                        title={account.name}
-                      >
-                        {account.name}
-                        {me && (
-                          <span className="font-normal text-muted-foreground">
-                            （本人）
-                          </span>
-                        )}
-                      </p>
-                      <p
-                        className="mt-0.5 truncate font-mono text-[12px] text-muted-foreground"
-                        title={account.email}
-                      >
-                        {account.email}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center">
-                    <Badge variant={admin ? "accent" : "secondary"}>
-                      {admin ? "平台管理员" : "普通账号"}
-                    </Badge>
-                  </div>
-                  <div className="flex items-center">
-                    <Badge
-                      variant={disabled ? "destructive" : "success"}
-                      className="gap-1.5"
-                    >
-                      <span
-                        className={cn(
-                          "size-1.5 shrink-0 rounded-full",
-                          disabled ? "bg-err-dot" : "bg-ok-dot",
-                        )}
-                        aria-hidden
-                      />
-                      {disabled ? "已停用" : "正常"}
-                    </Badge>
-                  </div>
-                  <span
-                    title={account.lastLoginAt ?? undefined}
-                    className="text-[12.5px] tabular-nums text-muted-foreground @max-[790px]:col-start-1 @max-[790px]:row-start-3"
-                  >
-                    <span className="hidden @max-[790px]:inline">
-                      最近登录{" "}
-                    </span>
-                    {account.lastLoginAt
-                      ? formatRelativeTime(account.lastLoginAt)
-                      : "暂无记录"}
-                  </span>
-                  <div className="flex justify-end @max-[790px]:col-start-3 @max-[790px]:row-start-1">
-                    {!me && (
-                      <Menu.DropdownMenu>
-                        <Menu.DropdownMenuTrigger
-                          aria-label={`管理账号 ${account.email}`}
-                          className="size-7 rounded-[7px] text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+                      <div className="flex min-w-0 items-center gap-3">
+                        <Avatar
+                          className={cn("shrink-0", disabled && "opacity-60")}
                         >
-                          <Ellipsis size={15} />
-                        </Menu.DropdownMenuTrigger>
-                        <Menu.DropdownMenuContent>
-                          {!disabled && (
-                            <Menu.DropdownMenuItem
-                              onSelect={() => {
-                                setError("");
-                                setAction({
-                                  account,
-                                  label: admin
-                                    ? "取消平台管理员"
-                                    : "设为平台管理员",
-                                  impact: admin
-                                    ? "此人将失去平台级管理权限，保留工作区内已分配的角色。"
-                                    : "此人将能管理全平台的账号、工作区和知识库。此权限适用于所有团队。",
-                                  patch: {
-                                    systemRole: admin
-                                      ? "user"
-                                      : "platform_admin",
-                                  },
-                                });
-                              }}
-                            >
-                              {admin ? "取消平台管理员" : "设为平台管理员"}
-                            </Menu.DropdownMenuItem>
-                          )}
-                          <Menu.DropdownMenuItem
-                            destructive={!disabled}
-                            onSelect={() => {
-                              setError("");
-                              setAction({
-                                account,
-                                label: disabled ? "恢复账号" : "停用账号",
-                                impact: disabled
-                                  ? "恢复登录及现有工作区的访问权限。"
-                                  : "此人将立即退出全部登录会话，无法再登录平台。工作区成员关系和资料会保留。",
-                                patch: {
-                                  status: disabled ? "active" : "disabled",
-                                },
-                              });
-                            }}
+                          <AvatarFallback
+                            className={cn(
+                              "font-mono text-[12px]",
+                              admin
+                                ? "bg-accent font-semibold text-accent-foreground ring-1 ring-inset ring-accent-border/80"
+                                : "bg-surface-muted font-medium text-text-secondary ring-1 ring-inset ring-border-subtle",
+                            )}
                           >
-                            {disabled ? "恢复账号" : "停用账号"}
-                          </Menu.DropdownMenuItem>
-                        </Menu.DropdownMenuContent>
-                      </Menu.DropdownMenu>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+                            {formatInitials(account.name, account.email)}
+                          </AvatarFallback>
+                        </Avatar>
+                        <div className="min-w-0">
+                          <p
+                            className="truncate text-[13px] font-medium text-foreground"
+                            title={account.name}
+                          >
+                            {account.name}
+                            {me && (
+                              <span className="font-normal text-muted-foreground">
+                                （本人）
+                              </span>
+                            )}
+                          </p>
+                          <p
+                            className="mt-0.5 truncate font-mono text-[12px] text-muted-foreground"
+                            title={account.email}
+                          >
+                            {account.email}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center">
+                        <Badge variant={admin ? "accent" : "secondary"}>
+                          {admin ? "平台管理员" : "普通账号"}
+                        </Badge>
+                      </div>
+                      <div className="flex items-center">
+                        <Badge
+                          variant={disabled ? "destructive" : "success"}
+                          className="gap-1.5"
+                        >
+                          <span
+                            className={cn(
+                              "size-1.5 shrink-0 rounded-full",
+                              disabled ? "bg-err-dot" : "bg-ok-dot",
+                            )}
+                            aria-hidden
+                          />
+                          {disabled ? "已停用" : "正常"}
+                        </Badge>
+                      </div>
+                      <span
+                        title={account.lastLoginAt ?? undefined}
+                        className="text-[13px] tabular-nums text-muted-foreground"
+                      >
+                        {account.lastLoginAt
+                          ? formatRelativeTime(account.lastLoginAt)
+                          : "暂无记录"}
+                      </span>
+                      <div className="flex justify-end">
+                        {!me && (
+                          <Menu.DropdownMenu>
+                            <Menu.DropdownMenuTrigger
+                              aria-label={`管理账号 ${account.email}`}
+                              className="size-7 rounded-[7px] text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
+                            >
+                              <Ellipsis size={15} />
+                            </Menu.DropdownMenuTrigger>
+                            <Menu.DropdownMenuContent>
+                              {!disabled && (
+                                <Menu.DropdownMenuItem
+                                  onSelect={() => {
+                                    setError("");
+                                    setAction({
+                                      account,
+                                      label: admin
+                                        ? "取消平台管理员"
+                                        : "设为平台管理员",
+                                      impact: admin
+                                        ? "此人将失去平台级管理权限，保留工作区内已分配的角色。"
+                                        : "此人将能管理全平台的账号、工作区和知识库。此权限适用于所有团队。",
+                                      patch: {
+                                        systemRole: admin
+                                          ? "user"
+                                          : "platform_admin",
+                                      },
+                                    });
+                                  }}
+                                >
+                                  {admin ? "取消平台管理员" : "设为平台管理员"}
+                                </Menu.DropdownMenuItem>
+                              )}
+                              <Menu.DropdownMenuItem
+                                destructive={!disabled}
+                                onSelect={() => {
+                                  setError("");
+                                  setAction({
+                                    account,
+                                    label: disabled ? "恢复账号" : "停用账号",
+                                    impact: disabled
+                                      ? "恢复登录及现有工作区的访问权限。"
+                                      : "此人将立即退出全部登录会话，无法再登录平台。工作区成员关系和资料会保留。",
+                                    patch: {
+                                      status: disabled ? "active" : "disabled",
+                                    },
+                                  });
+                                }}
+                              >
+                                {disabled ? "恢复账号" : "停用账号"}
+                              </Menu.DropdownMenuItem>
+                            </Menu.DropdownMenuContent>
+                          </Menu.DropdownMenu>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          </div>
         </ScrollArea>
       )}
       {pager && pager.totalPages > 1 && (
-        <div className="flex items-center justify-end gap-2.5 border-t border-border-subtle bg-surface-subtle/50 px-4 py-2.5 text-[12.5px] text-text-secondary min-[860px]:px-6">
+        <div className="flex items-center justify-end gap-2.5 border-t border-border-subtle bg-surface px-6 py-2.5 text-[13px] text-text-secondary">
           <Button
             variant="outline"
             size="icon-sm"
@@ -522,14 +525,14 @@ export default function PlatformUsersView({
       >
         <AD.AlertDialogBackdrop />
         <AD.AlertDialogContent>
-          <AD.AlertDialogTitle>{action?.label}？</AD.AlertDialogTitle>
+          <AD.AlertDialogTitle>{displayAction?.label}？</AD.AlertDialogTitle>
           <AD.AlertDialogDescription className="wrap-anywhere">
-            {action?.account.email} · {action?.impact}
+            {displayAction?.account.email} · {displayAction?.impact}
           </AD.AlertDialogDescription>
           {error && (
             <p
               role="alert"
-              className="m-0 rounded-[8px] border border-err-border bg-err-bg/60 px-3 py-2 text-[12.5px] wrap-anywhere text-err"
+              className="m-0 rounded-[8px] border border-err-border bg-err-bg/60 px-3 py-2 text-[13px] wrap-anywhere text-err"
             >
               {error}
             </p>
@@ -538,7 +541,9 @@ export default function PlatformUsersView({
             <AD.AlertDialogClose disabled={busy}>取消</AD.AlertDialogClose>
             <Button
               variant={
-                action?.patch.status === "disabled" ? "destructive" : "default"
+                displayAction?.patch.status === "disabled"
+                  ? "destructive"
+                  : "default"
               }
               size="sm"
               data-agent-confirm={
@@ -549,7 +554,7 @@ export default function PlatformUsersView({
               disabled={busy}
               onClick={() => void apply()}
             >
-              {busy ? "保存中…" : action?.label}
+              {busy ? "保存中…" : displayAction?.label}
             </Button>
           </div>
         </AD.AlertDialogContent>

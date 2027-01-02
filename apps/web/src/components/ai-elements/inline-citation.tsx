@@ -45,15 +45,17 @@ export const InlineCitationSource = ({
 }) => (
   <div className={cn("space-y-1", className)} {...props}>
     {title && (
-      <h4 className="truncate text-sm font-medium leading-tight text-foreground">
+      <h4 className="truncate text-[13px] font-medium leading-tight text-foreground">
         {title}
       </h4>
     )}
     {url && (
-      <p className="truncate break-all text-xs text-muted-foreground">{url}</p>
+      <p className="truncate break-all text-[12px] text-muted-foreground">
+        {url}
+      </p>
     )}
     {description && (
-      <p className="line-clamp-3 text-sm leading-relaxed text-text-secondary">
+      <p className="line-clamp-3 text-[13px] leading-relaxed text-text-secondary">
         {description}
       </p>
     )}

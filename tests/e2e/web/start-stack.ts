@@ -103,6 +103,7 @@ async function main() {
           DATA_DIR: dataDir,
           ALLOW_LOCAL_GIT_PATHS: "true",
           DB_POOL_MAX: "4",
+          RATE_LIMIT_RPM: "10000",
           LOG_LEVEL: "warn",
           ANTHROPIC_API_KEY: "",
           DOCREADER_URL: "",

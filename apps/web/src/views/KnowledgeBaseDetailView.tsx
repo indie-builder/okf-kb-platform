@@ -146,7 +146,7 @@ const SubViewFallback = () => (
       </div>
     </div>
     <div className="flex min-h-0 flex-1 gap-6 p-6">
-      <div className="hidden w-56 shrink-0 flex-col gap-2.5 md:flex">
+      <div className="flex w-56 shrink-0 flex-col gap-2.5">
         {["h-8 w-full", "h-5 w-4/5", "h-5 w-3/4", "h-5 w-5/6", "h-5 w-2/3"].map(
           (c) => (
             <Skeleton key={c} className={c} />
@@ -535,10 +535,10 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
       const r = await api.reindexKnowledgeBase(config, kb.id);
       await queryClient.cancelQueries({ queryKey: qk.kb(config, kb.id) });
       await invalidateKbData(queryClient, config, kb.id, kb.workspaceId);
-      const msg = `已重建 ${r.pageCount} 篇文档、${r.sectionCount} 个章节的 OKF 索引`;
+      const msg = `已重建 ${r.pageCount} 篇文档、${r.sectionCount} 个章节的检索索引`;
       setU({ reindexMsg: msg });
       onNotify(msg, "success");
-    }, "重建 OKF 索引失败");
+    }, "重建检索索引失败");
     setU({ reindexing: false });
   };
 
@@ -658,7 +658,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
   if (activeView === "wiki")
     return wrap(
       "wiki",
-      "OKF 文档",
+      "文档",
       <WikiView
         key={kb.id}
         {...shared}
@@ -680,7 +680,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
   if (activeView === "ask")
     return wrap(
       "ask",
-      "智能问答",
+      "知识问答",
       <CrossKbChatView
         key={kb.id}
         config={config}
@@ -843,23 +843,27 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         onOpenProposalCountChange={props.onOpenProposalCountChange}
       >
         {activeView === "exchange" && (
-          <div className="border-b border-border-subtle px-6 max-[860px]:px-4">
-            <Row
-              label="导出知识包"
-              description="导出当前知识库的 OKF JSON 备份（不含同步凭据）。如需导入或恢复知识包，请使用 CLI（okfkb kb import）或 MCP。"
+          <section className="flex items-center justify-between gap-6 overflow-hidden rounded-[12px] border border-border-subtle bg-surface px-6 py-4">
+            <div className="min-w-0">
+              <h2 className="m-0 text-[15px] font-semibold tracking-[-0.01em] text-foreground">
+                导出知识包
+              </h2>
+              <p className="m-0 mt-1 text-[13px] leading-relaxed text-muted-foreground">
+                导出当前知识库的 JSON
+                备份（不含同步凭据）。如需导入或恢复知识包，请使用开发者集成（CLI
+                / API）。
+              </p>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              className="shrink-0"
+              onClick={() => void onExport()}
             >
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void onExport()}
-                >
-                  <L.Download size={13} aria-hidden />
-                  导出 JSON
-                </Button>
-              </div>
-            </Row>
-          </div>
+              <L.Download size={13} aria-hidden />
+              导出 JSON
+            </Button>
+          </section>
         )}
       </SourcesJobsView>,
     );
@@ -877,7 +881,10 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         disabled={!canUpdate}
         onValueChange={(v) => typeof v === "string" && v && set(v)}
       >
-        <Sel.SelectTrigger aria-label={label} className="max-w-[260px]">
+        <Sel.SelectTrigger
+          aria-label={label}
+          className="h-9 w-full max-w-[400px]"
+        >
           <Sel.SelectValue />
         </Sel.SelectTrigger>
         <Sel.SelectContent>
@@ -904,6 +911,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         disabled={!canUpdate}
         required={req}
         placeholder={ph}
+        className="h-9 w-full max-w-[400px]"
       />
     </Row>
   );
@@ -920,6 +928,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         onValueChange={(v) => patch({ [k]: v })}
         disabled={!canUpdate}
         placeholder={ph}
+        className="w-full max-w-[400px] resize-none"
       />
     </Row>
   );
@@ -927,8 +936,9 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
     k: "protectStablePages" | "autoStarters" | "defaultStrict",
     label: string,
     desc?: string,
+    className?: string,
   ) => (
-    <Row label={label} description={desc}>
+    <Row label={label} description={desc} className={className}>
       <Switch
         checked={draft[k]}
         onCheckedChange={(v) => patch({ [k]: v })}
@@ -951,7 +961,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         icon={<L.Settings size={16} />}
         title="知识库设置"
         meta={
-          <span className="truncate text-[12.5px] text-muted-foreground">
+          <span className="truncate text-[13px] text-muted-foreground">
             {kb.name}
           </span>
         }
@@ -988,7 +998,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
       <P.PageSettingBody>
         <form
           id="kb-settings-form"
-          className="flex flex-col gap-9"
+          className="flex flex-col gap-7"
           onSubmit={(e) => {
             e.preventDefault();
             void saveSettings();
@@ -1011,12 +1021,12 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
             {swRow(
               "protectStablePages",
               "稳定文档主干保护",
-              "开启后，Agent 修改已确认文档需经提案审批",
+              "开启后，自动同步或协作工具修改已确认文档需经审批",
             )}
             {canWrite && (
               <Row
-                label="OKF 索引"
-                description="重建全部 OKF 文档的章节检索与图谱索引"
+                label="检索索引"
+                description="重建全部文档的全文检索与关联索引"
               >
                 <div className="flex flex-wrap items-center gap-3">
                   <Button
@@ -1026,7 +1036,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                     disabled={ui.reindexing}
                     onClick={() => void onReindex()}
                   >
-                    {ui.reindexing ? "重建中…" : "重建 OKF 索引"}
+                    {ui.reindexing ? "重建中…" : "重建检索索引"}
                   </Button>
                   {ui.reindexMsg && (
                     <span className="inline-flex items-center gap-1.5 text-[12px] tabular-nums text-ok">
@@ -1059,87 +1069,91 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
               "留空则按场景自动生成",
             )}
             {swRow("autoStarters", "自动推荐提问")}
-            {swRow("defaultStrict", "严格引用模式", "依据不足时明确拒答")}
-            <div className="pt-4">
-              <Col.Collapsible
-                open={ui.advOpen}
-                onOpenChange={(advOpen) => setU({ advOpen })}
-                className="rounded-[10px] border-border-subtle bg-surface-subtle/50"
-              >
-                <Col.CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[13px] font-medium text-foreground">
-                  <span className="flex items-center gap-2">
-                    <L.ChevronDown
-                      size={14}
-                      className={cn(
-                        "shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none",
-                        !ui.advOpen && "-rotate-90",
-                      )}
-                      aria-hidden
-                    />
-                    <span>自定义提示与固定提问</span>
+            {swRow(
+              "defaultStrict",
+              "严格引用模式",
+              "依据不足时明确拒答",
+              "border-b-0",
+            )}
+            <Col.Collapsible
+              open={ui.advOpen}
+              onOpenChange={(advOpen) => setU({ advOpen })}
+              className="rounded-none border-0 border-t border-border-subtle/80 bg-transparent"
+            >
+              <Col.CollapsibleTrigger className="justify-between px-5 py-3.5 text-[13px] font-medium text-foreground">
+                <span className="flex items-center gap-2">
+                  <L.ChevronDown
+                    size={14}
+                    className={cn(
+                      "shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none",
+                      !ui.advOpen && "-rotate-90",
+                    )}
+                    aria-hidden
+                  />
+                  <span>自定义提示与固定提问</span>
+                </span>
+                {advCount > 0 && (
+                  <span className="font-mono text-[12px] font-normal tabular-nums text-muted-foreground">
+                    已配置 {advCount} 项
                   </span>
-                  {advCount > 0 && (
-                    <span className="font-mono text-[12px] font-normal tabular-nums text-muted-foreground">
-                      已配置 {advCount} 项
-                    </span>
-                  )}
-                </Col.CollapsibleTrigger>
-                <Col.CollapsibleContent className="px-4 py-1">
-                  <Row
-                    label="固定提问"
-                    description="每行一条，最多 12 条"
-                    align="start"
-                  >
-                    <div className="flex flex-col gap-1.5">
-                      <Textarea
-                        aria-label="固定提问"
-                        rows={3}
-                        value={draft.pinnedText}
-                        onValueChange={(pinnedText) => patch({ pinnedText })}
-                        disabled={!canUpdate}
-                        placeholder={
-                          "梳理核心调用链路与鉴权流程\n总结常见故障排查步骤"
-                        }
-                      />
-                      <div className="flex items-center justify-end gap-2 text-xs">
-                        {pinnedCount > MAX_PINNED && (
-                          <span className="font-medium text-err">
-                            超出 {MAX_PINNED} 条将自动截断
-                          </span>
-                        )}
-                        <span
-                          className={cn(
-                            "font-mono tabular-nums",
-                            pinnedCount > MAX_PINNED
-                              ? "font-semibold text-err"
-                              : "text-muted-foreground",
-                          )}
-                        >
-                          {pinnedCount}/{MAX_PINNED}
+                )}
+              </Col.CollapsibleTrigger>
+              <Col.CollapsibleContent className="border-t border-border-subtle/80 bg-surface-subtle/30 p-0">
+                <Row
+                  label="固定提问"
+                  description="每行一条，最多 12 条"
+                  align="start"
+                >
+                  <div className="flex w-full max-w-[400px] flex-col gap-1.5">
+                    <Textarea
+                      aria-label="固定提问"
+                      rows={3}
+                      value={draft.pinnedText}
+                      onValueChange={(pinnedText) => patch({ pinnedText })}
+                      disabled={!canUpdate}
+                      placeholder={
+                        "梳理核心调用链路与鉴权流程\n总结常见故障排查步骤"
+                      }
+                      className="resize-none"
+                    />
+                    <div className="flex items-center justify-end gap-2 text-[12px]">
+                      {pinnedCount > MAX_PINNED && (
+                        <span className="font-medium text-err">
+                          超出 {MAX_PINNED} 条将自动截断
                         </span>
-                      </div>
+                      )}
+                      <span
+                        className={cn(
+                          "font-mono tabular-nums",
+                          pinnedCount > MAX_PINNED
+                            ? "font-semibold text-err"
+                            : "text-muted-foreground",
+                        )}
+                      >
+                        {pinnedCount}/{MAX_PINNED}
+                      </span>
                     </div>
-                  </Row>
-                  {areaRow(
-                    "answerTemplate",
-                    "回答格式",
-                    "例如：先给结论，再按步骤列出要点并标注引用",
-                  )}
-                  {areaRow(
-                    "customInstructions",
-                    "附加指令",
-                    "例如：涉及金额与风控规则时注明生效版本",
-                  )}
-                </Col.CollapsibleContent>
-              </Col.Collapsible>
-            </div>
+                  </div>
+                </Row>
+                {areaRow(
+                  "answerTemplate",
+                  "回答格式",
+                  "例如：先给结论，再按步骤列出要点并标注引用",
+                )}
+                {areaRow(
+                  "customInstructions",
+                  "附加指令",
+                  "例如：涉及金额与风控规则时注明生效版本",
+                )}
+              </Col.CollapsibleContent>
+            </Col.Collapsible>
           </Section>
         </form>
 
         <Section title="知识库标识">
           <Row label="知识库 ID">
-            <div className="flex items-center justify-between gap-2 rounded-[8px] border border-border-subtle bg-surface-subtle/60 px-3 py-1.5">
-              <code className="truncate font-mono text-[12.5px] text-foreground">
+            <div className="flex h-9 w-full max-w-[400px] items-center justify-between gap-2 rounded-[8px] border border-border-subtle bg-surface-subtle/60 px-3">
+              <code className="truncate font-mono text-[13px] text-foreground">
                 {kb.id}
               </code>
               <Button
@@ -1160,36 +1174,34 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         </Section>
 
         {canDelete && (
-          <Section title="危险操作">
-            <div className="mt-2 rounded-[10px] border border-err-border/70 bg-err-bg/60 px-4">
-              <Row
-                label="删除知识库"
-                description="永久删除全部文档与资料，不可撤销"
-                className="border-b-0 [&>div:first-child>div:first-child]:text-err"
-              >
-                <div className="flex justify-end">
-                  <AD.AlertDialog>
-                    <AD.AlertDialogTrigger
-                      className={cn(
-                        buttonVariants({ variant: "outline", size: "sm" }),
-                        "border-err-border bg-surface text-err hover:border-[var(--destructive)] hover:bg-err-bg hover:text-err",
-                      )}
-                    >
-                      <L.Trash2 size={13} aria-hidden />
-                      删除知识库
-                    </AD.AlertDialogTrigger>
-                    <ConfirmContent
-                      title={`确认删除「${kb.name}」？`}
-                      desc="此操作不可撤销，将永久删除该知识库内的全部文档与资料。"
-                      cancel="取消"
-                      ok="确认删除"
-                      agent={`永久删除知识库 ${kb.name} 并返回知识库列表`}
-                      onOk={() => void onDelete()}
-                    />
-                  </AD.AlertDialog>
-                </div>
-              </Row>
-            </div>
+          <Section title="危险操作" tone="danger">
+            <Row
+              label="删除知识库"
+              description="永久删除全部文档与资料，不可撤销"
+              className="border-b-0 [&>div:first-child>div:first-child]:text-err"
+            >
+              <div className="flex justify-end">
+                <AD.AlertDialog>
+                  <AD.AlertDialogTrigger
+                    className={cn(
+                      buttonVariants({ variant: "outline", size: "sm" }),
+                      "border-err-border bg-surface text-err [@media(hover:hover)_and_(pointer:fine)]:hover:border-[var(--destructive)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-err-bg [@media(hover:hover)_and_(pointer:fine)]:hover:text-err",
+                    )}
+                  >
+                    <L.Trash2 size={13} aria-hidden />
+                    删除知识库
+                  </AD.AlertDialogTrigger>
+                  <ConfirmContent
+                    title={`确认删除「${kb.name}」？`}
+                    desc="此操作不可撤销，将永久删除该知识库内的全部文档与资料。"
+                    cancel="取消"
+                    ok="确认删除"
+                    agent={`永久删除知识库 ${kb.name} 并返回知识库列表`}
+                    onOk={() => void onDelete()}
+                  />
+                </AD.AlertDialog>
+              </div>
+            </Row>
           </Section>
         )}
       </P.PageSettingBody>

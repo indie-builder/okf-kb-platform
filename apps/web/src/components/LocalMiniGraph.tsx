@@ -1,5 +1,5 @@
 import { ArrowUpRight } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -11,19 +11,11 @@ export interface MiniGraphNeighbor {
   onSelect?: () => void;
 }
 
-export interface LocalMiniGraphProps {
-  center: { id: string; label: string };
-  neighbors: readonly MiniGraphNeighbor[];
-  fullGraphLabel: string;
-  onOpenFullGraph: () => void;
-  title?: string;
-}
-
 const MAX_VISIBLE = 8;
 const CX = 120;
-const CY = 78;
+const CY = 60;
 const RX = 84;
-const RY = 50;
+const RY = 36;
 
 const DIRECTION_LABEL = {
   in: "入链",
@@ -31,17 +23,26 @@ const DIRECTION_LABEL = {
   both: "双向",
 } as const;
 
-const DIRECTION_STROKE = {
-  in: "var(--ok-dot)",
-  out: "var(--brand-blue)",
-  both: "var(--border-strong)",
+const DIRECTION_COLOR = {
+  in: "#00C352",
+  out: "#256FE8",
+  both: "#606D82",
+} as const;
+
+const DIRECTION_RING = {
+  in: "rgba(0,195,82,0.22)",
+  out: "rgba(37,111,232,0.22)",
+  both: "rgba(96,109,130,0.22)",
 } as const;
 
 const DIRECTION_DOT = {
-  in: "bg-[var(--ok-dot)]",
-  out: "bg-[var(--brand-blue)]",
-  both: "bg-[var(--border-strong)]",
+  in: "bg-[#00C352]",
+  out: "bg-[#256FE8]",
+  both: "bg-[#606D82]",
 } as const;
+
+const normId = (s: string) =>
+  s.trim().replace(/^\/+/, "").replace(/\.md$/i, "").toLowerCase();
 
 export function LocalMiniGraph({
   center,
@@ -49,20 +50,32 @@ export function LocalMiniGraph({
   fullGraphLabel,
   onOpenFullGraph,
   title = "关联图谱",
-}: LocalMiniGraphProps) {
+}: {
+  center: { id: string; label: string };
+  neighbors: readonly MiniGraphNeighbor[];
+  fullGraphLabel: string;
+  onOpenFullGraph: () => void;
+  title?: string;
+}) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
+  useEffect(() => {
+    setHoveredId(null);
+  }, [center.id]);
+
+  const centerKey = normId(center.id);
   const uniqueMap = new Map<string, MiniGraphNeighbor>();
   for (const item of neighbors) {
-    if (item.id === center.id) continue;
-    const prev = uniqueMap.get(item.id);
+    const key = normId(item.id);
+    if (key === centerKey) continue;
+    const prev = uniqueMap.get(key);
     if (!prev) {
-      uniqueMap.set(item.id, item);
+      uniqueMap.set(key, item);
       continue;
     }
     const direction =
       prev.direction === item.direction ? prev.direction : "both";
-    uniqueMap.set(item.id, {
+    uniqueMap.set(key, {
       id: prev.id,
       label: prev.label || item.label,
       direction,
@@ -76,6 +89,9 @@ export function LocalMiniGraph({
 
   const visible = uniqueNeighbors.slice(0, MAX_VISIBLE);
   const overflow = uniqueNeighbors.length - visible.length;
+  const hoveredNode = hoveredId
+    ? visible.find((node) => node.id === hoveredId)
+    : undefined;
 
   const positions = visible.map((_, index) => {
     const angle =
@@ -91,16 +107,13 @@ export function LocalMiniGraph({
   });
 
   return (
-    <section
-      aria-label={title}
-      className="flex flex-col gap-2.5 rounded-[12px] border border-border-subtle bg-surface-subtle/50 p-3"
-    >
+    <section aria-label={title} className="flex flex-col gap-2.5">
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <div className="flex min-w-0 items-center gap-1.5">
           <h3 className="m-0 whitespace-nowrap text-[12px] font-semibold tracking-normal text-text-secondary">
             {title}
           </h3>
-          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+          <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
             {uniqueNeighbors.length}
           </span>
         </div>
@@ -109,19 +122,34 @@ export function LocalMiniGraph({
           variant="ghost"
           size="xs"
           onClick={onOpenFullGraph}
-          className="h-6 shrink-0 gap-1 px-1.5 text-[11.5px] text-accent-foreground hover:bg-accent hover:text-accent-foreground"
+          className="group h-6 shrink-0 gap-1 px-1.5 text-[12px] font-medium text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
         >
           <span>{fullGraphLabel}</span>
-          <ArrowUpRight size={12} aria-hidden />
+          <ArrowUpRight
+            size={12}
+            aria-hidden
+            className="transition-[transform,translate,color] duration-[140ms] ease-[var(--ease-out)] motion-reduce:transition-none [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:-translate-y-0.5"
+          />
         </Button>
       </div>
 
-      <div className="relative overflow-hidden rounded-[8px] border border-border-subtle bg-surface">
+      <div className="relative overflow-hidden rounded-[10px] border border-border-subtle bg-surface-subtle/70 bg-[radial-gradient(color-mix(in_srgb,var(--border-strong)_47%,transparent)_0.75px,transparent_0.75px)] [background-size:12px_12px]">
         <svg
           viewBox="0 0 240 156"
           aria-hidden="true"
           className="block h-auto w-full"
         >
+          {visible.length >= 3 && (
+            <ellipse
+              cx={CX}
+              cy={CY}
+              rx={RX}
+              ry={RY}
+              fill="none"
+              stroke="color-mix(in srgb, var(--border-strong) 37.5%, transparent)"
+              strokeWidth={1}
+            />
+          )}
           {visible.map((node, index) => {
             const pos = positions[index];
             const active = hoveredId === node.id;
@@ -133,25 +161,27 @@ export function LocalMiniGraph({
                 y1={CY}
                 x2={pos.x}
                 y2={pos.y}
-                stroke={DIRECTION_STROKE[node.direction]}
-                strokeWidth={
-                  active ? 2 : node.direction === "both" ? 1.5 : 1.25
+                stroke={
+                  active
+                    ? DIRECTION_COLOR[node.direction]
+                    : "var(--border-strong)"
                 }
-                strokeDasharray={node.direction === "in" ? "3 2" : undefined}
-                opacity={dimmed ? 0.2 : active ? 1 : 0.62}
-                className="transition-[opacity] duration-[140ms] ease-[var(--ease-out)] motion-reduce:transition-none"
+                strokeWidth={active ? 1.5 : 1}
+                strokeDasharray={node.direction === "in" ? "3 3" : undefined}
+                opacity={dimmed ? 0.3 : 1}
+                className="transition-[opacity,stroke] duration-[140ms] ease-[var(--ease-out)] motion-reduce:transition-none"
               />
             );
           })}
           <circle
             cx={CX}
             cy={CY}
-            r={9}
-            fill="var(--surface)"
-            stroke="var(--border-strong)"
-            strokeWidth={1.25}
+            r={5.5}
+            fill="#256FE8"
+            stroke="rgba(37,111,232,0.16)"
+            strokeWidth={4}
+            paintOrder="stroke"
           />
-          <circle cx={CX} cy={CY} r={4} fill="var(--foreground)" />
           {visible.map((node, index) => {
             const pos = positions[index];
             const active = hoveredId === node.id;
@@ -161,43 +191,60 @@ export function LocalMiniGraph({
                 key={`n-${node.id}`}
                 cx={pos.x}
                 cy={pos.y}
-                r={active ? 5.5 : 4}
-                fill={DIRECTION_STROKE[node.direction]}
-                stroke="var(--surface)"
-                strokeWidth={1.5}
-                opacity={dimmed ? 0.28 : 1}
-                className="transition-[opacity] duration-[140ms] ease-[var(--ease-out)] motion-reduce:transition-none"
+                r={active ? 4.5 : 3.5}
+                fill={DIRECTION_COLOR[node.direction]}
+                stroke={
+                  active ? DIRECTION_RING[node.direction] : "var(--surface)"
+                }
+                strokeWidth={active ? 4 : 1.5}
+                paintOrder="stroke"
+                opacity={dimmed ? 0.3 : 1}
+                className="transition-[opacity,stroke] duration-[140ms] ease-[var(--ease-out)] motion-reduce:transition-none"
               />
             );
           })}
         </svg>
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-3 bottom-1.5 flex justify-center"
+          className="pointer-events-none absolute inset-x-2.5 bottom-2 flex justify-center"
         >
           <span
-            title={center.label}
-            className="max-w-full truncate rounded-[5px] border border-border-subtle bg-surface/92 px-1.5 py-0.5 text-[10.5px] font-medium text-text-secondary backdrop-blur-xs"
+            title={hoveredNode?.label ?? center.label}
+            className="inline-flex max-w-full items-center gap-1.5 rounded-[6px] border border-border-subtle/80 bg-surface/90 px-2 py-0.5 text-[12px] font-medium text-text-secondary backdrop-blur-xs"
           >
-            {center.label}
+            {hoveredNode && (
+              <span
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  DIRECTION_DOT[hoveredNode.direction],
+                )}
+              />
+            )}
+            <span className="truncate">
+              {hoveredNode
+                ? `${hoveredNode.label} · ${DIRECTION_LABEL[hoveredNode.direction]}`
+                : center.label}
+            </span>
           </span>
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-col gap-0.5">
         {visible.map((node) => {
           const dirLabel = DIRECTION_LABEL[node.direction];
+          const isHovered = hoveredId === node.id;
           const tooltip = `${node.label}${node.kind ? ` · ${node.kind}` : ""}（${dirLabel}）`;
           const inner = (
             <>
               <span
                 aria-hidden="true"
                 className={cn(
-                  "size-1.5 shrink-0 rounded-full",
+                  "size-1.5 shrink-0 rounded-full transition-[transform,scale] duration-[140ms] ease-[var(--ease-out)] motion-reduce:transition-none",
                   DIRECTION_DOT[node.direction],
+                  isHovered && "scale-125",
                 )}
               />
-              <span className="max-w-[168px] truncate">{node.label}</span>
+              <span className="min-w-0 flex-1 truncate">{node.label}</span>
               <span className="sr-only">（{dirLabel}）</span>
             </>
           );
@@ -207,12 +254,17 @@ export function LocalMiniGraph({
                 key={node.id}
                 type="button"
                 title={tooltip}
+                data-hovered={isHovered || undefined}
                 onClick={node.onSelect}
-                onMouseEnter={() => setHoveredId(node.id)}
-                onMouseLeave={() => setHoveredId(null)}
+                onPointerEnter={() => setHoveredId(node.id)}
+                onPointerLeave={() =>
+                  setHoveredId((prev) => (prev === node.id ? null : prev))
+                }
                 onFocus={() => setHoveredId(node.id)}
-                onBlur={() => setHoveredId(null)}
-                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] border border-border bg-surface px-2 py-1 text-[11.5px] leading-tight text-foreground outline-none transition-[transform,scale,background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] hover:border-accent-border hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-1 focus-visible:outline-[var(--ring)] motion-reduce:active:scale-100"
+                onBlur={() =>
+                  setHoveredId((prev) => (prev === node.id ? null : prev))
+                }
+                className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2 py-1 text-left text-[13px] leading-snug text-text-secondary outline-none transition-[background-color,color,transform,scale] duration-[140ms] ease-[var(--ease-out)] active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-1 focus-visible:outline-[var(--ring)] data-[hovered]:bg-surface-hover data-[hovered]:text-foreground"
               >
                 {inner}
               </button>
@@ -222,9 +274,10 @@ export function LocalMiniGraph({
             <span
               key={node.id}
               title={tooltip}
-              onMouseEnter={() => setHoveredId(node.id)}
-              onMouseLeave={() => setHoveredId(null)}
-              className="inline-flex max-w-full items-center gap-1.5 rounded-[6px] border border-border-subtle bg-surface-muted/75 px-2 py-1 text-[11.5px] leading-tight text-text-secondary"
+              data-hovered={isHovered || undefined}
+              onPointerEnter={() => setHoveredId(node.id)}
+              onPointerLeave={() => setHoveredId(null)}
+              className="flex w-full items-center gap-2 rounded-[7px] px-2 py-1 text-[13px] leading-snug text-text-secondary transition-[background-color,color] duration-[140ms] ease-[var(--ease-out)] motion-reduce:transition-none [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover/70 [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
             >
               {inner}
             </span>
@@ -233,7 +286,7 @@ export function LocalMiniGraph({
         {overflow > 0 && (
           <span
             title={`其余 ${overflow} 个关联节点可在完整图谱中查看`}
-            className="inline-flex items-center rounded-[6px] border border-border-subtle bg-surface-muted/75 px-2 py-1 font-mono text-[11px] leading-tight tabular-nums text-muted-foreground"
+            className="px-2 py-1 font-mono text-[12px] leading-snug tabular-nums text-muted-foreground"
           >
             +{overflow}
           </span>

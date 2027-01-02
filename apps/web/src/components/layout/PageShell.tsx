@@ -1,16 +1,14 @@
-import { Menu, RefreshCw, Unplug } from "lucide-react";
+import { RefreshCw, Unplug } from "lucide-react";
 import { createContext, type ReactNode, useContext } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 type N = ReactNode;
 type Box = { children: N; className?: string };
 export type PageLoadingVariant = "list" | "cards" | "split" | "wiki" | "table";
-type Navigation = {
-  onOpen: (() => void) | null;
-};
-const NavCtx = createContext<Navigation>({ onOpen: null });
+const SettingCardCtx = createContext(false);
 const ALIGN = {
   start: "items-start",
   center: "items-center",
@@ -19,20 +17,94 @@ const ALIGN = {
 const S = {
   shell:
     "flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface",
-  hdr: "flex min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 bg-surface py-2.5 pr-4 pl-[max(1rem,env(safe-area-inset-left))] min-[860px]:min-h-[54px] min-[860px]:flex-nowrap min-[860px]:px-6",
-  nav: "-ml-1 inline-flex shrink-0 text-text-secondary min-[860px]:hidden",
-  h1: "m-0 min-w-0 text-[17px] font-semibold leading-snug tracking-normal text-foreground break-words min-[860px]:truncate min-[860px]:text-[18px]",
-  cnt: "shrink-0 rounded-[6px] border border-border-subtle bg-surface-subtle px-2 py-0.5 text-[11.5px] font-medium tabular-nums text-muted-foreground",
-  meta: "flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-[13px] text-muted-foreground max-[640px]:hidden has-[button]:flex-none has-[button]:shrink-0",
-  bar: "flex min-h-[46px] shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-border-subtle bg-[color-mix(in_srgb,var(--surface-subtle)_55%,var(--background))] px-4 py-2 text-[13px] min-[860px]:px-6",
-  body: "mx-auto flex w-full max-w-[900px] flex-col gap-10 px-4 py-6 min-[860px]:px-7 min-[860px]:py-8",
-  secH: "m-0 text-[15px] font-semibold tracking-normal text-foreground",
-  row: "grid grid-cols-[minmax(200px,280px)_1fr] gap-6 border-b border-border-subtle py-4.5 last:border-b-0 max-[720px]:grid-cols-1 max-[720px]:gap-2",
+  hdr: "flex min-h-[48px] shrink-0 flex-nowrap items-center justify-between gap-x-3 bg-surface px-6 py-2",
+  h1: "m-0 min-w-0 truncate text-[18px] font-semibold leading-snug tracking-[-0.02em] text-foreground",
+  cnt: "shrink-0 text-[13px] font-normal tabular-nums text-muted-foreground",
+  meta: "flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-[13px] text-muted-foreground has-[button]:flex-none has-[button]:shrink-0",
+  bar: "flex min-h-[48px] shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-border-subtle bg-surface px-6 py-2 text-[13px]",
+  body: "mx-auto flex w-full max-w-[820px] flex-col gap-7 px-8 py-7",
+  secH: "m-0 text-[15px] font-semibold tracking-[-0.01em] text-foreground",
+  row: "grid grid-cols-[minmax(180px,240px)_minmax(0,1fr)] gap-6 border-b border-border-subtle/80 px-5 py-4 last:border-b-0",
   desc: "m-0 mt-0.5 text-[13px] leading-relaxed text-muted-foreground",
   act: "ml-auto flex max-w-full flex-wrap items-center justify-end gap-2",
 };
 
-export const PageNavProvider = NavCtx.Provider;
+export interface HubNavItem {
+  key: string;
+  label: string;
+  href: string;
+  active: boolean;
+  pending?: number;
+  busy?: boolean;
+  onClick: () => void;
+}
+
+export function HubNavBar({
+  ariaLabel,
+  items,
+  className,
+}: {
+  ariaLabel: string;
+  items: HubNavItem[];
+  className?: string;
+}) {
+  return (
+    <nav
+      aria-label={ariaLabel}
+      className={cn(
+        "flex h-[40px] shrink-0 items-center gap-1 overflow-x-auto border-b border-border-subtle bg-surface px-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+        className,
+      )}
+    >
+      {items.map((item) => (
+        <Button
+          key={item.key}
+          variant="ghost"
+          size="sm"
+          aria-current={item.active ? "page" : undefined}
+          className={cn(
+            "relative h-full shrink-0 gap-1.5 rounded-none px-2.5 text-[13px] no-underline transition-[color,background-color,transform,scale] duration-[100ms] ease-[var(--ease-out)] active:scale-[0.98] motion-reduce:active:scale-100 after:pointer-events-none after:absolute after:inset-x-2 after:bottom-0 after:h-[1.5px] after:rounded-full after:bg-transparent",
+            item.active
+              ? "font-medium text-accent-foreground after:bg-primary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-transparent [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground"
+              : "font-normal text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover/70 [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+          )}
+          render={
+            <a
+              href={item.href}
+              onClick={(event) => {
+                if (
+                  event.button !== 0 ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                ) {
+                  return;
+                }
+                event.preventDefault();
+                item.onClick();
+              }}
+            />
+          }
+        >
+          <span>{item.label}</span>
+          {item.busy && (
+            <Spinner
+              className="size-3 shrink-0 text-muted-foreground"
+              aria-label="运行中"
+            />
+          )}
+          {item.pending && item.pending > 0 ? (
+            <span className="rounded-full border border-warn-border bg-warn-bg px-1.5 py-0.5 font-mono text-[12px] font-medium leading-none tabular-nums text-warn">
+              {item.pending > 99 ? "99+" : item.pending}
+            </span>
+          ) : null}
+        </Button>
+      ))}
+    </nav>
+  );
+}
+
 export const PageShell = (p: Box) => (
   <div className={cn(S.shell, p.className)}>{p.children}</div>
 );
@@ -47,14 +119,14 @@ export const PageLoading = ({
     return (
       <div
         role="status"
-        className="mx-auto flex w-full max-w-[1240px] flex-1 flex-col gap-5 p-6 max-[640px]:p-4"
+        className="mx-auto flex w-full max-w-[1240px] flex-1 flex-col gap-5 p-6"
       >
         <span className="sr-only">{label}</span>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Skeleton className="h-10 w-full max-w-md rounded-[8px]" />
           <Skeleton className="h-9 w-28 rounded-[8px]" />
         </div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-3 gap-4">
           {[0, 1, 2, 3, 4, 5].map((key) => (
             <div
               key={key}
@@ -83,7 +155,7 @@ export const PageLoading = ({
     return (
       <div role="status" className="flex min-h-0 flex-1 overflow-hidden">
         <span className="sr-only">{label}</span>
-        <div className="hidden w-[280px] shrink-0 flex-col gap-3 border-r border-border-subtle p-4 md:flex">
+        <div className="flex w-[280px] shrink-0 flex-col gap-3 border-r border-border-subtle p-4">
           <Skeleton className="h-9 w-full rounded-[8px]" />
           {[0, 1, 2, 3, 4].map((key) => (
             <div key={key} className="flex flex-col gap-1.5 py-2">
@@ -92,7 +164,7 @@ export const PageLoading = ({
             </div>
           ))}
         </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-5 p-6 max-[640px]:p-4">
+        <div className="flex min-w-0 flex-1 flex-col gap-5 p-6">
           <div className="flex items-center justify-between gap-3">
             <Skeleton className="h-7 w-1/3 max-w-64" />
             <Skeleton className="h-8 w-24 rounded-[8px]" />
@@ -112,7 +184,7 @@ export const PageLoading = ({
     return (
       <div role="status" className="flex min-h-0 flex-1 overflow-hidden">
         <span className="sr-only">{label}</span>
-        <div className="hidden w-[244px] shrink-0 flex-col gap-2.5 border-r border-border-subtle p-4 md:flex">
+        <div className="flex w-[244px] shrink-0 flex-col gap-2.5 border-r border-border-subtle p-4">
           <Skeleton className="h-8 w-full rounded-[8px]" />
           <Skeleton className="mt-2 h-4 w-4/5" />
           <Skeleton className="ml-3 h-3.5 w-3/4" />
@@ -121,7 +193,7 @@ export const PageLoading = ({
           <Skeleton className="ml-3 h-3.5 w-4/5" />
           <Skeleton className="ml-3 h-3.5 w-1/2" />
         </div>
-        <div className="mx-auto flex w-full max-w-[740px] flex-1 flex-col gap-4 px-8 py-7 max-[640px]:px-4">
+        <div className="mx-auto flex w-full max-w-[740px] flex-1 flex-col gap-4 px-8 py-7">
           <Skeleton className="h-8 w-1/2" />
           <div className="flex gap-2">
             <Skeleton className="h-5 w-16 rounded-full" />
@@ -141,7 +213,7 @@ export const PageLoading = ({
     return (
       <div
         role="status"
-        className="mx-auto flex w-full max-w-[1240px] flex-1 flex-col gap-4 p-6 max-[640px]:p-4"
+        className="mx-auto flex w-full max-w-[1240px] flex-1 flex-col gap-4 p-6"
       >
         <span className="sr-only">{label}</span>
         <div className="flex items-center justify-between gap-3">
@@ -173,7 +245,7 @@ export const PageLoading = ({
   return (
     <div
       role="status"
-      className="mx-auto flex w-full max-w-[1240px] flex-1 flex-col gap-5 p-6 max-[640px]:p-4"
+      className="mx-auto flex w-full max-w-[1240px] flex-1 flex-col gap-5 p-6"
     >
       <span className="sr-only">{label}</span>
       <Skeleton className="h-8 w-2/5 max-w-60" />
@@ -201,43 +273,49 @@ export const PageState = (p: {
   children?: N;
   retry?: () => void;
   className?: string;
-}) => (
-  <div
-    role={p.retry ? "alert" : "status"}
-    className={cn(
-      "flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-2 overflow-y-auto px-5 py-12 text-center",
-      p.className,
-    )}
-  >
-    {(p.icon || p.retry) && (
-      <div
-        className="mb-2 flex size-12 shrink-0 items-center justify-center rounded-[12px] border border-border-subtle bg-surface-subtle text-muted-foreground shadow-[var(--shadow-pill)]"
-        aria-hidden
-      >
-        {p.icon ?? <Unplug size={20} />}
-      </div>
-    )}
-    <h2 className="m-0 text-[15px] font-semibold tracking-normal text-foreground">
-      {p.title}
-    </h2>
-    {p.description && (
-      <p className="m-0 max-w-sm text-[13.5px] leading-relaxed text-muted-foreground">
-        {p.description}
-      </p>
-    )}
-    {(p.retry || p.children) && (
-      <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-        {p.retry && (
-          <Button size="sm" variant="outline" onClick={p.retry}>
-            <RefreshCw size={14} aria-hidden />
-            重试
-          </Button>
+}) => {
+  const inSettingCard = useContext(SettingCardCtx);
+  return (
+    <div
+      role={p.retry ? "alert" : "status"}
+      className={cn(
+        "flex min-h-0 flex-1 flex-col items-center justify-center-safe overflow-y-auto px-6 text-center",
+        inSettingCard ? "py-6" : "py-14",
+        p.className,
+      )}
+    >
+      <div className="flex w-full max-w-[460px] flex-col items-center gap-2">
+        {(p.icon || p.retry) && (
+          <div
+            className="mb-1 flex size-10 shrink-0 items-center justify-center rounded-[10px] border border-border-subtle bg-surface-subtle text-muted-foreground"
+            aria-hidden
+          >
+            {p.icon ?? <Unplug size={18} />}
+          </div>
         )}
-        {p.children}
+        <h2 className="m-0 text-[15px] font-semibold tracking-[-0.01em] text-foreground">
+          {p.title}
+        </h2>
+        {p.description && (
+          <p className="m-0 max-w-sm text-[13px] leading-relaxed text-muted-foreground">
+            {p.description}
+          </p>
+        )}
+        {(p.retry || p.children) && (
+          <div className="mt-2.5 flex w-full min-w-0 flex-wrap items-center justify-center gap-2">
+            {p.retry && (
+              <Button size="sm" variant="outline" onClick={p.retry}>
+                <RefreshCw size={14} aria-hidden />
+                重试
+              </Button>
+            )}
+            {p.children}
+          </div>
+        )}
       </div>
-    )}
-  </div>
-);
+    </div>
+  );
+};
 
 export function PageHeader(p: {
   icon?: N;
@@ -247,32 +325,13 @@ export function PageHeader(p: {
   actions?: N;
   className?: string;
 }) {
-  const { onOpen: nav } = useContext(NavCtx);
   return (
-    <header className="@container/navigation shrink-0 border-b border-border-subtle bg-surface">
-      <div
-        className={cn(
-          S.hdr,
-          nav &&
-            "pt-[max(0.625rem,env(safe-area-inset-top))] min-[860px]:pt-2.5",
-          p.className,
-        )}
-      >
+    <header className="shrink-0 border-b border-border-subtle bg-surface">
+      <div className={cn(S.hdr, p.className)}>
         <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
-          {nav && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className={S.nav}
-              onClick={nav}
-              aria-label="打开工作区导航栏"
-            >
-              <Menu size={18} aria-hidden />
-            </Button>
-          )}
           {p.icon && (
             <span
-              className="flex shrink-0 items-center text-muted-foreground [&>svg]:size-[18px] max-[640px]:hidden"
+              className="flex shrink-0 items-center text-muted-foreground/80 [&>svg]:size-[15px]"
               aria-hidden
             >
               {p.icon}
@@ -295,14 +354,7 @@ export function PageHeader(p: {
           )}
         </div>
         {p.actions && (
-          <div
-            className={cn(
-              S.act,
-              "min-[860px]:shrink-0 min-[860px]:flex-nowrap",
-            )}
-          >
-            {p.actions}
-          </div>
+          <div className={cn(S.act, "shrink-0 flex-nowrap")}>{p.actions}</div>
         )}
       </div>
     </header>
@@ -317,7 +369,7 @@ export const PageToolbar = (p: {
   <div className={cn(S.bar, p.className)}>
     {p.children ?? (
       <>
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5 max-[640px]:basis-full">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
           {p.left}
         </div>
         {p.right && <div className={S.act}>{p.right}</div>}
@@ -326,7 +378,7 @@ export const PageToolbar = (p: {
   </div>
 );
 export const PageSettingBody = (p: Box) => (
-  <div className="min-h-0 flex-1 overflow-y-auto bg-surface">
+  <div className="min-h-0 flex-1 overflow-y-auto bg-surface-subtle/60">
     <div className={cn(S.body, p.className)}>{p.children}</div>
   </div>
 );
@@ -334,19 +386,28 @@ export const PageSettingSection = (p: {
   title: string;
   description?: string;
   actions?: N;
+  tone?: "default" | "danger";
   children: N;
   className?: string;
 }) => (
   <section className={cn("flex flex-col", p.className)}>
-    <div className="flex items-end justify-between gap-4 pb-3.5 max-[640px]:flex-wrap">
+    <div className="flex items-end justify-between gap-4 pb-2.5">
       <div className="min-w-0 flex-1">
         <h2 className={S.secH}>{p.title}</h2>
         {p.description && <p className={S.desc}>{p.description}</p>}
       </div>
       {p.actions && <div className={S.act}>{p.actions}</div>}
     </div>
-    <div className="flex flex-col border-t border-border-subtle">
-      {p.children}
+    <div
+      className={
+        p.tone === "danger"
+          ? "flex flex-col overflow-hidden rounded-[12px] border border-err-border/75 bg-err-bg/45"
+          : "flex flex-col overflow-hidden rounded-[12px] border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(15,39,92,0.025)]"
+      }
+    >
+      <SettingCardCtx.Provider value={true}>
+        {p.children}
+      </SettingCardCtx.Provider>
     </div>
   </section>
 );
@@ -359,7 +420,7 @@ export const PageSettingRow = (p: {
 }) => (
   <div className={cn(S.row, ALIGN[p.align ?? "center"], p.className)}>
     <div className="min-w-0">
-      <div className="text-sm font-medium text-foreground">{p.label}</div>
+      <div className="text-[13px] font-medium text-foreground">{p.label}</div>
       {p.description && <p className={S.desc}>{p.description}</p>}
     </div>
     <div className="min-w-0">{p.children}</div>

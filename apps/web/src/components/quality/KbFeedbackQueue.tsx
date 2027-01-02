@@ -2,7 +2,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   BookPlus,
   CheckCircle2,
-  ExternalLink,
   Flag,
   MessageSquare,
   RotateCcw,
@@ -71,7 +70,7 @@ const CONV_F: Q.FieldSpec[] = [
   ["src", "关联 OKF 文档路径（可选）", "例如：architecture/auth.md", "mono"],
 ];
 const DOC_CLS =
-  "rounded-[6px] border border-border-subtle bg-surface px-2 py-0.5 text-xs text-accent-foreground transition-[transform,scale,background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] hover:border-accent-border hover:bg-accent motion-reduce:active:scale-100";
+  "rounded-[6px] border border-border-subtle bg-surface px-2 py-0.5 text-[12px] text-accent-foreground transition-[transform,scale,background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:border-accent-border [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent motion-reduce:active:scale-100";
 
 interface KbFeedbackQueueProps {
   config: ApiConfig;
@@ -329,7 +328,7 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
       : null;
     const hi =
       p.highlightFeedbackId === item.id
-        ? "bg-accent/55 text-foreground shadow-[inset_2px_0_0_var(--brand-blue),inset_0_0_0_1px_var(--accent-border)] hover:bg-accent/70"
+        ? "bg-accent/55 text-foreground shadow-[inset_2px_0_0_var(--brand-blue),inset_0_0_0_1px_var(--accent-border)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent/70"
         : "";
     const st = (s: ChatGovernanceStatus) => () => setStatus(item, s);
     const navDoc = () => doc && p.onNavigateWiki(doc, true);
@@ -341,12 +340,12 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
           () => inspect(item),
           undefined,
           busy,
+          "ghost",
         )}
-        {doc && b("核对文档", navDoc, ExternalLink)}
         {item.governanceStatus === "open" &&
-          b("开始处理", st("triaged"), Flag, busy)}
+          b("开始处理", st("triaged"), Flag, busy, "ghost")}
         {!res &&
-          b("转为 FAQ", () => inspect(item, true), BookPlus, busy, "muted")}
+          b("转为 FAQ", () => inspect(item, true), BookPlus, busy, "out")}
         {!res && b("标记已解决", st("resolved"), CheckCircle2, busy, "muted")}
         {res && b("重新打开", st("open"), RotateCcw, busy, "ghost")}
       </>
@@ -363,7 +362,7 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
             {(item.tags.length > 0 ? item.tags : [null]).map((t) => (
               <span
                 key={t ?? "d"}
-                className={`inline-flex rounded-[6px] border border-border-subtle bg-surface-subtle/70 px-2 py-0.5 text-xs ${t ? "font-medium text-text-secondary" : "text-muted-foreground"}`}
+                className={`inline-flex rounded-[6px] border border-border-subtle bg-surface-subtle/70 px-2 py-0.5 text-[12px] ${t ? "font-medium text-text-secondary" : "text-muted-foreground"}`}
               >
                 {t ? (TAGS[t] ?? t) : "回答有误"}
               </span>
@@ -372,15 +371,17 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
               · {formatRelativeTime(item.createdAt)}
             </span>
           </div>
-          <p
-            className={
-              item.comment
-                ? "text-[13px] text-foreground"
-                : "text-xs text-muted-foreground"
-            }
-          >
-            {item.comment || "用户未填写额外备注"}
-          </p>
+          {(item.comment || item.tags.length === 0) && (
+            <p
+              className={
+                item.comment
+                  ? "text-[13px] text-foreground"
+                  : "text-[12px] text-muted-foreground"
+              }
+            >
+              {item.comment || "未填写备注"}
+            </p>
+          )}
           {activeOriginal?.id === item.id && (
             <div className="mt-1 max-h-64 overflow-auto rounded-[10px] border border-border-subtle bg-surface-subtle/60 p-3 text-[13px] leading-relaxed wrap-anywhere">
               <h3 className="mb-2 font-semibold whitespace-pre-wrap text-foreground">
@@ -388,14 +389,14 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
               </h3>
               <MessageResponse
                 mode="static"
-                className="h-auto space-y-2 text-text-secondary [&_h3]:text-sm"
+                className="h-auto space-y-2 text-text-secondary [&_h3]:text-[13px]"
               >
                 {activeOriginal.answer || "未保存回答正文"}
               </MessageResponse>
             </div>
           )}
           {doc && (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
               <span className="text-muted-foreground">关联文档：</span>
               {Q.pageLink(title ?? doc, navDoc, DOC_CLS)}
             </div>
@@ -429,18 +430,7 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
   return (
     <>
       {queue.toolbar(
-        Q.filterSelect(
-          filter,
-          setFilter,
-          filters,
-          "按状态筛选问答反馈",
-          "h-8 w-28",
-        ),
-        null,
-        () => {
-          queue.refresh();
-          p.onFeedbackUpdated?.();
-        },
+        Q.filterSelect(filter, setFilter, filters, "按状态筛选问答反馈"),
       )}
       {accessBlocked ? (
         <PageState
@@ -468,19 +458,20 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
                 : "暂无问答反馈"
           }
           description={
-            <span className="text-[13px]">
-              {filter === "pending"
-                ? "用户在 AI 对话中点踩或标记回答有误的反馈会汇总到这里，便于复核来源与沉淀标准问答。"
-                : "当前筛选状态下暂无用户反馈记录。"}
-            </span>
+            filter === "pending" || filter === "all"
+              ? "用户对问答结果的反馈与纠错建议会汇总于此，支持一键转为常见问题。"
+              : "当前筛选状态下暂无用户反馈记录。"
           }
         />
       ) : (
-        queue.state || (
-          <div className="divide-y divide-border-subtle">
-            {queue.data?.feedback.map(renderItem)}
+        queue.state ||
+        ((queue.data?.feedback.length ?? 0) > 0 && (
+          <div className="bg-surface-subtle/35 px-6 py-5">
+            <div className="divide-y divide-border-subtle overflow-hidden rounded-[12px] border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(15,39,92,0.03)]">
+              {queue.data?.feedback.map(renderItem)}
+            </div>
           </div>
-        )
+        ))
       )}
       <Q.Modal
         key={modalResetKey}
@@ -496,7 +487,9 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
         onSubmit={onConvert}
       >
         {activeConv && (activeConv.comment || activeConv.tags.length > 0) && (
-          <div className={`px-3 py-2 text-xs text-text-secondary ${Q.CLS.box}`}>
+          <div
+            className={`px-3 py-2 text-[12px] text-text-secondary ${Q.CLS.box}`}
+          >
             <div className="font-medium text-foreground">原反馈上下文</div>
             {activeConv.comment && (
               <p className="mt-1 leading-relaxed">{activeConv.comment}</p>

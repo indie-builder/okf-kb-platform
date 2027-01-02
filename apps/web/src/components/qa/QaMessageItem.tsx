@@ -135,7 +135,7 @@ export function QaMessageItem(p: {
       </M.MessageBranchContent>
       <M.MessageBranchSelector className="h-6">
         <M.MessageBranchPrevious className={UACT} />
-        <M.MessageBranchPage className="px-1 font-mono text-xs tabular-nums text-muted-foreground" />
+        <M.MessageBranchPage className="px-1 font-mono text-[12px] tabular-nums text-muted-foreground" />
         <M.MessageBranchNext className={UACT} />
       </M.MessageBranchSelector>
     </M.MessageBranch>
@@ -260,10 +260,10 @@ export function QaMessageItem(p: {
           const lbl = run ? (
             <Shimmer
               as="span"
-              className="text-xs"
+              className="text-[12px]"
             >{`${name} 执行中...`}</Shimmer>
           ) : (
-            <span className="font-mono text-xs text-text-secondary">
+            <span className="font-mono text-[12px] text-text-secondary">
               {name}
               {out?.durationMs != null
                 ? ` · ${H.formatDurationMs(out.durationMs)}`
@@ -275,7 +275,7 @@ export function QaMessageItem(p: {
               key={part.toolCallId}
               icon={part.toolName.includes("search") ? I.Search : I.FileSearch}
               status={run ? "active" : "complete"}
-              className="text-xs [&>div:first-child>svg]:size-3.5 [&>div:first-child>svg]:text-muted-foreground"
+              className="text-[12px] [&>div:first-child>svg]:size-3.5 [&>div:first-child>svg]:text-muted-foreground"
               label={lbl}
               description={out?.summary}
             >
@@ -310,7 +310,7 @@ export function QaMessageItem(p: {
                 </COT.ChainOfThoughtSearchResults>
               )}
               <TL.Tool className="group/raw mb-0 rounded-none border-0 bg-transparent">
-                <CollapsibleTrigger className="inline-flex cursor-pointer items-center gap-1 rounded-[6px] py-0.5 text-xs font-normal text-muted-foreground outline-none transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-foreground focus-visible:text-foreground">
+                <CollapsibleTrigger className="inline-flex cursor-pointer items-center gap-1 rounded-[6px] py-0.5 text-[12px] font-normal text-muted-foreground outline-none transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-foreground focus-visible:text-foreground">
                   查看原始返回
                   <I.ChevronDown
                     size={11}
@@ -343,7 +343,7 @@ export function QaMessageItem(p: {
     <M.Message from="assistant" className="max-w-full">
       <M.MessageContent className="w-full gap-3">
         {meta?.mode === "extractive-fallback" && !p.isStreaming && (
-          <div className="flex items-center gap-1.5 text-xs text-text-secondary">
+          <div className="flex items-center gap-1.5 text-[12px] text-text-secondary">
             <I.BookOpen size={14} className="shrink-0" aria-hidden />
             {cits.length
               ? "以下内容摘自知识库，未调用生成模型。"
@@ -351,7 +351,9 @@ export function QaMessageItem(p: {
           </div>
         )}
         {meta?.aborted && !p.isStreaming && (
-          <div className="text-xs text-muted-foreground">已手动停止生成</div>
+          <div className="text-[12px] text-muted-foreground">
+            已手动停止生成
+          </div>
         )}
         {cot}
         {text ? (
@@ -428,7 +430,7 @@ export function QaMessageItem(p: {
               />
             </M.MessageActions>
             {timing && (
-              <span className="okf-hover-reveal ml-auto font-mono text-xs tabular-nums text-muted-foreground">
+              <span className="okf-hover-reveal ml-auto font-mono text-[12px] tabular-nums text-muted-foreground">
                 {timing}
               </span>
             )}

@@ -17,6 +17,13 @@ export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));
 }
 
+export function formatShortcut(key: string): string {
+  const isMac =
+    typeof navigator !== "undefined" &&
+    /Mac|iPhone|iPad/.test(navigator.platform);
+  return isMac ? `⌘${key}` : `Ctrl ${key}`;
+}
+
 export function formatInitials(
   name?: string | null,
   email?: string | null,

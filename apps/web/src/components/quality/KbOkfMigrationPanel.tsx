@@ -65,7 +65,7 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
 
   const summary = result
     ? `上次预览：${result.migratedPages.length} 篇文档 · ${result.portableLinksConverted} 处链接`
-    : "只读预览迁移范围，实际写入请使用 CLI 或 MCP";
+    : "预览迁移范围 · 写入走 CLI / MCP";
 
   return (
     <Q.QualitySectionShell
@@ -81,14 +81,15 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
           : "bg-[var(--brand-blue)]",
         <ChevronRight
           size={14}
+          aria-hidden
           className={`shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none ${expanded ? "rotate-90" : ""}`}
         />,
       ]}
     >
       {expanded && (
-        <div className="flex flex-col gap-4 border-t border-border-subtle bg-surface px-4 py-4 min-[860px]:px-6">
+        <div className="flex flex-col gap-4 border-t border-border-subtle bg-surface px-6 py-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+            <label className="flex cursor-pointer items-center gap-2 text-[12px] text-text-secondary">
               <Checkbox
                 checked={portableLinks}
                 disabled={busy}
@@ -118,50 +119,55 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                 {busyId === "preview" ? "预览中..." : "预览变更"}
               </Button>
             ) : (
-              <span className="text-xs text-muted-foreground">
+              <span className="text-[12px] text-muted-foreground">
                 需具备 kb:update 权限方可在 Web 预览迁移结果
               </span>
             )}
           </div>
 
-          <div
-            className={`flex flex-col gap-2 px-3.5 py-2.5 text-xs ${Q.CLS.box}`}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 text-text-secondary">
-              <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+          <div className="rounded-[10px] border border-border-subtle bg-surface-subtle/50 px-4 py-3 text-left">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2 text-[13px] font-medium text-foreground">
                 <Terminal
-                  size={12}
-                  className="text-muted-foreground"
+                  size={14}
+                  className="shrink-0 text-muted-foreground"
                   aria-hidden
                 />
-                实际执行请使用 CLI 或 MCP（
-                <code className="font-mono text-foreground">
-                  kb_migrate_v03
-                </code>
-                ）
+                CLI / MCP 执行
               </span>
+              <span className="shrink-0 font-mono text-[12px] text-muted-foreground">
+                kb_migrate_v03
+              </span>
+            </div>
+            <div className="mt-2.5 flex items-center gap-2 border-t border-border-subtle/70 pt-2.5">
+              <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[12px] leading-5 text-foreground select-all">
+                {cliCmd}
+              </code>
               <Button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 size="xs"
-                className="h-6 bg-surface"
+                className="h-7 shrink-0 gap-1.5 px-2 text-[12px]"
                 onClick={copyCli}
               >
                 {copiedCmd ? (
-                  <Check size={11} className="text-ok" aria-hidden />
+                  <Check size={12} className="text-ok" aria-hidden />
                 ) : (
-                  <Copy size={11} aria-hidden />
+                  <Copy
+                    size={12}
+                    className="text-muted-foreground"
+                    aria-hidden
+                  />
                 )}
-                {copiedCmd ? "已复制" : "复制命令"}
+                {copiedCmd ? "已复制" : "复制"}
               </Button>
             </div>
-            <code className="overflow-x-auto whitespace-nowrap rounded-[7px] border border-border-subtle bg-surface px-2.5 py-1.5 font-mono text-xs text-foreground select-all">
-              {cliCmd}
-            </code>
           </div>
 
           {result && (
-            <div className={`flex flex-col gap-3 p-3.5 text-xs ${Q.CLS.box}`}>
+            <div
+              className={`flex flex-col gap-3 p-3.5 text-[12px] ${Q.CLS.box}`}
+            >
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="accent">
                   <CheckCircle2 size={11} aria-hidden />
@@ -183,7 +189,7 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                       key={pg}
                       type="button"
                       onClick={() => p.onNavigateWiki(pg)}
-                      className="cursor-pointer rounded-[6px] border border-border-subtle bg-surface px-2 py-0.5 font-mono text-xs text-accent-foreground transition-[transform,scale,background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] hover:border-accent-border hover:bg-accent motion-reduce:active:scale-100"
+                      className="max-w-full cursor-pointer truncate rounded-[6px] border border-border-subtle bg-surface px-2 py-0.5 text-left font-mono text-[12px] text-accent-foreground transition-[transform,scale,background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:border-accent-border [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent motion-reduce:active:scale-100"
                     >
                       {pg}
                     </button>
@@ -206,7 +212,7 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                     <span>迁移提醒 ({result.warnings.length})</span>
                   </div>
                   {result.warnings.map((w, i) => (
-                    <div key={`${w}-${i}`} className="text-xs">
+                    <div key={`${w}-${i}`} className="text-[12px]">
                       {w}
                     </div>
                   ))}

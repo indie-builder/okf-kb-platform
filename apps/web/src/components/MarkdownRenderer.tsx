@@ -89,7 +89,7 @@ export default function MarkdownRenderer(props: StreamdownProps) {
       {needsMath && mathError && !activeMath && (
         <div
           role="status"
-          className="mb-2 flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+          className="mb-2 flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn"
         >
           <span>数学公式加载失败</span>
           <button

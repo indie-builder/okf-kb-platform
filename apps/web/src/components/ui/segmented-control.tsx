@@ -36,7 +36,7 @@ export const SegmentedControlItem = ({
 }: P<typeof UiSegmentedControlItem>) => (
   <UiSegmentedControlItem
     className={cn(
-      "relative z-1 inline-flex cursor-pointer select-none touch-manipulation items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 py-1 text-xs font-medium text-muted-foreground outline-none transition-[transform,scale,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] data-checked:text-foreground data-disabled:opacity-50 data-disabled:active:scale-100",
+      "relative z-1 inline-flex cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 py-1 text-[12px] font-medium text-muted-foreground outline-none transition-[transform,scale,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] data-checked:text-foreground data-disabled:opacity-50 data-disabled:active:scale-100",
       className,
     )}
     {...props}

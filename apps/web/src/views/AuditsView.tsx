@@ -192,21 +192,6 @@ const extractEvidenceLineLabel = (uri: string) => {
   return formatSourceAnchor(raw) ?? raw;
 };
 
-const formatSideEffectNotice = (
-  mode: ScenarioAuditMode,
-  autoPropose: boolean,
-  escalateGaps: boolean,
-) => {
-  const modeLabel = AUDIT_MODE_LABELS[mode];
-  if (autoPropose && escalateGaps)
-    return `执行前说明：本次将以「${modeLabel}」扫描仓库与配置，发现漂移时将自动创建候选分支提案，并将严重/警告缺口上报为知识需求工单。`;
-  if (autoPropose)
-    return `执行前说明：本次将以「${modeLabel}」扫描仓库与配置，发现漂移时将自动创建候选分支提案，不上报缺口工单。`;
-  if (escalateGaps)
-    return `执行前说明：本次将以「${modeLabel}」扫描仓库与配置，仅将严重/警告缺口上报为知识需求工单，不创建候选分支提案。`;
-  return `执行前说明：本次将以「${modeLabel}」执行只读扫描，仅保存本次审计记录，不创建候选分支提案也不上报缺口工单。`;
-};
-
 const AUDIT_LIST_PARAMS = { page: 1, pageSize: 50 };
 
 export function AuditsView({
@@ -240,9 +225,6 @@ export function AuditsView({
   const [kindFilter, setKindFilter] = useState<
     ScenarioAuditFindingKind | "all"
   >("all");
-  const [mobilePane, setMobilePane] = useState<"list" | "detail">(
-    selectedAuditId ? "detail" : "list",
-  );
 
   const [runningAudit, setRunningAudit] = useState(false);
   const [auditError, setAuditError] = useState("");
@@ -361,7 +343,6 @@ export function AuditsView({
     setDiffText("");
     setDiffRepo("");
     clearDriftState();
-    setMobilePane(selectedAuditId ? "detail" : "list");
   }, [kb.id, selectedAuditId, clearDriftState]);
 
   useEffect(() => {
@@ -370,7 +351,6 @@ export function AuditsView({
     setLocalSelectedId(selectedAuditId);
     if (selectedAuditId) {
       setActiveTab("audit");
-      setMobilePane("detail");
     }
   }, [selectedAuditId]);
 
@@ -569,8 +549,6 @@ export function AuditsView({
 
   const selectRun = (auditId?: string, replace?: boolean) => {
     setLocalSelectedId(auditId);
-    if (auditId) setMobilePane("detail");
-    else setMobilePane("list");
     onSelectAuditId?.(auditId, replace);
   };
 
@@ -629,7 +607,6 @@ export function AuditsView({
           if (runSeqRef.current !== runSeq || !canPublishCache()) return;
           setLocalSelectedId(next.id);
           setKindFilter("all");
-          setMobilePane("detail");
           onSelectAuditId?.(next.id);
           onBadgesChanged?.();
           onNotify(
@@ -742,9 +719,10 @@ export function AuditsView({
     );
   };
 
-  const headerCount = historyLoaded
+  const rawCount = historyLoaded
     ? Math.max(visibleHistory.length, historyTotal)
     : undefined;
+  const headerCount = rawCount || undefined;
   const primaryCtaLabel =
     auditMode === "incremental" ? "执行增量扫描" : "执行全量自查";
   const initialSplitLoading =
@@ -788,17 +766,6 @@ export function AuditsView({
 
   return (
     <PageShell>
-      <PageHeader
-        icon={<I.ShieldAlert size={17} />}
-        title="自查与漂移"
-        count={headerCount}
-        meta={
-          <span className="truncate text-[12px] text-muted-foreground">
-            {kb.name}
-          </span>
-        }
-      />
-
       <Tabs
         value={activeTab}
         onValueChange={(value) => {
@@ -806,34 +773,43 @@ export function AuditsView({
         }}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
-        <div className="flex h-10 shrink-0 items-center justify-between border-b border-border-subtle bg-surface px-6 max-[860px]:px-4">
-          <TabsList
-            variant="underline"
-            aria-label="自查与漂移工作台视图"
-            className="gap-1"
-          >
-            <TabsTab variant="underline" value="audit">
-              <I.ShieldCheck size={14} aria-hidden />
-              <span>场景漂移自查</span>
-            </TabsTab>
-            <TabsTab variant="underline" value="diff">
-              <I.GitCompareArrows size={14} aria-hidden />
-              <span>Git Diff 漂移检测</span>
-            </TabsTab>
-          </TabsList>
-        </div>
+        <PageHeader
+          icon={<I.ShieldAlert size={17} />}
+          title="自查与漂移"
+          count={headerCount}
+          meta={
+            <span className="truncate text-[12px] text-muted-foreground">
+              {kb.name}
+            </span>
+          }
+          actions={
+            <TabsList
+              aria-label="自查与漂移工作台视图"
+              className="h-8 border-border-subtle bg-surface-subtle/80 p-0.5"
+            >
+              <TabsTab value="audit" className="h-full px-2.5 py-0 text-[12px]">
+                <I.ShieldCheck size={13} aria-hidden />
+                <span>场景漂移自查</span>
+              </TabsTab>
+              <TabsTab value="diff" className="h-full px-2.5 py-0 text-[12px]">
+                <I.GitCompareArrows size={13} aria-hidden />
+                <span>Git Diff 漂移检测</span>
+              </TabsTab>
+            </TabsList>
+          }
+        />
 
         <TabsPanel
           value="audit"
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
         >
-          <div className="shrink-0 border-b border-border-subtle bg-surface-subtle/40 px-6 py-3 max-[860px]:px-4">
+          <div className="shrink-0 border-b border-border-subtle bg-surface-subtle/40 px-6 py-2.5">
             {effectiveCanWrite ? (
               <div className="flex flex-col gap-2">
                 <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5 text-[13px] text-text-secondary">
                   <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
                     <div className="flex items-center gap-2">
-                      <span className="shrink-0 text-xs font-medium text-muted-foreground">
+                      <span className="shrink-0 text-[12px] font-medium text-muted-foreground">
                         扫描模式
                       </span>
                       <Select<ScenarioAuditMode>
@@ -846,7 +822,7 @@ export function AuditsView({
                       >
                         <SelectTrigger
                           aria-label="扫描模式"
-                          className="h-7 w-[116px] bg-surface text-xs"
+                          className="h-8 w-[136px] bg-surface text-[12px]"
                         >
                           <SelectValue />
                         </SelectTrigger>
@@ -860,7 +836,7 @@ export function AuditsView({
                       </Select>
                     </div>
 
-                    <label className="inline-flex min-h-7 cursor-pointer select-none items-center gap-2">
+                    <label className="inline-flex min-h-8 cursor-pointer select-none items-center gap-2">
                       <Checkbox
                         aria-label="自动创建候选分支提案"
                         checked={autoPropose}
@@ -870,7 +846,7 @@ export function AuditsView({
                       <span>自动创建候选分支提案</span>
                     </label>
 
-                    <label className="inline-flex min-h-7 cursor-pointer select-none items-center gap-2">
+                    <label className="inline-flex min-h-8 cursor-pointer select-none items-center gap-2">
                       <Checkbox
                         aria-label="自动上报缺口工单"
                         checked={escalateGaps}
@@ -908,32 +884,17 @@ export function AuditsView({
                   </Button>
                 </div>
 
-                <div className="flex items-start gap-1.5 text-xs leading-5 text-muted-foreground">
-                  <I.Info
-                    size={13}
-                    className="mt-1 shrink-0 text-accent-foreground"
-                    aria-hidden
-                  />
-                  <span>
-                    {formatSideEffectNotice(
-                      auditMode,
-                      autoPropose,
-                      escalateGaps,
-                    )}
-                  </span>
-                </div>
-
                 {auditError && (
                   <p
                     role="alert"
-                    className="m-0 rounded-[8px] bg-err-bg px-3 py-2 text-xs text-err ring-1 ring-inset ring-err-border/80"
+                    className="m-0 rounded-[8px] bg-err-bg px-3 py-2 text-[12px] text-err ring-1 ring-inset ring-err-border/80"
                   >
                     {auditError}
                   </p>
                 )}
               </div>
             ) : (
-              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <div className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
                 <I.Lock size={13} className="shrink-0" aria-hidden />
                 <span>
                   当前账号为只读权限，可查看历次自查与漂移详情；如需执行扫描请联系知识库维护者。
@@ -950,23 +911,50 @@ export function AuditsView({
               description={historyError}
               retry={() => void refetchHistory()}
             />
+          ) : !visibleHistory.length &&
+            !historyError &&
+            !historyRefreshWarning &&
+            !detailRun &&
+            !detailError &&
+            !detailLoading ? (
+            <PageState
+              icon={<I.ShieldAlert size={20} />}
+              title="暂无自查记录"
+              description={
+                effectiveCanWrite
+                  ? `确认上方选项后点击「${primaryCtaLabel}」，检测未登记消费方、开关漂移与仓库基线落后。`
+                  : "当前知识库尚无自查记录。"
+              }
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={historyLoading || historyRefreshing}
+                onClick={() => void refetchHistory()}
+              >
+                <I.RefreshCw
+                  size={13}
+                  className={cn(
+                    (historyLoading || historyRefreshing) && "animate-spin",
+                  )}
+                  aria-hidden
+                />
+                <span>刷新记录</span>
+              </Button>
+            </PageState>
           ) : (
             <div className="flex min-h-0 flex-1 overflow-hidden">
               <aside
                 aria-label="自查历史记录"
-                className={cn(
-                  "flex min-h-0 w-[300px] shrink-0 flex-col border-r border-border-subtle bg-surface-subtle/40 max-md:w-full max-md:border-r-0 lg:w-[316px]",
-                  mobilePane === "detail" &&
-                    (activeRun || detailError || detailLoading) &&
-                    "max-md:hidden",
-                )}
+                className="flex min-h-0 w-[316px] shrink-0 flex-col border-r border-border-subtle bg-surface-subtle/40"
               >
                 <div className="flex h-10 shrink-0 items-center justify-between border-b border-border-subtle px-4">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-foreground">
+                    <span className="text-[12px] font-semibold text-foreground">
                       自查历史
                     </span>
-                    <span className="rounded-[6px] bg-surface-muted/80 px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
+                    <span className="rounded-[6px] bg-surface-muted/80 px-1.5 py-0.5 font-mono text-[12px] font-medium tabular-nums text-muted-foreground">
                       {Math.max(visibleHistory.length, historyTotal)}
                     </span>
                   </div>
@@ -975,6 +963,7 @@ export function AuditsView({
                     variant="ghost"
                     size="icon-sm"
                     aria-label="刷新自查历史"
+                    title="刷新"
                     disabled={historyLoading || historyRefreshing}
                     onClick={() => void refetchHistory()}
                   >
@@ -991,7 +980,7 @@ export function AuditsView({
                 {historyRefreshWarning && (
                   <div
                     role="alert"
-                    className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+                    className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn"
                   >
                     <span
                       className="min-w-0 truncate"
@@ -1017,7 +1006,7 @@ export function AuditsView({
                       <p className="m-0 text-[13px] font-medium text-foreground">
                         未能加载自查历史
                       </p>
-                      <p className="m-0 text-xs leading-5 text-muted-foreground">
+                      <p className="m-0 text-[12px] leading-5 text-muted-foreground">
                         {historyError}
                       </p>
                       <Button
@@ -1031,19 +1020,9 @@ export function AuditsView({
                       </Button>
                     </div>
                   ) : !visibleHistory.length ? (
-                    <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
-                      <div className="flex size-10 items-center justify-center rounded-[10px] bg-surface text-muted-foreground ring-1 ring-inset ring-border-subtle">
-                        <I.ShieldAlert size={18} aria-hidden />
-                      </div>
-                      <p className="m-0 text-[13px] font-medium text-foreground">
-                        暂无自查记录
-                      </p>
-                      <p className="m-0 text-xs leading-5 text-muted-foreground">
-                        {effectiveCanWrite
-                          ? "确认上方扫描选项后，点击「执行全量自查」扫描未登记消费方、配置开关漂移与仓库基线落后。"
-                          : "当前知识库尚无自查记录。"}
-                      </p>
-                    </div>
+                    <p className="m-0 px-4 py-8 text-center text-[12px] text-muted-foreground">
+                      暂无历史记录
+                    </p>
                   ) : (
                     <div className="flex flex-col divide-y divide-border-subtle">
                       {visibleHistory.map((run) => {
@@ -1063,8 +1042,8 @@ export function AuditsView({
                             className={cn(
                               "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 rounded-none px-4 py-3 text-left font-normal whitespace-normal text-foreground active:scale-100 focus-visible:outline-offset-[-2px]",
                               isSelected
-                                ? "bg-accent/60 shadow-[inset_2px_0_0_var(--brand-blue)] hover:bg-accent/60 hover:text-foreground"
-                                : "bg-transparent hover:bg-surface/80 hover:text-foreground",
+                                ? "bg-accent/65 text-foreground shadow-[inset_2px_0_0_var(--primary)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent/80"
+                                : "bg-transparent [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface/80 [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
                             )}
                           >
                             <div className="flex w-full items-center justify-between gap-2">
@@ -1081,12 +1060,14 @@ export function AuditsView({
                                 />
                                 {statusMeta.label}
                               </Badge>
-                              <span className="font-mono text-xs font-medium tabular-nums text-foreground">
-                                {run.summary.totalFindings} 项风险
-                              </span>
+                              {run.summary.totalFindings > 0 && (
+                                <span className="font-mono text-[12px] font-medium tabular-nums text-foreground">
+                                  {run.summary.totalFindings} 项风险
+                                </span>
+                              )}
                             </div>
 
-                            <div className="flex w-full items-center justify-between gap-2 text-xs text-text-secondary">
+                            <div className="flex w-full items-center justify-between gap-2 text-[12px] text-text-secondary">
                               <span className="truncate font-medium">
                                 {AUDIT_MODE_LABELS[run.mode]} ·{" "}
                                 {AUDIT_TRIGGER_LABELS[run.trigger]}
@@ -1094,14 +1075,16 @@ export function AuditsView({
                               <time
                                 dateTime={run.createdAt}
                                 title={new Date(run.createdAt).toLocaleString()}
-                                className="shrink-0 text-[11px] tabular-nums text-muted-foreground"
+                                className="shrink-0 text-[12px] tabular-nums text-muted-foreground"
                               >
                                 {formatRelativeTime(run.createdAt)}
                               </time>
                             </div>
 
-                            <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] tabular-nums text-muted-foreground">
-                              <span>提案 {proposalCount}</span>
+                            <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] tabular-nums text-muted-foreground">
+                              {proposalCount > 0 && (
+                                <span>提案 {proposalCount}</span>
+                              )}
                               {requestCount > 0 && (
                                 <span className="font-medium text-warn">
                                   工单 {requestCount}
@@ -1119,26 +1102,10 @@ export function AuditsView({
 
               <section
                 aria-label="自查详情"
-                className={cn(
-                  "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-surface",
-                  mobilePane === "list" &&
-                    visibleHistory.length > 0 &&
-                    "max-md:hidden",
-                )}
+                className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-surface"
               >
                 {detailError ? (
                   <div className="flex min-h-0 flex-1 flex-col">
-                    <div className="flex items-center border-b border-border-subtle px-4 py-2.5 md:hidden">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => setMobilePane("list")}
-                      >
-                        <I.ArrowLeft size={13} aria-hidden />
-                        返回记录列表
-                      </Button>
-                    </div>
                     <PageState
                       icon={<I.AlertTriangle size={20} />}
                       title="无法打开该自查记录"
@@ -1167,16 +1134,16 @@ export function AuditsView({
                     title="尚未产生自查报告"
                     description={
                       effectiveCanWrite
-                        ? "确认上方自查选项后，点击「执行全量自查」扫描已接入代码仓库、运行时开关和跨库共享依赖。"
+                        ? `确认上方自查选项后，点击「${primaryCtaLabel}」扫描已接入代码仓库、运行时开关和跨库共享依赖。`
                         : "当前知识库尚无历史自查记录。"
                     }
                   />
                 ) : (
-                  <div className="mx-auto flex w-full max-w-[980px] flex-col gap-5 px-6 py-5 max-[860px]:px-4">
+                  <div className="mx-auto flex w-full max-w-[980px] flex-col gap-5 px-6 py-5">
                     {detailRefreshWarning && (
                       <div
                         role="alert"
-                        className="flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+                        className="flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn"
                       >
                         <span
                           className="min-w-0 truncate"
@@ -1197,19 +1164,6 @@ export function AuditsView({
                     )}
                     <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle pb-4">
                       <div className="flex min-w-0 flex-col gap-1.5">
-                        <div className="flex items-center gap-2 md:hidden">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            className="-ml-2"
-                            onClick={() => setMobilePane("list")}
-                          >
-                            <I.ArrowLeft size={13} aria-hidden />
-                            返回记录列表
-                          </Button>
-                        </div>
-
                         <div className="flex flex-wrap items-center gap-2">
                           <Badge
                             variant={
@@ -1240,19 +1194,21 @@ export function AuditsView({
                             )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted-foreground">
                           <time
                             dateTime={activeRun.createdAt}
-                            className="font-mono tabular-nums"
+                            title={new Date(
+                              activeRun.createdAt,
+                            ).toLocaleString()}
+                            className="tabular-nums"
                           >
-                            {new Date(activeRun.createdAt).toLocaleString()}
+                            {formatRelativeTime(activeRun.createdAt)}
                           </time>
-                          <span>{formatRelativeTime(activeRun.createdAt)}</span>
                           <span
                             title={activeRun.id}
-                            className="font-mono text-[11px] tabular-nums text-muted-foreground"
+                            className="font-mono text-[12px] tabular-nums text-muted-foreground"
                           >
-                            #{middleTruncate(activeRun.id, 24)}
+                            #{middleTruncate(activeRun.id, 20)}
                           </span>
                         </div>
                       </div>
@@ -1309,45 +1265,66 @@ export function AuditsView({
 
                     <section
                       aria-label="本次自查摘要"
-                      className="grid grid-cols-2 gap-px overflow-hidden rounded-[10px] bg-border-subtle ring-1 ring-inset ring-border-subtle lg:grid-cols-4"
+                      className="grid grid-cols-4 gap-px overflow-hidden rounded-[10px] bg-border-subtle ring-1 ring-inset ring-border-subtle"
                     >
                       <div className="bg-surface-subtle/60 px-4 py-3">
-                        <div className="text-[11.5px] font-medium text-muted-foreground">
+                        <div className="text-[12px] font-medium text-muted-foreground">
                           发现漂移项
                         </div>
-                        <div className="mt-1 font-mono text-[20px] font-semibold tracking-[-0.02em] tabular-nums text-foreground">
+                        <div
+                          className={cn(
+                            "mt-1 font-mono text-[18px] font-semibold tracking-[-0.02em] tabular-nums",
+                            activeRun.summary.totalFindings > 0
+                              ? "text-foreground"
+                              : "text-muted-foreground",
+                          )}
+                        >
                           {activeRun.summary.totalFindings}
                         </div>
                       </div>
 
                       <div className="bg-surface-subtle/60 px-4 py-3">
-                        <div className="text-[11.5px] font-medium text-muted-foreground">
+                        <div className="text-[12px] font-medium text-muted-foreground">
                           生成候选提案
                         </div>
-                        <div className="mt-1 font-mono text-[20px] font-semibold tracking-[-0.02em] tabular-nums text-accent-foreground">
+                        <div
+                          className={cn(
+                            "mt-1 font-mono text-[18px] font-semibold tracking-[-0.02em] tabular-nums",
+                            activeRun.summary.createdProposalIds.length > 0
+                              ? "text-accent-foreground"
+                              : "text-muted-foreground",
+                          )}
+                        >
                           {activeRun.summary.createdProposalIds.length}
                         </div>
                       </div>
 
                       <div className="bg-surface-subtle/60 px-4 py-3">
-                        <div className="text-[11.5px] font-medium text-muted-foreground">
+                        <div className="text-[12px] font-medium text-muted-foreground">
                           上报缺口工单
                         </div>
-                        <div className="mt-1 font-mono text-[20px] font-semibold tracking-[-0.02em] tabular-nums text-warn">
+                        <div
+                          className={cn(
+                            "mt-1 font-mono text-[18px] font-semibold tracking-[-0.02em] tabular-nums",
+                            activeRun.summary.createdRequestIds.length > 0
+                              ? "text-warn"
+                              : "text-muted-foreground",
+                          )}
+                        >
                           {activeRun.summary.createdRequestIds.length}
                         </div>
                       </div>
 
                       <div className="bg-surface-subtle/60 px-4 py-3">
-                        <div className="text-[11.5px] font-medium text-muted-foreground">
+                        <div className="text-[12px] font-medium text-muted-foreground">
                           扫描范围
                         </div>
-                        <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
+                        <div className="mt-1 text-[13px] font-semibold tabular-nums text-foreground">
                           {activeRun.summary.scannedScenarios} 场景 ·{" "}
                           {activeRun.summary.scannedFiles} 文件
                         </div>
                         {activeRepoCount > 0 && (
-                          <div className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
+                          <div className="mt-0.5 text-[12px] tabular-nums text-muted-foreground">
                             涉及 {activeRepoCount} 个仓库
                           </div>
                         )}
@@ -1393,19 +1370,10 @@ export function AuditsView({
                           className="mt-0.5 shrink-0 text-ok"
                           aria-hidden
                         />
-                        <div className="flex min-w-0 flex-col gap-1.5">
-                          <div className="flex items-center gap-2">
-                            <Badge variant="success" className="gap-1.5">
-                              <span
-                                className="size-1.5 shrink-0 rounded-full bg-ok-dot"
-                                aria-hidden
-                              />
-                              无异常
-                            </Badge>
-                            <span className="text-xs font-medium text-ok">
-                              场景与代码基线一致
-                            </span>
-                          </div>
+                        <div className="flex min-w-0 flex-col gap-1">
+                          <span className="text-[13px] font-semibold text-ok">
+                            场景与代码基线一致
+                          </span>
                           <p className="m-0 text-[13px] leading-5 text-ok">
                             本次扫描未发现未登记消费方、配置开关漂移或仓库基线落后问题。
                           </p>
@@ -1435,7 +1403,7 @@ export function AuditsView({
                           return (
                             <article
                               key={finding.id}
-                              className="flex min-w-0 flex-col gap-2 px-1 py-4 transition-[background-color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-subtle/60"
+                              className="flex min-w-0 flex-col gap-2 px-1 py-4 transition-[background-color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle/60"
                             >
                               <div className="flex flex-wrap items-start justify-between gap-2">
                                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -1461,19 +1429,19 @@ export function AuditsView({
                                     onClick={() =>
                                       onOpenScenarioPage(finding.scenarioPath)
                                     }
-                                    className="min-w-0 cursor-pointer truncate text-left text-[13px] font-semibold text-accent-foreground hover:underline focus-visible:rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]"
+                                    className="min-w-0 cursor-pointer truncate text-left text-[13px] font-semibold text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:underline focus-visible:rounded focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]"
                                   >
                                     {finding.scenarioTitle ??
                                       middleTruncate(finding.scenarioPath, 44)}
                                   </button>
                                 </div>
 
-                                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                <div className="flex shrink-0 flex-wrap items-center gap-1.5 empty:hidden">
                                   {proposalId && (
                                     <Button
                                       type="button"
                                       size="xs"
-                                      variant="default"
+                                      variant="outline"
                                       onClick={() => onOpenProposal(proposalId)}
                                     >
                                       <I.GitPullRequest size={12} aria-hidden />
@@ -1484,7 +1452,8 @@ export function AuditsView({
                                     <Button
                                       type="button"
                                       size="xs"
-                                      variant="outline"
+                                      variant="ghost"
+                                      className="text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
                                       onClick={onOpenRequests}
                                     >
                                       <I.MessageCircleQuestion
@@ -1501,7 +1470,8 @@ export function AuditsView({
                                           <Button
                                             type="button"
                                             size="xs"
-                                            variant="outline"
+                                            variant="ghost"
+                                            className="text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground"
                                             onClick={() =>
                                               onOpenExternalScenario(
                                                 crossKbRef.kbId,
@@ -1520,7 +1490,8 @@ export function AuditsView({
                                           <Button
                                             type="button"
                                             size="xs"
-                                            variant="outline"
+                                            variant="ghost"
+                                            className="text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground"
                                             onClick={() =>
                                               onOpenExternalWikiPage(
                                                 crossKbRef.kbId,
@@ -1545,7 +1516,8 @@ export function AuditsView({
                                         <Button
                                           type="button"
                                           size="xs"
-                                          variant="outline"
+                                          variant="ghost"
+                                          className="text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground"
                                           onClick={() =>
                                             onOpenScenarioPage(
                                               crossKbRef.pagePath,
@@ -1563,7 +1535,8 @@ export function AuditsView({
                                       <Button
                                         type="button"
                                         size="xs"
-                                        variant="outline"
+                                        variant="ghost"
+                                        className="text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground"
                                         onClick={() =>
                                           onOpenWikiPage(crossKbRef.pagePath)
                                         }
@@ -1581,7 +1554,8 @@ export function AuditsView({
                                         <Button
                                           type="button"
                                           size="xs"
-                                          variant="outline"
+                                          variant="ghost"
+                                          className="text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground"
                                           onClick={() =>
                                             onOpenScenarioPage(localSharedDoc)
                                           }
@@ -1597,7 +1571,8 @@ export function AuditsView({
                                       <Button
                                         type="button"
                                         size="xs"
-                                        variant="outline"
+                                        variant="ghost"
+                                        className="text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground"
                                         onClick={() =>
                                           onOpenWikiPage(localSharedDoc)
                                         }
@@ -1606,17 +1581,6 @@ export function AuditsView({
                                         打开关联文档
                                       </Button>
                                     ))}
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="outline"
-                                    onClick={() =>
-                                      onOpenScenarioPage(finding.scenarioPath)
-                                    }
-                                  >
-                                    <I.ArrowUpRight size={12} aria-hidden />
-                                    打开场景
-                                  </Button>
                                 </div>
                               </div>
 
@@ -1633,7 +1597,7 @@ export function AuditsView({
                                   {finding.symbol && (
                                     <span
                                       title={finding.symbol}
-                                      className="inline-flex min-w-0 max-w-full items-center rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-[11px] text-text-secondary ring-1 ring-inset ring-border-subtle"
+                                      className="inline-flex min-w-0 max-w-full items-center rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-[12px] text-text-secondary ring-1 ring-inset ring-border-subtle"
                                     >
                                       <span className="truncate">
                                         标识: {finding.symbol}
@@ -1643,7 +1607,7 @@ export function AuditsView({
                                   {finding.controlKey && (
                                     <span
                                       title={finding.controlKey}
-                                      className="inline-flex min-w-0 max-w-full items-center rounded-[6px] bg-warn-bg px-2 py-0.5 font-mono text-[11px] text-warn ring-1 ring-inset ring-warn-border/75"
+                                      className="inline-flex min-w-0 max-w-full items-center rounded-[6px] bg-warn-bg px-2 py-0.5 font-mono text-[12px] text-warn ring-1 ring-inset ring-warn-border/75"
                                     >
                                       <span className="truncate">
                                         开关: {finding.controlKey}
@@ -1653,7 +1617,7 @@ export function AuditsView({
                                   {finding.chainId && (
                                     <span
                                       title={finding.chainId}
-                                      className="inline-flex min-w-0 max-w-full items-center rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-[11px] text-text-secondary ring-1 ring-inset ring-border-subtle"
+                                      className="inline-flex min-w-0 max-w-full items-center rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-[12px] text-text-secondary ring-1 ring-inset ring-border-subtle"
                                     >
                                       <span className="truncate">
                                         链路: {finding.chainId}
@@ -1663,7 +1627,7 @@ export function AuditsView({
                                   {finding.repository && (
                                     <span
                                       title={finding.repository}
-                                      className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-[11px] text-text-secondary ring-1 ring-inset ring-border-subtle"
+                                      className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-[12px] text-text-secondary ring-1 ring-inset ring-border-subtle"
                                     >
                                       <I.GitBranch
                                         size={11}
@@ -1678,7 +1642,7 @@ export function AuditsView({
                                   {finding.resource && (
                                     <span
                                       title={finding.resource}
-                                      className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-[11px] text-text-secondary ring-1 ring-inset ring-border-subtle"
+                                      className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-[12px] text-text-secondary ring-1 ring-inset ring-border-subtle"
                                     >
                                       <I.FileCode2
                                         size={11}
@@ -1694,7 +1658,7 @@ export function AuditsView({
                               )}
 
                               {finding.recommendedAction && (
-                                <p className="m-0 border-l-2 border-border-strong pl-3 text-xs leading-5 text-text-secondary">
+                                <p className="m-0 border-l-2 border-border-strong pl-3 text-[12px] leading-5 text-text-secondary">
                                   建议：{finding.recommendedAction}
                                 </p>
                               )}
@@ -1712,11 +1676,11 @@ export function AuditsView({
 
         <TabsPanel
           value="diff"
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-surface"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-surface-subtle/35"
         >
-          <div className="mx-auto flex w-full max-w-[960px] flex-col gap-6 px-6 py-5 max-[860px]:px-4">
+          <div className="mx-auto flex w-full max-w-[960px] flex-col gap-6 px-6 py-5">
             <form
-              className="flex min-w-0 flex-col gap-4 border-b border-border-subtle pb-6"
+              className="flex min-w-0 flex-col gap-4 rounded-[12px] border border-border-subtle bg-surface p-5 shadow-[0_1px_2px_rgba(15,39,92,0.03)]"
               onSubmit={(event) => {
                 event.preventDefault();
                 handleCheckDiff();
@@ -1726,13 +1690,13 @@ export function AuditsView({
                 <h2 className="m-0 text-[15px] font-semibold tracking-normal text-foreground">
                   检测代码变更对知识库断言与业务场景的影响
                 </h2>
-                <p className="m-0 text-xs leading-5 text-muted-foreground">
+                <p className="m-0 text-[12px] leading-5 text-muted-foreground">
                   粘贴 Unified Git
                   Diff（可精确计算代码行号重叠），或按行输入相对文件路径；命中漂移后将自动列出受影响文档、断言行范围、场景责任人与修复提示词。
                 </p>
               </div>
 
-              <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)]">
+              <div className="grid min-w-0 grid-cols-1 gap-3">
                 <Field name="diffRepository">
                   <FieldLabel>仓库范围（可选）</FieldLabel>
                   <Input
@@ -1744,7 +1708,7 @@ export function AuditsView({
                       setDiffResult(null);
                       setDiffError("");
                     }}
-                    className="font-mono text-xs"
+                    className="h-9 w-full max-w-[520px] font-mono text-[12px]"
                     placeholder="留空匹配全部仓库，例如 gitlab://org/payment-service"
                   />
                 </Field>
@@ -1761,7 +1725,7 @@ export function AuditsView({
                       setDiffResult(null);
                       setDiffError("");
                     }}
-                    className="font-mono text-xs leading-5"
+                    className="resize-none font-mono text-[12px] leading-5"
                     placeholder={
                       "diff --git a/src/refund.ts b/src/refund.ts\n@@ -12,4 +12,6 @@\n...\n\n或每行一个相对路径：\nsrc/refund.ts\nconfig/feature-flags.yaml"
                     }
@@ -1772,14 +1736,14 @@ export function AuditsView({
               {diffError && (
                 <p
                   role="alert"
-                  className="m-0 rounded-[8px] bg-err-bg px-3 py-2 text-xs text-err ring-1 ring-inset ring-err-border/80"
+                  className="m-0 rounded-[8px] bg-err-bg px-3 py-2 text-[12px] text-err ring-1 ring-inset ring-err-border/80"
                 >
                   {diffError}
                 </p>
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
                   {diffText.trim() ? (
                     isUnifiedDiff ? (
                       <Badge variant="accent">已识别 Unified Git Diff</Badge>
@@ -1852,7 +1816,7 @@ export function AuditsView({
                       />
                       {diffResult.hasDrift ? "发现知识漂移" : "未发现漂移"}
                     </Badge>
-                    <span className="text-sm font-semibold tabular-nums text-foreground">
+                    <span className="text-[13px] font-semibold tabular-nums text-foreground">
                       检查 {diffResult.checkedFiles.length} 个文件 · 影响{" "}
                       {diffResult.totalAffectedPages} 篇文档 ·{" "}
                       {diffResult.totalAffectedClaims} 条断言 ·{" "}
@@ -1863,14 +1827,14 @@ export function AuditsView({
 
                 {diffResult.checkedFiles.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs font-medium text-muted-foreground">
+                    <span className="text-[12px] font-medium text-muted-foreground">
                       已检查文件：
                     </span>
                     {diffResult.checkedFiles.map((filePath) => (
                       <span
                         key={filePath}
                         title={filePath}
-                        className="inline-flex min-w-0 max-w-full items-center rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-[11px] text-text-secondary ring-1 ring-inset ring-border-subtle"
+                        className="inline-flex min-w-0 max-w-full items-center rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-[12px] text-text-secondary ring-1 ring-inset ring-border-subtle"
                       >
                         <span className="truncate">
                           {middleTruncate(filePath, 48)}
@@ -1898,49 +1862,36 @@ export function AuditsView({
                     <h3 className="m-0 text-[15px] font-semibold tracking-normal tabular-nums text-foreground">
                       受影响业务场景（{diffResult.affectedScenarios.length}）
                     </h3>
-                    <div className="divide-y divide-border-subtle border-y border-border-subtle">
+                    <div className="divide-y divide-border-subtle overflow-hidden rounded-[12px] border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(15,39,92,0.03)]">
                       {diffResult.affectedScenarios.map((scenario) => (
                         <article
                           key={scenario.path}
-                          className="flex min-w-0 flex-col gap-2 px-1 py-3.5 transition-[background-color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-subtle/60"
+                          className="flex min-w-0 flex-col gap-2 px-4 py-3.5 transition-[background-color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle/60"
                         >
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div className="flex min-w-0 flex-col gap-1">
-                              <button
-                                type="button"
-                                title={scenario.path}
-                                onClick={() =>
-                                  onOpenScenarioPage(scenario.path)
-                                }
-                                className="min-w-0 cursor-pointer truncate text-left text-sm font-semibold text-accent-foreground hover:underline focus-visible:rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]"
-                              >
-                                {scenario.title}
-                              </button>
-                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                                <span>业务域：{scenario.domain}</span>
-                                <span>责任人：{scenario.owner}</span>
-                                <span
-                                  title={scenario.path}
-                                  className="font-mono text-[11px] text-muted-foreground"
-                                >
-                                  {middleTruncate(scenario.path, 44)}
-                                </span>
-                              </div>
-                            </div>
-                            <Button
+                          <div className="flex min-w-0 flex-col gap-1">
+                            <button
                               type="button"
-                              size="xs"
-                              variant="outline"
+                              title={scenario.path}
                               onClick={() => onOpenScenarioPage(scenario.path)}
+                              className="min-w-0 cursor-pointer truncate text-left text-[13px] font-semibold text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:underline focus-visible:rounded focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]"
                             >
-                              <I.ArrowUpRight size={12} aria-hidden />
-                              打开场景
-                            </Button>
+                              {scenario.title}
+                            </button>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted-foreground">
+                              <span>业务域：{scenario.domain}</span>
+                              <span>责任人：{scenario.owner}</span>
+                              <span
+                                title={scenario.path}
+                                className="font-mono text-[12px] text-muted-foreground"
+                              >
+                                {middleTruncate(scenario.path, 44)}
+                              </span>
+                            </div>
                           </div>
 
                           {scenario.affectedPages.length > 0 && (
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-xs text-muted-foreground">
+                              <span className="text-[12px] text-muted-foreground">
                                 关联受影响文档：
                               </span>
                               {scenario.affectedPages.map((pagePath) => {
@@ -1979,62 +1930,49 @@ export function AuditsView({
                       受影响文档与断言（{diffResult.affectedPages.length} 篇文档
                       · {diffResult.totalAffectedClaims} 条断言）
                     </h3>
-                    <div className="divide-y divide-border-subtle border-y border-border-subtle">
+                    <div className="divide-y divide-border-subtle overflow-hidden rounded-[12px] border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(15,39,92,0.03)]">
                       {diffResult.affectedPages.map((page) => (
                         <article
                           key={page.path}
-                          className="flex min-w-0 flex-col gap-3 px-1 py-4"
+                          className="flex min-w-0 flex-col gap-3 px-4 py-4"
                         >
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div className="flex min-w-0 flex-col gap-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <button
-                                  type="button"
-                                  title={page.path}
-                                  onClick={() => onOpenWikiPage(page.path)}
-                                  className="min-w-0 cursor-pointer truncate text-left text-sm font-semibold text-accent-foreground hover:underline focus-visible:rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]"
-                                >
-                                  {page.title}
-                                </button>
-                                <Badge variant="outline">
-                                  {PAGE_STATUS_LABELS[page.status] ??
-                                    page.status}
-                                </Badge>
+                          <div className="flex min-w-0 flex-col gap-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                title={page.path}
+                                onClick={() => onOpenWikiPage(page.path)}
+                                className="min-w-0 cursor-pointer truncate text-left text-[13px] font-semibold text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:underline focus-visible:rounded focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]"
+                              >
+                                {page.title}
+                              </button>
+                              <Badge variant="outline">
+                                {PAGE_STATUS_LABELS[page.status] ?? page.status}
+                              </Badge>
+                              <Badge
+                                variant="secondary"
+                                className="tabular-nums"
+                              >
+                                已核验 {page.verifiedCount}
+                              </Badge>
+                              {page.affectedClaims.length > 0 && (
                                 <Badge
-                                  variant="secondary"
+                                  variant="warning"
                                   className="tabular-nums"
                                 >
-                                  已核验 {page.verifiedCount}
+                                  {page.affectedClaims.length} 条断言受影响
                                 </Badge>
-                                {page.affectedClaims.length > 0 && (
-                                  <Badge
-                                    variant="warning"
-                                    className="tabular-nums"
-                                  >
-                                    {page.affectedClaims.length} 条断言受影响
-                                  </Badge>
-                                )}
-                              </div>
-                              <span
-                                title={page.path}
-                                className="font-mono text-xs text-muted-foreground"
-                              >
-                                {middleTruncate(page.path, 56)}
-                              </span>
+                              )}
                             </div>
-
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              onClick={() => onOpenWikiPage(page.path)}
+                            <span
+                              title={page.path}
+                              className="font-mono text-[12px] text-muted-foreground"
                             >
-                              <I.ArrowUpRight size={12} aria-hidden />
-                              打开文档
-                            </Button>
+                              {middleTruncate(page.path, 56)}
+                            </span>
                           </div>
 
-                          <p className="m-0 border-l-2 border-border-strong pl-3 text-xs leading-5 text-text-secondary">
+                          <p className="m-0 border-l-2 border-border-strong pl-3 text-[12px] leading-5 text-text-secondary">
                             建议动作：{page.suggestedAction}
                           </p>
 
@@ -2065,7 +2003,7 @@ export function AuditsView({
                                       )}
                                       <span
                                         title={claim.evidenceUri}
-                                        className="min-w-0 truncate font-mono text-[11px] text-muted-foreground"
+                                        className="min-w-0 truncate font-mono text-[12px] text-muted-foreground"
                                       >
                                         {middleTruncate(claim.evidenceUri, 60)}
                                       </span>
@@ -2080,7 +2018,7 @@ export function AuditsView({
                           )}
 
                           {page.matchedSources.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground">
                               <span>命中来源：</span>
                               {page.matchedSources.map((src) => (
                                 <span
@@ -2105,20 +2043,20 @@ export function AuditsView({
                   <div className="flex flex-col gap-2.5 rounded-[10px] bg-surface-subtle/70 p-4 ring-1 ring-inset ring-border-subtle">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <I.Sparkles
+                        <I.Terminal
                           size={14}
-                          className="text-accent-foreground"
+                          className="text-muted-foreground"
                           aria-hidden
                         />
                         <h3 className="m-0 text-[15px] font-semibold tracking-normal text-foreground">
-                          AI 修复提示词
+                          修复提示词
                         </h3>
                       </div>
                       <Button
                         type="button"
                         size="xs"
-                        variant="outline"
-                        className="min-w-[84px] justify-center"
+                        variant="ghost"
+                        className="min-w-[84px] justify-center text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
                         onClick={handleCopyPrompt}
                       >
                         {copiedPrompt ? (
@@ -2129,7 +2067,7 @@ export function AuditsView({
                         <span>{copiedPrompt ? "已复制" : "复制提示词"}</span>
                       </Button>
                     </div>
-                    <pre className="m-0 max-h-[320px] overflow-auto overscroll-contain rounded-[8px] bg-surface p-3.5 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere text-foreground ring-1 ring-inset ring-border-subtle">
+                    <pre className="m-0 max-h-[320px] overflow-auto overscroll-contain rounded-[8px] bg-surface p-3.5 font-mono text-[12px] leading-5 whitespace-pre-wrap wrap-anywhere text-foreground ring-1 ring-inset ring-border-subtle">
                       {diffResult.repairPrompt}
                     </pre>
                   </div>

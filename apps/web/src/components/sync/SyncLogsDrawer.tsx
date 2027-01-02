@@ -41,7 +41,7 @@ const COLS = [
   "开始时间",
 ];
 const BTN =
-  "inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 font-mono text-xs transition-[transform,scale,background-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100";
+  "inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 font-mono text-[12px] transition-[transform,scale,background-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100";
 
 export function SyncLogsDrawer(p: SyncLogsDrawerProps) {
   const Td = T.TableCell;
@@ -55,15 +55,12 @@ export function SyncLogsDrawer(p: SyncLogsDrawerProps) {
           ? "destructive"
           : "warning";
     return (
-      <T.TableRow
-        key={log.id}
-        className="align-top text-xs max-[760px]:grid max-[760px]:grid-cols-2 max-[760px]:py-2"
-      >
-        <Td className="max-w-[260px]">
+      <T.TableRow key={log.id} className="align-top text-[12px]">
+        <Td>
           <Badge variant={v}>{H.localizeSyncRunStatus(log.status)}</Badge>
           {log.errorMessage && (
-            <details className="mt-1 rounded-[6px] border border-err-border bg-err-bg px-2 py-1 text-xs text-err">
-              <summary className="cursor-pointer truncate font-medium">
+            <details className="mt-1 max-w-[240px] rounded-[6px] border border-err-border bg-err-bg px-2 py-1 text-[12px] text-err">
+              <summary className="min-w-0 cursor-pointer truncate font-medium">
                 {log.errorMessage}
               </summary>
               <pre className="m-0 mt-1 rounded-[6px] border-t border-err-border bg-surface p-1.5 font-mono break-words whitespace-pre-wrap text-foreground">
@@ -102,7 +99,10 @@ export function SyncLogsDrawer(p: SyncLogsDrawerProps) {
             (p.onNavigateJobs ? (
               <button
                 type="button"
-                className={cn(BTN, "text-accent-foreground hover:bg-accent")}
+                className={cn(
+                  BTN,
+                  "text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent",
+                )}
                 title={job}
                 onClick={() => {
                   p.onOpenChange(false);
@@ -113,7 +113,7 @@ export function SyncLogsDrawer(p: SyncLogsDrawerProps) {
                 {H.ic(L.ArrowUpRight, 11)}
               </button>
             ) : (
-              <code className="rounded-[6px] border border-border-subtle bg-surface-subtle/60 px-1.5 py-0.5 font-mono text-xs text-text-secondary">
+              <code className="rounded-[6px] border border-border-subtle bg-surface-subtle/60 px-1.5 py-0.5 font-mono text-[12px] text-text-secondary">
                 {job}
               </code>
             ))}
@@ -124,9 +124,9 @@ export function SyncLogsDrawer(p: SyncLogsDrawerProps) {
               type="button"
               className={cn(
                 BTN,
-                "text-text-secondary hover:bg-surface-hover hover:text-foreground",
+                "text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
               )}
-              aria-label="复制跟踪 ID"
+              aria-label={`复制跟踪 ID ${log.traceId}`}
               title={log.traceId}
               onClick={() => p.onCopyTraceId(log.traceId!)}
             >
@@ -155,11 +155,11 @@ export function SyncLogsDrawer(p: SyncLogsDrawerProps) {
       <D.DrawerContent initialFocus="content" className="w-[min(860px,94vw)]">
         <div className="flex min-h-[52px] shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface-subtle/60 px-5 py-2.5">
           <div className="min-w-0 flex-1">
-            <D.DrawerTitle className="flex items-center gap-2 text-sm font-semibold text-foreground">
+            <D.DrawerTitle className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
               {H.ic(L.History, 15, "shrink-0 text-accent-foreground")}
               <span className="truncate">同步记录 · {p.conn?.name ?? ""}</span>
             </D.DrawerTitle>
-            <D.DrawerDescription className="truncate font-sans text-xs text-muted-foreground">
+            <D.DrawerDescription className="truncate font-sans text-[12px] text-muted-foreground">
               查看每次同步的资料变化与编译结果。
             </D.DrawerDescription>
           </div>
@@ -193,15 +193,15 @@ export function SyncLogsDrawer(p: SyncLogsDrawerProps) {
               <>
                 {p.refreshError && H.errBox(p.refreshError)}
                 {!p.logs.length ? (
-                  <div className="py-12 text-center text-sm text-muted-foreground">
+                  <div className="py-12 text-center text-[13px] text-muted-foreground">
                     暂无同步执行记录。
                   </div>
                 ) : (
                   <>
                     <div className="overflow-hidden rounded-[10px] border border-border-subtle bg-surface">
-                      <T.Table className="max-[760px]:block">
-                        <T.TableHeader className="border-b border-border-subtle max-[760px]:sr-only">
-                          <T.TableRow className="hover:bg-transparent">
+                      <T.Table>
+                        <T.TableHeader className="border-b border-border-subtle">
+                          <T.TableRow className="[@media(hover:hover)_and_(pointer:fine)]:hover:bg-transparent">
                             {COLS.map((c, i) => (
                               <T.TableHead
                                 key={c}
@@ -212,9 +212,7 @@ export function SyncLogsDrawer(p: SyncLogsDrawerProps) {
                             ))}
                           </T.TableRow>
                         </T.TableHeader>
-                        <T.TableBody className="max-[760px]:block">
-                          {p.logs.map(row)}
-                        </T.TableBody>
+                        <T.TableBody>{p.logs.map(row)}</T.TableBody>
                       </T.Table>
                     </div>
                     {p.conn &&

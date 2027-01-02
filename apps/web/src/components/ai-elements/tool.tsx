@@ -44,7 +44,7 @@ export const ToolContent = ({
 );
 
 const TOOL_CODE_CLS =
-  "rounded-[8px] border-border-subtle bg-surface-subtle/60 [&_pre]:p-2.5 [&_code]:text-[11.5px] [&_code]:leading-relaxed";
+  "rounded-[8px] border-border-subtle bg-surface-subtle/60 [&_pre]:p-2.5 [&_code]:text-[12px] [&_code]:leading-relaxed";
 
 export const ToolInput = ({
   className,
@@ -52,7 +52,7 @@ export const ToolInput = ({
   ...props
 }: ComponentProps<"div"> & { input: ToolPart["input"] }) => (
   <div className={cn("space-y-1.5 overflow-hidden", className)} {...props}>
-    <h4 className="m-0 text-[11px] font-medium text-muted-foreground">参数</h4>
+    <h4 className="m-0 text-[12px] font-medium text-muted-foreground">参数</h4>
     <CodeBlock
       className={cn(TOOL_CODE_CLS, "[&_pre]:max-h-[200px]")}
       code={JSON.stringify(input, null, 2)}
@@ -87,11 +87,11 @@ export const ToolOutput = ({
 
   return (
     <div className={cn("space-y-1.5 overflow-hidden", className)} {...props}>
-      <h4 className="m-0 text-[11px] font-medium text-muted-foreground">
+      <h4 className="m-0 text-[12px] font-medium text-muted-foreground">
         {errorText ? "错误" : "返回结果"}
       </h4>
       {errorText ? (
-        <div className="overflow-x-auto rounded-[8px] border border-err-border bg-err-bg px-2.5 py-2 text-xs text-err">
+        <div className="overflow-x-auto rounded-[8px] border border-err-border bg-err-bg px-2.5 py-2 text-[12px] text-err">
           {errorText}
         </div>
       ) : (

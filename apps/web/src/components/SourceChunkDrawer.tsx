@@ -92,6 +92,11 @@ const PARSERS: Record<string, string> = {
   pptx: "PPT 解析",
   html: "网页正文解析",
   web: "网页正文解析",
+  "inline-fallback": "文本解析",
+  fallback: "文本解析",
+  text: "文本解析",
+  plain: "文本解析",
+  txt: "文本解析",
 };
 
 export const getSourceFilename = (src: T.DataSource) => {
@@ -204,7 +209,7 @@ const CODE_CLS =
 const HL_CLS =
   "bg-accent/70 text-foreground shadow-[inset_3px_0_0_var(--brand-blue),inset_0_-1px_0_var(--accent-border)]";
 const CP_BTN =
-  "size-6 rounded-[6px] text-muted-foreground hover:text-foreground";
+  "size-6 rounded-[6px] text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground";
 
 const EMPTY_UI_STATE: {
   scope: string | null;
@@ -538,6 +543,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
     highlightLines.from <= lines.length;
   const fmt = source ? getSourceFormatMeta(source) : null;
   const sub = source ? formatSourceSubtitle(source) : null;
+  const metaSub = raw ? sourceId : sub && sub !== source?.name ? sub : null;
   const chars = source ? getNumericMeta(source, "char_count") : 0;
   const pRaw = source?.metadata?.parser;
   const parser =
@@ -545,9 +551,9 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
       ? (PARSERS[pRaw.trim().toLowerCase()] ?? `${pRaw} 解析`)
       : "文档解析";
   const desc = raw
-    ? `知识包原文 · ${sourceId}`
+    ? `知识包原文${metaSub ? ` · ${metaSub}` : ""}`
     : source
-      ? `${parser} · ${getNumericMeta(source, "chunkCount") || pagination?.total || 0} 段原文${chars > 0 ? ` · ${formatCompactCharCount(chars)}` : ""}${sub ? ` · ${sub}` : ""}`
+      ? `${parser} · ${getNumericMeta(source, "chunkCount") || pagination?.total || 0} 段原文${chars > 0 ? ` · ${formatCompactCharCount(chars)}` : ""}${metaSub ? ` · ${metaSub}` : ""}`
       : "正在加载原始资料信息...";
 
   const chunkRow = (c: T.SourceChunkItem) => {
@@ -565,27 +571,29 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
         data-chunk-highlighted={hl ? "true" : undefined}
         className={cn(
           "group px-6 py-4 transition-[background-color] duration-[140ms] ease-[var(--ease-out)]",
-          hl ? HL_CLS : "bg-surface hover:bg-surface-subtle/75",
+          hl
+            ? HL_CLS
+            : "bg-surface [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle/75",
         )}
       >
         <div className="mb-2 flex items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-[12px]">
             <span className="font-mono font-semibold tabular-nums text-accent-foreground">
               段落 #{c.chunkIndex + 1}
             </span>
             {loc && (
-              <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-text-secondary">
+              <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[12px] tabular-nums text-text-secondary">
                 {loc}
               </span>
             )}
             {hl && (
-              <span className="rounded-[6px] bg-surface px-1.5 py-0.5 text-[11.5px] font-medium text-accent-foreground ring-1 ring-inset ring-accent-border">
+              <span className="rounded-[6px] bg-surface px-1.5 py-0.5 text-[12px] font-medium text-accent-foreground ring-1 ring-inset ring-accent-border">
                 命中引用行范围
               </span>
             )}
           </div>
           <div className="flex items-center gap-2">
-            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+            <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
               {len} 字
             </span>
             <Button
@@ -602,7 +610,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
         <div
           className={cn(
             "whitespace-pre-wrap break-words text-foreground",
-            fmt?.label === "CODE" ? CODE_CLS : "text-[13.5px] leading-[1.68]",
+            fmt?.label === "CODE" ? CODE_CLS : "text-[13px] leading-[1.68]",
           )}
         >
           {highlightText(c.content, qState.applied)}
@@ -636,7 +644,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
           <Button
             variant="outline"
             size="xs"
-            className="shrink-0 border-err-border bg-surface text-err hover:bg-err-bg"
+            className="shrink-0 border-err-border bg-surface text-err [@media(hover:hover)_and_(pointer:fine)]:hover:bg-err-bg"
             onClick={retryActiveQuery}
           >
             {ic(L.RefreshCw)}重试
@@ -668,7 +676,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
   ) : !chunks.length ? (
     <div className="flex flex-col items-center gap-2 py-14 text-center text-muted-foreground">
       {ic(L.Layers, 22, "text-muted-foreground")}
-      <div className="text-[13.5px] font-medium text-foreground">
+      <div className="text-[13px] font-medium text-foreground">
         {qState.applied
           ? `未找到包含「${qState.applied}」的原文段落`
           : "暂无原文内容"}
@@ -699,13 +707,13 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
       }}
     >
       <Dr.DrawerBackdrop />
-      <Dr.DrawerContent initialFocus="content" className="w-[min(780px,92vw)]">
+      <Dr.DrawerContent initialFocus="content" className="w-[780px]">
         <div className="flex min-h-[60px] shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface px-6 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             {fmt && (
               <span
                 className={cn(
-                  "flex h-7 min-w-10 shrink-0 items-center justify-center rounded-[6px] px-1.5 font-mono text-[11px] font-semibold ring-1 ring-inset",
+                  "flex h-7 min-w-10 shrink-0 items-center justify-center rounded-[6px] px-1.5 font-mono text-[12px] font-semibold ring-1 ring-inset",
                   fmt.bg,
                   fmt.text,
                 )}
@@ -737,7 +745,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
                 )}
               </div>
               <Dr.DrawerDescription
-                className="mt-0.5 flex items-center gap-2 truncate font-sans text-xs tabular-nums text-muted-foreground"
+                className="mt-0.5 flex items-center gap-1 truncate font-sans text-[12px] tabular-nums text-muted-foreground"
                 title={desc}
               >
                 <span className="truncate">
@@ -747,9 +755,9 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
                       ? `${parser} · ${getNumericMeta(source, "chunkCount") || pagination?.total || 0} 段原文${chars > 0 ? ` · ${formatCompactCharCount(chars)}` : ""}`
                       : "正在加载原始资料信息..."}
                 </span>
-                {(raw ? sourceId : sub) && (
-                  <span className="inline-flex min-w-0 max-w-[45%] shrink items-center truncate rounded-[5px] bg-surface-subtle px-1.5 py-0.5 font-mono text-[11px] text-text-secondary ring-1 ring-inset ring-border-subtle">
-                    {raw ? sourceId : sub}
+                {metaSub && (
+                  <span className="min-w-0 max-w-[45%] shrink truncate font-mono text-[12px] text-muted-foreground">
+                    · {metaSub}
                   </span>
                 )}
               </Dr.DrawerDescription>
@@ -762,7 +770,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
                   variant="ghost"
                   size="icon-sm"
                   aria-label="关闭原文预览抽屉"
-                  className="text-muted-foreground hover:text-foreground"
+                  className="text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
                 />
               }
             >
@@ -772,14 +780,14 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
         </div>
 
         {p.relatedPages && p.relatedPages.length > 0 && (
-          <div className="flex max-h-28 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 overflow-auto border-b border-border-subtle bg-surface-subtle/40 px-6 py-2 text-xs">
-            <span className="text-muted-foreground">引用此资料的 OKF 文档</span>
+          <div className="flex max-h-28 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 overflow-auto border-b border-border-subtle bg-surface-subtle/40 px-6 py-2 text-[12px]">
+            <span className="text-muted-foreground">引用此资料的文档</span>
             {p.relatedPages.map((pg) => (
               <Button
                 key={pg.path}
                 size="xs"
                 variant="ghost"
-                className="max-w-full text-accent-foreground hover:bg-accent hover:text-accent-foreground"
+                className="max-w-full text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground"
                 onClick={() => p.onOpenPage?.(pg.path)}
               >
                 {ic(L.BookOpenText, 13)}
@@ -791,7 +799,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
         )}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/65 px-6 py-2.5">
           {raw ? (
-            <span className="text-xs text-muted-foreground">
+            <span className="text-[12px] text-muted-foreground">
               原始 Markdown · 只读
             </span>
           ) : (
@@ -859,7 +867,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
                   {ic(L.Search, 12, "shrink-0 text-muted-foreground")}
                   <Input
                     aria-label="搜索原文内容"
-                    className="h-7 text-[12.5px]"
+                    className="h-7 text-[13px]"
                     disabled={isScopeBlocked}
                     value={qState.input}
                     onValueChange={scheduleSearch}
@@ -870,7 +878,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
                   </InputClear>
                 </InputGroup>
               </form>
-              <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
+              <span className="shrink-0 font-mono text-[12px] tabular-nums text-muted-foreground">
                 {pagination
                   ? `${qState.applied ? "命中" : "共"} ${pagination.total} 段原文`
                   : ""}
@@ -882,7 +890,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
         {refreshError && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-3 border-b border-warn-border bg-warn-bg px-5 py-2 text-xs text-warn"
+            className="flex items-center justify-between gap-3 border-b border-warn-border bg-warn-bg px-5 py-2 text-[12px] text-warn"
           >
             <span className="min-w-0 break-words [overflow-wrap:anywhere]">
               刷新失败，当前展示上次加载内容：{refreshError}
@@ -890,7 +898,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
             <Button
               variant="outline"
               size="xs"
-              className="shrink-0 border-warn-border bg-surface text-warn hover:bg-warn-bg"
+              className="shrink-0 border-warn-border bg-surface text-warn [@media(hover:hover)_and_(pointer:fine)]:hover:bg-warn-bg"
               onClick={() => void activeQuery.refetch()}
             >
               {ic(L.RefreshCw)}重试
@@ -898,7 +906,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
           </div>
         )}
         {highlightLines && markdown && !hasRange && (
-          <div className="border-b border-warn-border bg-warn-bg px-5 py-2 text-xs text-warn">
+          <div className="border-b border-warn-border bg-warn-bg px-5 py-2 text-[12px] text-warn">
             未找到引用的第 {lineTag(highlightLines)} 行，原文可能已更新。
           </div>
         )}
@@ -906,7 +914,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
 
         {pagination && pagination.totalPages > 1 && sourceId && (
           <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border-subtle bg-surface-subtle/60 px-6 py-2.5">
-            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+            <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
               第 {qState.page} / {pagination.totalPages} 页 · 共{" "}
               {pagination.total} 段原文
             </span>

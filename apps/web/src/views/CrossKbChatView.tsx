@@ -91,6 +91,7 @@ interface CrossKbChatViewProps {
   onJumpToCitation: (kbId: string, page: string, section?: string) => void;
   onJumpToKbJobs?: (kbId: string, feedbackId?: string) => void;
   onJumpToKbSources?: (kbId: string) => void;
+  onOpenLibrary?: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
@@ -103,27 +104,27 @@ type InnerProps = Omit<
   canReadKb: boolean;
   canShare: boolean;
 };
-type ViewportMode = "desktop" | "tablet" | "mobile";
+type ViewportMode = "desktop" | "compact";
 
 const S = {
   input:
-    "[&_[data-slot=input-group]]:rounded-[14px] [&_[data-slot=input-group]]:bg-surface [&_[data-slot=input-group]]:shadow-[var(--shadow-card)] [&_[data-slot=input-group]]:transition-[border-color,box-shadow] [&_[data-slot=input-group]]:duration-[160ms] [&_[data-slot=input-group]]:ease-[var(--ease-out)] [&_[data-slot=input-group]:focus-within]:border-[var(--ring)] [&_[data-slot=input-group]:focus-within]:ring-0 [&_[data-slot=input-group]:focus-within]:shadow-[0_0_0_3px_rgba(37,99,235,0.10)] [&_[data-slot=input-group]:has([data-slot=input-group-control]:focus)]:border-[var(--ring)] [&_[data-slot=input-group]:has([data-slot=input-group-control]:focus)]:ring-0 [&_[data-slot=input-group]:has([data-slot=input-group-control]:focus)]:shadow-[0_0_0_3px_rgba(37,99,235,0.10)] [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:border-[var(--ring)] [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:ring-0 [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:shadow-[0_0_0_3px_rgba(37,99,235,0.10)]",
+    "[&_[data-slot=input-group]]:rounded-[14px] [&_[data-slot=input-group]]:border [&_[data-slot=input-group]]:border-[var(--border-control)] [&_[data-slot=input-group]]:bg-surface [&_[data-slot=input-group]]:shadow-[0_4px_20px_-6px_rgba(15,39,92,0.07)] [&_[data-slot=input-group]]:transition-[border-color,box-shadow] [&_[data-slot=input-group]]:duration-[160ms] [&_[data-slot=input-group]]:ease-[var(--ease-out)] [&_[data-slot=input-group]:focus-within]:border-[var(--ring)] [&_[data-slot=input-group]:focus-within]:ring-0 [&_[data-slot=input-group]:focus-within]:shadow-[0_6px_24px_-6px_rgba(15,39,92,0.10),0_0_0_3px_rgba(55,130,255,0.16)] [&_[data-slot=input-group]:has([data-slot=input-group-control]:focus)]:border-[var(--ring)] [&_[data-slot=input-group]:has([data-slot=input-group-control]:focus)]:ring-0 [&_[data-slot=input-group]:has([data-slot=input-group-control]:focus)]:shadow-[0_6px_24px_-6px_rgba(15,39,92,0.10),0_0_0_3px_rgba(55,130,255,0.16)] [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:border-[var(--ring)] [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:ring-0 [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:shadow-[0_6px_24px_-6px_rgba(15,39,92,0.10),0_0_0_3px_rgba(55,130,255,0.16)]",
   kbRow:
-    "flex cursor-pointer items-center gap-2 rounded-[7px] px-2 py-1.5 text-[13px] text-text-secondary transition-colors duration-[140ms] ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground",
-  tBtn: "size-7 rounded-[7px] text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+    "flex cursor-pointer items-center gap-2 rounded-[7px] px-2 py-1.5 text-[13px] text-text-secondary transition-colors duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+  tBtn: "size-7 rounded-[7px] text-muted-foreground transition-[background-color,color,transform,scale] duration-[120ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
   chipB:
-    "inline-flex h-6 items-center gap-1 rounded-full border border-accent-border bg-accent px-2 text-xs font-medium text-accent-foreground",
+    "inline-flex h-6 items-center gap-1 rounded-full border border-accent-border bg-accent px-2 text-[12px] font-medium text-accent-foreground",
   chipM:
-    "inline-flex h-6 items-center gap-1 rounded-full border border-accent-border bg-accent px-2 font-mono text-xs font-medium text-accent-foreground",
+    "inline-flex h-6 items-center gap-1 rounded-full border border-accent-border bg-accent px-2 font-mono text-[12px] font-medium text-accent-foreground",
   chipG:
-    "inline-flex h-6 items-center gap-1 rounded-full border border-ok-border bg-ok-bg px-2 text-xs font-medium text-ok",
-  xB: "cursor-pointer text-accent-foreground transition-[transform,scale,opacity] duration-[120ms] ease-[var(--ease-out)] active:scale-[0.9] motion-reduce:active:scale-100 hover:opacity-75",
-  xG: "cursor-pointer text-ok transition-[transform,scale,opacity] duration-[120ms] ease-[var(--ease-out)] active:scale-[0.9] motion-reduce:active:scale-100 hover:opacity-75",
+    "inline-flex h-6 items-center gap-1 rounded-full border border-ok-border bg-ok-bg px-2 text-[12px] font-medium text-ok",
+  xB: "cursor-pointer text-accent-foreground transition-[transform,scale,opacity] duration-[120ms] ease-[var(--ease-out)] active:scale-[0.9] motion-reduce:active:scale-100 [@media(hover:hover)_and_(pointer:fine)]:hover:opacity-75",
+  xG: "cursor-pointer text-ok transition-[transform,scale,opacity] duration-[120ms] ease-[var(--ease-out)] active:scale-[0.9] motion-reduce:active:scale-100 [@media(hover:hover)_and_(pointer:fine)]:hover:opacity-75",
 };
 const PROFILE_META = {
   code: {
     Icon: Code2,
-    tone: "text-accent-foreground",
+    tone: "text-muted-foreground",
     title: "代码库问答策略",
   },
   docs: {
@@ -252,11 +253,9 @@ const migrateLegacyQaLayout = () => {
 };
 
 const getViewport = (): ViewportMode =>
-  typeof window === "undefined" || window.innerWidth >= 1280
+  typeof window === "undefined" || window.innerWidth >= 1440
     ? "desktop"
-    : window.innerWidth >= 960
-      ? "tablet"
-      : "mobile";
+    : "compact";
 
 const isAccessDeniedError = (error: unknown) => {
   if (error instanceof api.ApiClientError) {
@@ -424,7 +423,6 @@ function QaWorkbenchInner(p: InnerProps) {
     debounced: "",
     input: "",
     mention: false,
-    sheet: false,
     collapsed: false,
     inspector: false,
     inspectedMsgId: null as string | null,
@@ -504,8 +502,8 @@ function QaWorkbenchInner(p: InnerProps) {
   }, [sidebarController]);
 
   useEffect(() => {
-    if (viewport !== "mobile") syncSidebarCollapsed();
-  }, [viewport, syncSidebarCollapsed]);
+    syncSidebarCollapsed();
+  }, [syncSidebarCollapsed]);
   const syncRoute = useCallback(
     (kbId: string | undefined, sid: string | undefined, replace = false) =>
       onSyncChatRoute?.({ kbId, sessionId: sid }, replace),
@@ -791,6 +789,9 @@ function QaWorkbenchInner(p: InnerProps) {
         listRequest.current += 1;
         listAbortRef.current?.abort();
         listAbortRef.current = null;
+        if (!disposedRef.current) {
+          patchUi({ loading: false });
+        }
         return;
       }
       const epoch = guardEpochRef.current;
@@ -860,6 +861,22 @@ function QaWorkbenchInner(p: InnerProps) {
       onKbAccessDenied,
     ],
   );
+
+  useEffect(() => {
+    disposedRef.current = false;
+    return () => {
+      disposedRef.current = true;
+      guardEpochRef.current += 1;
+      listRequest.current += 1;
+      detailRequest.current += 1;
+      listAbortRef.current?.abort();
+      listAbortRef.current = null;
+      detailAbortRef.current?.abort();
+      detailAbortRef.current = null;
+      pendingParentRef.current = undefined;
+      skipDetailRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (accessRevoked) return;
@@ -1079,7 +1096,7 @@ function QaWorkbenchInner(p: InnerProps) {
           onKbAccessDenied?.();
           return;
         }
-        onNotify(err.message || "智能问答请求失败", "error");
+        onNotify(err.message || "知识问答请求失败", "error");
       },
     });
 
@@ -1087,22 +1104,12 @@ function QaWorkbenchInner(p: InnerProps) {
   const chatActionsRef = useRef({ stop, setMessages });
   chatActionsRef.current = { stop, setMessages };
 
-  useEffect(() => {
-    disposedRef.current = false;
-    return () => {
-      disposedRef.current = true;
-      guardEpochRef.current += 1;
-      listRequest.current += 1;
-      detailRequest.current += 1;
-      listAbortRef.current?.abort();
-      listAbortRef.current = null;
-      detailAbortRef.current?.abort();
-      detailAbortRef.current = null;
-      pendingParentRef.current = undefined;
-      skipDetailRef.current = false;
+  useEffect(
+    () => () => {
       void chatActionsRef.current.stop();
-    };
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
     const wasRevoked = prevAccessRevokedRef.current;
@@ -1134,7 +1141,6 @@ function QaWorkbenchInner(p: InnerProps) {
       inspectedMsgId: null,
       inspectedIdx: 0,
       mention: false,
-      sheet: false,
     });
   }, [accessRevoked, patchUi, setSessionId]);
 
@@ -1245,7 +1251,7 @@ function QaWorkbenchInner(p: InnerProps) {
     setDraft("");
     if (isScopeControlled) setScope({ all: true, ids: [] });
     setPathHints([]);
-    patchUi({ inspectedMsgId: null, inspectedIdx: 0, sheet: false });
+    patchUi({ inspectedMsgId: null, inspectedIdx: 0 });
     syncRoute(singleKbId ?? undefined, undefined, false);
   };
 
@@ -1296,7 +1302,7 @@ function QaWorkbenchInner(p: InnerProps) {
     if (isAccessBlocked() || !text || isBusy) return;
     if (!branchFromParent && !kbs.length) {
       onNotify(
-        "当前工作区暂无知识库，请先通过 CLI 或 MCP 自动同步接入",
+        "当前工作区暂无知识库，请先前往知识库列表创建知识库或导入文档",
         "error",
       );
       return;
@@ -1418,7 +1424,7 @@ function QaWorkbenchInner(p: InnerProps) {
 
   const onExportMd = () => {
     if (!messages.length) return;
-    const title = activeSession?.title ?? "OKF-KB 智能问答";
+    const title = activeSession?.title ?? "知识问答";
     const url = URL.createObjectURL(
       new Blob([qa.formatConversationMarkdown(title, messages)], {
         type: "text/markdown;charset=utf-8",
@@ -1518,7 +1524,7 @@ function QaWorkbenchInner(p: InnerProps) {
     ...pathHints.map((h) => ({
       key: `h:${h}`,
       label: h,
-      aria: `移除路径提权 ${h}`,
+      aria: `移除路径提示 ${h}`,
       cls: S.chipM,
       xCls: S.xB,
       onRemove: () => setPathHints((prev) => prev.filter((x) => x !== h)),
@@ -1536,7 +1542,7 @@ function QaWorkbenchInner(p: InnerProps) {
         render={
           <PI.PromptInputButton
             aria-label="选择检索知识库范围"
-            className="h-7 gap-1.5 rounded-[8px] border border-border-subtle bg-surface-subtle/80 px-2.5 text-[12px] font-medium text-foreground hover:border-border hover:bg-surface-hover hover:text-foreground"
+            className="h-7 gap-1.5 rounded-[8px] border border-border-subtle bg-surface-subtle/80 px-2.5 text-[12px] font-medium text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:border-border [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
           >
             <ScopeIcon size={12} className={scopeTone} aria-hidden />
             <span className="max-w-[150px] truncate">{scopeLabel}</span>
@@ -1552,7 +1558,7 @@ function QaWorkbenchInner(p: InnerProps) {
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between">
             <Pop.PopoverTitle>检索知识库范围</Pop.PopoverTitle>
-            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+            <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
               {selectedKbs.length}/{kbs.length}
             </span>
           </div>
@@ -1560,7 +1566,7 @@ function QaWorkbenchInner(p: InnerProps) {
             选择回答时可以引用的知识库。
           </Pop.PopoverDescription>
           {!kbs.length ? (
-            <p className="m-0 py-2 text-xs text-muted-foreground">
+            <p className="m-0 py-2 text-[12px] text-muted-foreground">
               当前工作区暂无知识库。
             </p>
           ) : (
@@ -1584,7 +1590,7 @@ function QaWorkbenchInner(p: InnerProps) {
                     onCheckedChange={(n) => toggleKb(kb.id, Boolean(n))}
                   />
                   <span className="min-w-0 flex-1 truncate">{kb.name}</span>
-                  <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
+                  <span className="shrink-0 font-mono text-[12px] tabular-nums text-muted-foreground">
                     {kb.pageCount ?? 0} 篇
                   </span>
                 </label>
@@ -1606,7 +1612,7 @@ function QaWorkbenchInner(p: InnerProps) {
             className={cn(
               S.tBtn,
               chips.length > 0 &&
-                "bg-accent text-accent-foreground shadow-[inset_0_0_0_1px_var(--accent-border)] hover:bg-accent",
+                "bg-accent text-accent-foreground shadow-[inset_0_0_0_1px_var(--accent-border)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent",
             )}
           >
             <SlidersHorizontal size={13.5} aria-hidden />
@@ -1625,7 +1631,7 @@ function QaWorkbenchInner(p: InnerProps) {
             {stratDefs.map(([, k, label, aria, , , Icon, green]) => (
               <label
                 key={k}
-                className="flex cursor-pointer items-center justify-between gap-3 rounded-[6px] px-1.5 py-1 text-[13px] text-foreground hover:bg-surface-subtle"
+                className="flex cursor-pointer items-center justify-between gap-3 rounded-[6px] px-1.5 py-1 text-[13px] text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle"
               >
                 {Icon ? (
                   <span className="inline-flex items-center gap-2">
@@ -1652,13 +1658,13 @@ function QaWorkbenchInner(p: InnerProps) {
           </div>
           {activeProfile === "code" && (
             <div className="flex flex-col gap-2 border-t border-border-subtle pt-2.5">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              <div className="flex items-center gap-1.5 text-[12px] font-medium text-text-secondary">
                 <FolderCode
                   size={12.5}
                   className="text-muted-foreground"
                   aria-hidden
                 />
-                <span>源码路径提权 (1.45x)</span>
+                <span>优先检索源码路径</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <Input
@@ -1690,13 +1696,13 @@ function QaWorkbenchInner(p: InnerProps) {
       className={cn(
         "relative z-10 w-full shrink-0 bg-surface",
         messages.length > 0 &&
-          (compact ? "border-t border-border-subtle py-3" : "py-4"),
+          (compact ? "border-t border-border-subtle/70 py-3" : "py-4"),
       )}
     >
       <div
         className={cn(
           "mx-auto w-full",
-          compact ? "px-3.5" : "max-w-[740px] px-6 max-[860px]:px-4",
+          compact ? "px-3.5" : "max-w-[740px] px-6",
         )}
       >
         <div className="relative">
@@ -1731,8 +1737,8 @@ function QaWorkbenchInner(p: InnerProps) {
               className={cn(
                 "text-foreground placeholder:text-[var(--text-placeholder)]",
                 compact
-                  ? "min-h-[42px] max-h-[140px] px-3 pt-2.5 pb-1.5 text-[13.5px] leading-relaxed"
-                  : "min-h-[48px] max-h-[180px] px-4 pt-3.5 pb-2 text-[14.5px] leading-relaxed",
+                  ? "min-h-[42px] max-h-[140px] px-3 pt-2.5 pb-1.5 text-[13px] leading-relaxed"
+                  : "min-h-[48px] max-h-[180px] px-4 pt-3.5 pb-2 text-[15px] leading-relaxed",
               )}
               aria-label="输入问题"
               onChange={(e) => {
@@ -1744,7 +1750,9 @@ function QaWorkbenchInner(p: InnerProps) {
               }}
               placeholder={
                 contextHint
-                  ? `围绕「${contextHint.title}」提问…`
+                  ? lockedKbId
+                    ? "输入问题…"
+                    : "输入问题，或 @ 指定知识库…"
                   : singleKb
                     ? `向「${singleKb.name}」提问，用 @ 指定文档`
                     : "输入问题，或用 @ 指定知识库"
@@ -1760,7 +1768,7 @@ function QaWorkbenchInner(p: InnerProps) {
                   className={cn(
                     S.tBtn,
                     ui.mention &&
-                      "bg-accent text-accent-foreground shadow-[inset_0_0_0_1px_var(--accent-border)] hover:bg-accent",
+                      "bg-accent text-accent-foreground shadow-[inset_0_0_0_1px_var(--accent-border)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent",
                   )}
                 >
                   <AtSign size={14} aria-hidden />
@@ -1791,9 +1799,9 @@ function QaWorkbenchInner(p: InnerProps) {
                 disabled={!isBusy && !draft.trim()}
                 onStop={() => void stop()}
                 className={cn(
-                  "size-8 rounded-full transition-[transform,scale,background-color,color,opacity,box-shadow] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100",
+                  "size-8 rounded-full transition-[transform,scale,background-color,color,opacity,box-shadow] duration-[120ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100",
                   isBusy || draft.trim()
-                    ? "bg-primary text-primary-foreground shadow-[0_1px_2px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.14)] hover:bg-[var(--primary-hover)] active:bg-[var(--primary-active)]"
+                    ? "bg-[var(--primary)] text-primary-foreground shadow-[0_1px_2px_rgba(15,39,92,0.18),inset_0_1px_0_rgba(255,255,255,0.14)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-[var(--primary-hover)] active:bg-[var(--primary-active)]"
                     : "bg-surface-muted text-muted-foreground disabled:opacity-100 disabled:active:scale-100",
                 )}
               >
@@ -1829,7 +1837,7 @@ function QaWorkbenchInner(p: InnerProps) {
         if (isBusy) return;
         setSessionId(s.id);
         setChatKey(s.id);
-        patchUi({ inspectedMsgId: null, inspectedIdx: 0, sheet: false });
+        patchUi({ inspectedMsgId: null, inspectedIdx: 0 });
         syncRoute(s.kbIds.length === 1 ? s.kbIds[0] : undefined, s.id, false);
       }}
       onNewSession={newSession}
@@ -1889,31 +1897,39 @@ function QaWorkbenchInner(p: InnerProps) {
         compact ? (
           <div className="flex min-h-0 flex-1 flex-col justify-between">
             <div className="flex flex-1 flex-col items-start justify-end gap-3 overflow-y-auto px-4 pb-4">
-              <div className="text-[13px] leading-relaxed text-muted-foreground">
-                {contextHint
-                  ? `已关联「${contextHint.title}」，回答将严格基于已编译文档并附带原文溯源。`
-                  : singleKb
-                    ? `直接提问关于「${singleKb.name}」的架构、规则或实现细节，所有回答附带原文依据。`
-                    : "在当前工作区的所有知识库中检索并生成带引用的回答。"}
-              </div>
+              {!contextHint && (
+                <div className="text-[13px] leading-relaxed text-muted-foreground">
+                  {singleKb
+                    ? `围绕「${singleKb.name}」提问，回答附原文引用。`
+                    : "在全部知识库中检索并附原文引用。"}
+                </div>
+              )}
               <div className="flex w-full flex-col gap-1.5">
                 {(contextHint
                   ? [
-                      `总结「${contextHint.title}」的核心要点与注意事项`,
-                      `「${contextHint.title}」依赖了哪些上游配置或接口？`,
+                      [
+                        "总结核心要点与注意事项",
+                        `总结「${contextHint.title}」的核心要点与注意事项`,
+                      ],
+                      [
+                        "梳理依赖的上游配置与接口",
+                        `「${contextHint.title}」依赖了哪些上游配置或接口？`,
+                      ],
                     ]
-                  : (kbProfile?.starterQuestions?.slice(0, 3) ?? [
-                      "这个知识库的核心架构和关键流程是什么？",
-                      "有哪些需要特别注意的规则或异常补偿机制？",
-                    ])
-                ).map((q) => (
+                  : (
+                      kbProfile?.starterQuestions?.slice(0, 3) ?? [
+                        "这个知识库的核心架构和关键流程是什么？",
+                        "有哪些需要特别注意的规则或异常补偿机制？",
+                      ]
+                    ).map((q) => [q, q])
+                ).map(([label, prompt]) => (
                   <button
-                    key={q}
+                    key={label}
                     type="button"
-                    onClick={() => sendText(q)}
-                    className="w-full cursor-pointer rounded-[10px] border border-border-subtle bg-surface-subtle/70 px-3 py-2 text-left text-[12.5px] leading-snug text-foreground transition-[background-color,border-color,color] duration-[140ms] ease-[var(--ease-out)] hover:border-accent-border hover:bg-accent hover:text-accent-foreground"
+                    onClick={() => sendText(prompt)}
+                    className="w-full cursor-pointer rounded-[8px] bg-surface-subtle/80 px-3 py-2 text-left text-[13px] leading-snug text-text-secondary transition-[background-color,color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent/70 [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring"
                   >
-                    {q}
+                    {label}
                   </button>
                 ))}
               </div>
@@ -1944,6 +1960,7 @@ function QaWorkbenchInner(p: InnerProps) {
             onOpenPage={p.onJumpToCitation}
             onOpenKbSources={p.onJumpToKbSources}
             onOpenKbJobs={p.onJumpToKbJobs}
+            onOpenLibrary={p.onOpenLibrary}
             onFocusKb={(id) => {
               setScope({ all: false, ids: [id] });
               syncRoute(id, undefined, true);
@@ -1955,11 +1972,11 @@ function QaWorkbenchInner(p: InnerProps) {
       ) : (
         <>
           {compact && (
-            <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-3.5 text-xs">
+            <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-3.5 text-[12px]">
               <Button
                 variant="ghost"
                 size="xs"
-                className="h-6 px-1.5 text-xs text-muted-foreground"
+                className="h-6 px-1.5 text-[12px] text-muted-foreground"
                 disabled={isBusy}
                 onClick={newSession}
               >
@@ -1970,7 +1987,7 @@ function QaWorkbenchInner(p: InnerProps) {
                 <Button
                   variant={ui.inspector ? "secondary" : "ghost"}
                   size="xs"
-                  className="h-6 px-2 text-xs text-accent-foreground"
+                  className="h-6 px-2 text-[12px] text-accent-foreground"
                   onClick={() => patchUi({ inspector: !ui.inspector })}
                 >
                   引用依据 ({latestCiteCount})
@@ -1984,7 +2001,7 @@ function QaWorkbenchInner(p: InnerProps) {
                 "mx-auto w-full",
                 compact
                   ? "gap-5 px-3.5 pt-4 pb-6"
-                  : "max-w-[740px] gap-8 px-6 pt-6 pb-12 max-[860px]:px-4",
+                  : "max-w-[740px] gap-8 px-6 pt-6 pb-12",
               )}
             >
               {messages.map((msg, i) => {
@@ -2052,7 +2069,7 @@ function QaWorkbenchInner(p: InnerProps) {
                   <Button
                     variant="outline"
                     size="xs"
-                    className="border-err-border bg-surface text-err hover:bg-err-bg"
+                    className="border-err-border bg-surface text-err [@media(hover:hover)_and_(pointer:fine)]:hover:bg-err-bg"
                     onClick={() =>
                       messages.length > 0 && regenerateAt(messages.length - 1)
                     }
@@ -2063,7 +2080,7 @@ function QaWorkbenchInner(p: InnerProps) {
                 </div>
               )}
             </Conv.ConversationContent>
-            <Conv.ConversationScrollButton className="bottom-3 size-8 border-border bg-surface/95 text-text-secondary shadow-[var(--shadow-popover)] backdrop-blur-xs hover:border-border-strong hover:bg-surface hover:text-foreground" />
+            <Conv.ConversationScrollButton className="apple-glass bottom-3 size-8 border-border-subtle text-text-secondary shadow-[var(--shadow-popover)] [@media(hover:hover)_and_(pointer:fine)]:hover:border-border-strong [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground" />
           </Conv.Conversation>
           {composerNode}
         </>
@@ -2112,7 +2129,7 @@ function QaWorkbenchInner(p: InnerProps) {
     }
     return (
       <PageShell>
-        <PageHeader title="智能问答" meta={singleKb?.name} />
+        <PageHeader title="知识问答" meta={singleKb?.name} />
         {deniedState}
       </PageShell>
     );
@@ -2130,7 +2147,7 @@ function QaWorkbenchInner(p: InnerProps) {
             <SheetContent
               side="right"
               showCloseButton={false}
-              className="w-[400px] max-w-[92vw] p-0"
+              className="w-[400px] p-0"
             >
               <SheetTitle className="sr-only">证据与溯源检查器</SheetTitle>
               {inspectorNode}
@@ -2151,7 +2168,6 @@ function QaWorkbenchInner(p: InnerProps) {
           hasMessages={messages.length > 0}
           isBusy={isBusy}
           canShare={p.canShare}
-          isMobile={viewport === "mobile"}
           sidebarCollapsed={ui.collapsed}
           inspectorOpen={ui.inspector}
           citationCount={latestCiteCount}
@@ -2160,71 +2176,49 @@ function QaWorkbenchInner(p: InnerProps) {
           onCreateShare={onCreateShare}
           onRevokeShare={onRevokeShare}
           onToggleSidebar={onToggleSidebar}
-          onOpenSessionsSheet={() => patchUi({ sheet: true })}
           onToggleInspector={() => patchUi({ inspector: !ui.inspector })}
           onExpandToCrossKb={p.onExpandToCrossKb}
           onNotify={onNotify}
         />
         <div className="flex min-h-0 flex-1 overflow-hidden bg-surface">
-          {viewport !== "mobile" ? (
-            <>
-              <R.ResizablePanelGroup
-                orientation="horizontal"
-                autoSaveId={QA_LAYOUT_ID}
-                controller={sidebarController}
-                onLayoutChange={(nextLayout) => {
-                  if (nextLayout.length === 0) return;
-                  const collapsed = (nextLayout[0] ?? 0) <= 0.5;
-                  setUi((s) =>
-                    s.collapsed === collapsed ? s : { ...s, collapsed },
-                  );
-                }}
-                className="min-w-0 flex-1"
-              >
-                <R.ResizablePanel
-                  id="qa-sessions"
-                  defaultSize="248px"
-                  minSize="210px"
-                  maxSize="320px"
-                  collapsible
-                  collapsedSize="0px"
-                >
-                  {sidebarNode}
-                </R.ResizablePanel>
-                <R.ResizableHandle
-                  aria-label="调整会话列表宽度"
-                  className={cn(
-                    "-ml-px",
-                    ui.collapsed && "ml-0 w-0 bg-transparent",
-                  )}
-                />
-                <R.ResizablePanel id="qa-main" minSize="400px">
-                  {centerNode}
-                </R.ResizablePanel>
-              </R.ResizablePanelGroup>
-              {viewport === "desktop" && ui.inspector && (
-                <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-border-subtle bg-surface-subtle/60">
-                  {inspectorNode}
-                </aside>
+          <R.ResizablePanelGroup
+            orientation="horizontal"
+            autoSaveId={QA_LAYOUT_ID}
+            controller={sidebarController}
+            onLayoutChange={(nextLayout) => {
+              if (nextLayout.length === 0) return;
+              const collapsed = (nextLayout[0] ?? 0) <= 0.5;
+              setUi((s) =>
+                s.collapsed === collapsed ? s : { ...s, collapsed },
+              );
+            }}
+            className="min-w-0 flex-1"
+          >
+            <R.ResizablePanel
+              id="qa-sessions"
+              defaultSize="248px"
+              minSize="210px"
+              maxSize="320px"
+              collapsible
+              collapsedSize="0px"
+            >
+              {sidebarNode}
+            </R.ResizablePanel>
+            <R.ResizableHandle
+              aria-label="调整会话列表宽度"
+              className={cn(
+                "-ml-px",
+                ui.collapsed && "ml-0 w-0 bg-transparent",
               )}
-            </>
-          ) : (
-            <>
+            />
+            <R.ResizablePanel id="qa-main" minSize="400px">
               {centerNode}
-              <Sheet
-                open={ui.sheet}
-                onOpenChange={(sheet) => patchUi({ sheet })}
-              >
-                <SheetContent
-                  side="left"
-                  showCloseButton={false}
-                  className="w-[290px] max-w-[85vw] p-0"
-                >
-                  <SheetTitle className="sr-only">历史问答会话列表</SheetTitle>
-                  {sidebarNode}
-                </SheetContent>
-              </Sheet>
-            </>
+            </R.ResizablePanel>
+          </R.ResizablePanelGroup>
+          {viewport === "desktop" && ui.inspector && (
+            <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-border-subtle/70 bg-surface-subtle/50">
+              {inspectorNode}
+            </aside>
           )}
           {viewport !== "desktop" && (
             <Sheet
@@ -2234,7 +2228,7 @@ function QaWorkbenchInner(p: InnerProps) {
               <SheetContent
                 side="right"
                 showCloseButton={false}
-                className="w-[400px] max-w-[92vw] p-0"
+                className="w-[400px] p-0"
               >
                 <SheetTitle className="sr-only">证据与溯源检查器</SheetTitle>
                 {inspectorNode}

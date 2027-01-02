@@ -97,7 +97,7 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
     return (
       <div className="flex flex-col gap-3 border-t border-border-subtle pt-3.5">
         <div
-          className={`grid divide-y divide-border-subtle text-center text-xs sm:grid-cols-3 sm:divide-x sm:divide-y-0 ${Q.CLS.box}`}
+          className={`grid divide-y divide-border-subtle text-center text-[12px] sm:grid-cols-3 sm:divide-x sm:divide-y-0 ${Q.CLS.box}`}
         >
           {stats.map(([l, c, cls]) => (
             <div key={l} className="px-3 py-2">
@@ -112,7 +112,7 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
         </div>
         {pv.plannedEdits.length === 0 ? (
           <div
-            className={`px-3.5 py-3 text-xs text-muted-foreground ${Q.CLS.box}`}
+            className={`px-3.5 py-3 text-[12px] text-muted-foreground ${Q.CLS.box}`}
           >
             扫描{" "}
             <span className="font-mono tabular-nums">{pv.totalScanned}</span>{" "}
@@ -127,7 +127,7 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
                   key={ed.path}
                   className="overflow-hidden rounded-[10px] border border-border-subtle bg-surface"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-3 py-1.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-3 py-1.5 text-[12px]">
                     <div className="flex min-w-0 items-center gap-2">
                       <span
                         className={`shrink-0 font-medium ${auth ? "text-foreground" : "text-accent-foreground"}`}
@@ -138,14 +138,14 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
                         {ed.path}
                       </code>
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                    <span className="shrink-0 font-mono text-[12px] tabular-nums text-muted-foreground">
                       命中 {ed.matchCount} 处
                     </span>
                   </div>
                   <Q.DiffView
                     lines={Q.parseDiff(ed.diffText)[0]}
                     keyPrefix={ed.path}
-                    cls="max-h-[160px] py-1 text-xs leading-snug"
+                    cls="max-h-[160px] py-1 text-[12px] leading-snug"
                   />
                 </div>
               );
@@ -153,7 +153,7 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
           </div>
         )}
         {pv.historicalPreserved.length > 0 && (
-          <div className={`px-3 py-2 text-xs ${Q.CLS.box}`}>
+          <div className={`px-3 py-2 text-[12px] ${Q.CLS.box}`}>
             <div className="font-medium text-text-secondary">
               历史保留文档（不改动）
             </div>
@@ -188,7 +188,7 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
         setForm({});
         setReplaceWithLink(false);
       }}
-      title="事实纠偏（三态传播）"
+      title="事实纠偏"
       desc="指定权威文档并替换过时表述，自动区分权威页更新、关联页重构与历史记录保留。"
       closeLabel="关闭事实纠偏弹窗"
       cls="max-h-[86vh] max-w-2xl overflow-hidden"
@@ -215,7 +215,7 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
           {Q.fields(CLAIMS, form, setField, busy)}
         </div>
         {Q.fields(SUMMARY, form, setField, busy)}
-        <label className="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+        <label className="flex cursor-pointer items-center gap-2 text-[12px] text-text-secondary">
           <Checkbox
             checked={replaceWithLink}
             disabled={busy}

@@ -19,20 +19,11 @@ export const Sheet = UiDialog;
 
 const SIDE_CLS = {
   right:
-    "inset-y-0 right-0 h-full w-3/4 border-l border-border sm:max-w-sm data-starting-style:translate-x-full data-ending-style:translate-x-full motion-reduce:data-starting-style:translate-x-0 motion-reduce:data-ending-style:translate-x-0",
-  left: "inset-y-0 left-0 h-full w-3/4 border-r border-border sm:max-w-sm data-starting-style:-translate-x-full data-ending-style:-translate-x-full motion-reduce:data-starting-style:translate-x-0 motion-reduce:data-ending-style:translate-x-0",
+    "inset-y-0 right-0 h-full w-[384px] border-l border-border data-starting-style:translate-x-full data-ending-style:translate-x-full motion-reduce:data-starting-style:translate-x-0 motion-reduce:data-ending-style:translate-x-0",
+  left: "inset-y-0 left-0 h-full w-[384px] border-r border-border data-starting-style:-translate-x-full data-ending-style:-translate-x-full motion-reduce:data-starting-style:translate-x-0 motion-reduce:data-ending-style:translate-x-0",
   top: "inset-x-0 top-0 h-auto border-b border-border data-starting-style:-translate-y-full data-ending-style:-translate-y-full motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-y-0",
   bottom:
     "inset-x-0 bottom-0 h-auto border-t border-border data-starting-style:translate-y-full data-ending-style:translate-y-full motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-y-0",
-};
-
-const SAFE_AREA_CLS = {
-  right:
-    "pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] pr-[env(safe-area-inset-right,0px)]",
-  left: "pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)]",
-  top: "pt-[env(safe-area-inset-top,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]",
-  bottom:
-    "pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]",
 };
 
 export function SheetContent({
@@ -69,7 +60,6 @@ export function SheetContent({
             : "transition-[transform,translate,opacity] duration-[260ms] ease-[var(--ease-drawer)] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[200ms] motion-reduce:transition-opacity motion-reduce:duration-[120ms]",
           SIDE_CLS[side],
           className,
-          SAFE_AREA_CLS[side],
         )}
         {...props}
       >
@@ -77,15 +67,7 @@ export function SheetContent({
         {showCloseButton && (
           <UiDialogClose
             aria-label="Close"
-            className={cn(
-              "absolute inline-flex size-7 items-center justify-center rounded-[8px] text-muted-foreground outline-none transition-[transform,scale,background-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:bg-surface-hover hover:text-foreground focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)] disabled:pointer-events-none data-disabled:pointer-events-none",
-              side === "bottom"
-                ? "top-3.5"
-                : "top-[calc(0.875rem+env(safe-area-inset-top,0px))]",
-              side === "left"
-                ? "right-3.5"
-                : "right-[calc(0.875rem+env(safe-area-inset-right,0px))]",
-            )}
+            className="absolute top-3.5 right-3.5 inline-flex size-7 items-center justify-center rounded-[8px] text-muted-foreground outline-none transition-[transform,scale,background-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)] disabled:pointer-events-none data-disabled:pointer-events-none"
           >
             <XIcon className="size-4" aria-hidden="true" />
             <span className="sr-only">Close</span>
@@ -122,7 +104,7 @@ export const SheetDescription = ({
   ...props
 }: P<typeof UiDialogDescription>) => (
   <UiDialogDescription
-    className={cn("text-sm text-muted-foreground", className)}
+    className={cn("text-[13px] text-muted-foreground", className)}
     {...props}
   />
 );
