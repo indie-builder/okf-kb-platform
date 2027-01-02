@@ -62,6 +62,11 @@ function renderProbeValue(probe?: HealthCheckStatus) {
   );
 }
 
+function probeDotClass(probe?: HealthCheckStatus) {
+  if (!probe || probe.configured === false) return "bg-muted-foreground/50";
+  return probe.ok ? "bg-ok-dot" : "bg-err-dot";
+}
+
 export function ConnectionPopover({
   health,
   healthError,
@@ -87,61 +92,48 @@ export function ConnectionPopover({
         ? "连接异常"
         : "检测中...";
 
-  const onDarkRail = tone === "rail";
+  const inSidebar = tone === "sidebar" || tone === "rail";
+  const statusDotClass = isHealthy
+    ? "bg-ok-dot"
+    : isDegraded
+      ? "bg-warn-dot"
+      : healthError
+        ? "bg-err-dot"
+        : "bg-muted-foreground";
+  const statusIconClass = isHealthy
+    ? "text-ok"
+    : isDegraded
+      ? "text-warn"
+      : healthError
+        ? "text-err"
+        : "text-sidebar-muted";
+  const statusHaloClass = isHealthy
+    ? "ring-2 ring-ok-dot/20"
+    : isDegraded
+      ? "ring-2 ring-warn-dot/20"
+      : healthError
+        ? "ring-2 ring-err-dot/20"
+        : "";
+
   const triggerNode = (
     <PopoverTrigger
       aria-label={`服务运行状态：${statusLabel}`}
       className={cn(
-        "inline-flex cursor-pointer items-center text-[12.5px] font-medium outline-none transition-[background-color,color,box-shadow] duration-150 focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
+        "inline-flex cursor-pointer items-center text-[12.5px] font-medium outline-none focus-visible:shadow-[0_0_0_2px_var(--ring)]",
         compact
-          ? onDarkRail
-            ? "relative size-8 justify-center rounded-[7px] hover:bg-rail-hover data-open:bg-rail-hover"
-            : "relative size-8 justify-center rounded-[7px] hover:bg-sidebar-hover data-open:bg-sidebar-hover"
-          : onDarkRail
-            ? "h-8 w-full justify-start gap-2 rounded-[7px] px-2 text-rail-muted hover:bg-rail-hover hover:text-rail-fg data-open:bg-rail-hover data-open:text-rail-fg"
-            : tone === "sidebar"
-              ? "h-8 w-full justify-start gap-2 rounded-[7px] px-2 text-text-secondary hover:bg-sidebar-hover hover:text-foreground data-open:bg-sidebar-hover data-open:text-foreground"
-              : "h-8 justify-between gap-2 rounded-[7px] border border-border bg-surface px-2.5 text-foreground hover:border-border-strong",
+          ? "relative size-9 justify-center rounded-[8px] text-sidebar-muted transition-[background-color,color,border-color,transform,scale,box-shadow] duration-[160ms] ease-[var(--ease-out)] hover:bg-sidebar-hover hover:text-sidebar-foreground active:scale-[0.97] motion-reduce:active:scale-100 data-open:bg-sidebar-hover data-open:text-sidebar-foreground"
+          : inSidebar
+            ? "h-8 w-full justify-start gap-2 rounded-[8px] px-2.5 text-sidebar-muted transition-[background-color,color,border-color,box-shadow] duration-[160ms] ease-[var(--ease-out)] hover:bg-sidebar-hover hover:text-sidebar-foreground active:bg-sidebar-hover data-open:bg-sidebar-hover data-open:text-sidebar-foreground"
+            : "h-8 justify-between gap-2 rounded-[8px] border border-border bg-surface px-2.5 text-foreground shadow-[var(--shadow-pill)] transition-[background-color,color,border-color,transform,scale,box-shadow] duration-[160ms] ease-[var(--ease-out)] hover:border-border-strong active:scale-[0.97] motion-reduce:active:scale-100",
       )}
     >
       {compact ? (
         <>
-          <Server
-            size={15}
-            className={cn(
-              onDarkRail
-                ? isHealthy
-                  ? "text-[#4AD288]"
-                  : isDegraded
-                    ? "text-[#F2B451]"
-                    : healthError
-                      ? "text-[#F8786E]"
-                      : "text-rail-muted"
-                : isHealthy
-                  ? "text-ok"
-                  : isDegraded
-                    ? "text-warn"
-                    : healthError
-                      ? "text-err"
-                      : "text-muted-foreground",
-            )}
-            aria-hidden="true"
-          />
+          <Server size={15} className={statusIconClass} aria-hidden="true" />
           <span
             className={cn(
-              "absolute top-1.5 right-1.5 size-1.5 rounded-full ring-1",
-              onDarkRail ? "ring-rail" : "ring-sidebar",
-              isHealthy
-                ? onDarkRail
-                  ? "bg-[#2EC273]"
-                  : "bg-ok-dot"
-                : isDegraded
-                  ? "bg-warn-dot"
-                  : healthError
-                    ? "bg-err-dot"
-                    : onDarkRail
-                      ? "bg-rail-muted"
-                      : "bg-muted-foreground",
+              "absolute top-1.5 right-1.5 size-1.5 rounded-full ring-[1.5px] ring-sidebar",
+              statusDotClass,
             )}
             aria-hidden="true"
           />
@@ -151,17 +143,8 @@ export function ConnectionPopover({
           <span
             className={cn(
               "size-2 shrink-0 rounded-full",
-              isHealthy
-                ? onDarkRail
-                  ? "bg-[#2EC273]"
-                  : "bg-ok-dot"
-                : isDegraded
-                  ? "bg-warn-dot"
-                  : healthError
-                    ? "bg-err-dot"
-                    : onDarkRail
-                      ? "bg-rail-muted"
-                      : "bg-muted-foreground",
+              statusDotClass,
+              statusHaloClass,
             )}
             aria-hidden="true"
           />
@@ -195,26 +178,14 @@ export function ConnectionPopover({
       )}
 
       <PopoverContent
-        align={
-          compact
-            ? "end"
-            : tone === "sidebar" || tone === "rail"
-              ? "start"
-              : "end"
-        }
-        side={
-          compact
-            ? "right"
-            : tone === "sidebar" || tone === "rail"
-              ? "top"
-              : "bottom"
-        }
-        className="w-[300px] gap-0 p-0"
+        align={compact ? "end" : inSidebar ? "start" : "end"}
+        side={compact ? "right" : inSidebar ? "top" : "bottom"}
+        className="w-[312px] gap-0 overflow-hidden rounded-[12px] p-0"
       >
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+        <div className="flex items-center justify-between gap-2 bg-surface-subtle/60 px-3.5 py-2.5">
           <PopoverTitle>
             <Server
-              size={13}
+              size={13.5}
               className="text-muted-foreground"
               aria-hidden="true"
             />
@@ -224,7 +195,7 @@ export function ConnectionPopover({
             <Button
               variant="ghost"
               size="icon-sm"
-              className="size-6 text-muted-foreground"
+              className="size-6 rounded-[6px] text-muted-foreground"
               onClick={onRecheck}
               disabled={checkingHealth}
               aria-label="重新检测服务探针"
@@ -237,16 +208,16 @@ export function ConnectionPopover({
             </Button>
             <PopoverClose
               aria-label="关闭服务健康面板"
-              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground outline-none transition-colors duration-100 hover:bg-surface-hover hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]"
+              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground outline-none transition-[background-color,color,transform,scale] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:shadow-[0_0_0_2px_var(--ring)]"
             >
               <X size={13} aria-hidden="true" />
             </PopoverClose>
           </div>
         </div>
 
-        <div className="border-t border-border-subtle px-3.5 py-2.5 text-xs">
+        <div className="border-t border-border-subtle px-3.5 py-3 text-xs">
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate font-mono text-xs text-muted-foreground">
+            <span className="truncate font-mono text-[11.5px] text-muted-foreground">
               {health?.runtime ?? "bun"} · {health?.storageMode ?? "postgres"} ·
               v{health?.version ?? "0.1.0"}
             </span>
@@ -263,13 +234,13 @@ export function ConnectionPopover({
           {healthError && (
             <p
               role="alert"
-              className="m-0 mt-1.5 break-words text-[12px] leading-relaxed text-err"
+              className="m-0 mt-2 break-words rounded-[8px] border border-err-border bg-err-bg px-2.5 py-1.5 text-[12px] leading-relaxed text-err"
             >
               {healthError}
             </p>
           )}
           {lastCheckedAt && (
-            <div className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
+            <div className="mt-1.5 font-mono text-[11.5px] tabular-nums text-muted-foreground">
               上次检测：{formatRelativeTime(lastCheckedAt)}
             </div>
           )}
@@ -278,9 +249,16 @@ export function ConnectionPopover({
         {probeRows.length > 0 && (
           <div className="divide-y divide-border-subtle border-t border-border-subtle px-3.5 text-xs">
             {probeRows.map(({ label, probe }) => (
-              <div key={label} className="flex flex-col gap-0.5 py-2">
+              <div key={label} className="flex flex-col gap-0.5 py-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] text-text-secondary">
+                  <span className="inline-flex items-center gap-2 text-[12.5px] text-text-secondary">
+                    <span
+                      className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        probeDotClass(probe),
+                      )}
+                      aria-hidden="true"
+                    />
                     {label}
                   </span>
                   {renderProbeValue(probe)}
@@ -289,7 +267,7 @@ export function ConnectionPopover({
                   probe.configured !== false &&
                   !probe.ok &&
                   probe.detail && (
-                    <p className="m-0 break-words text-xs leading-snug text-err">
+                    <p className="m-0 pl-3.5 break-words text-xs leading-snug text-err">
                       {probe.detail}
                     </p>
                   )}
@@ -299,11 +277,11 @@ export function ConnectionPopover({
         )}
 
         {onOpenSystemMonitor && (
-          <div className="border-t border-border-subtle p-1.5">
+          <div className="border-t border-border-subtle bg-surface-subtle/40 p-1.5">
             <Button
               variant="ghost"
               size="sm"
-              className="h-8 w-full justify-between px-2 text-[12.5px] text-foreground"
+              className="h-8 w-full justify-between rounded-[8px] px-2.5 text-[12.5px] text-foreground"
               onClick={() => {
                 setOpen(false);
                 onOpenSystemMonitor();

@@ -54,7 +54,7 @@ export function KnowledgeRequestModal(p: {
         <div className="flex flex-col gap-1.5 text-[13px]">
           <span className="font-medium text-foreground">提交到</span>
           {p.kbs.length === 1 ? (
-            <span className="wrap-anywhere text-text-secondary">
+            <span className="rounded-[8px] border border-border-subtle bg-surface-subtle/70 px-3 py-2 font-medium wrap-anywhere text-foreground">
               {p.kbs[0]?.name}
             </span>
           ) : (
@@ -72,7 +72,18 @@ export function KnowledgeRequestModal(p: {
           )}
         </div>
         <label className="flex flex-col gap-1.5 text-[13px] font-medium text-foreground">
-          需要补充什么内容？
+          <div className="flex items-baseline justify-between gap-2">
+            <span>需要补充什么内容？</span>
+            <span
+              className={
+                question.length > 1900
+                  ? "text-[11.5px] font-normal tabular-nums text-warn"
+                  : "text-[11.5px] font-normal tabular-nums text-muted-foreground"
+              }
+            >
+              {question.length}/2000
+            </span>
+          </div>
           <Textarea
             aria-label="需要补充什么内容"
             rows={5}
@@ -84,7 +95,7 @@ export function KnowledgeRequestModal(p: {
             placeholder="描述你想解决的问题，可补充使用场景和适用范围。"
           />
         </label>
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex items-center justify-end gap-2 border-t border-border-subtle pt-3.5">
           <Button
             type="button"
             variant="outline"

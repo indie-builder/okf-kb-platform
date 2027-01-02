@@ -19,7 +19,7 @@ export const SCHEDULE_PRESETS = toOpts(
   "manual|仅手动,every:15m|每 15 分钟,every:1h|每小时,every:6h|每 6 小时,every:24h|每天",
 );
 export const LIST_BOX =
-  "divide-y divide-border-subtle overflow-hidden rounded-[10px] border border-border bg-surface";
+  "divide-y divide-border-subtle overflow-hidden rounded-[10px] border border-border-subtle bg-surface";
 
 const CONNECTOR_LABELS: Record<string, string> = {
   github: "GitHub 代码仓",
@@ -30,7 +30,10 @@ const CONNECTOR_LABELS: Record<string, string> = {
 };
 
 const BRAND: Record<string, [string, string | L.LucideIcon]> = {
-  github: ["bg-[#0F0F10] font-mono text-xs font-bold text-white", "GH"],
+  github: [
+    "bg-foreground font-mono text-xs font-bold text-primary-foreground",
+    "GH",
+  ],
   gitlab: [
     "border border-warn-border bg-warn-bg font-mono text-xs font-bold text-warn",
     "GL",
@@ -62,11 +65,11 @@ const ICONS = {
   custom: L.Plug,
 } as const;
 const STATUS = ps(
-  "bg-primary|text-accent-foreground|同步中,bg-err-dot|text-err|同步异常,bg-muted-foreground|text-muted-foreground|已暂停,bg-ok-dot|text-ok|已启用,bg-warn-dot|text-warn|部分同步",
+  "bg-[var(--brand-blue)]|text-accent-foreground|同步中,bg-err-dot|text-err|同步异常,bg-muted-foreground|text-muted-foreground|已暂停,bg-ok-dot|text-ok|已启用,bg-warn-dot|text-warn|部分同步",
 ).map(([dot, text, label]) => ({ dot, text, label }));
 const EMB = "flex size-9 shrink-0 items-center justify-center rounded-[8px]";
 const ERR =
-  "flex items-start gap-2 rounded-[8px] border border-err-border bg-err-bg px-3 py-2 text-xs text-err";
+  "flex items-start gap-2 rounded-[10px] border border-err-border bg-err-bg px-3 py-2 text-xs text-err";
 
 export const ic = (C: L.LucideIcon, sz = 12, cls?: string) => (
   <C size={sz} className={cls} aria-hidden="true" />
@@ -106,7 +109,10 @@ export function PlatformBrandEmblem(p: {
   const b = BRAND[p.pluginId];
   return (
     <span
-      className={cn(EMB, b?.[0] ?? "border border-border bg-surface-subtle")}
+      className={cn(
+        EMB,
+        b?.[0] ?? "border border-border-subtle bg-surface-subtle/60",
+      )}
     >
       {b
         ? typeof b[1] === "string"

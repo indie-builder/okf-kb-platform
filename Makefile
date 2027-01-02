@@ -29,7 +29,7 @@ help:
 	@echo "  make test-e2e        Run unified end-to-end suite (system + web)"
 	@echo "  make test-e2e-system Run backend/CLI/MCP system E2E suite"
 	@echo "  make test-e2e-web    Run browser Web UI E2E suite"
-	@echo "  make test-e2e-agent  Run live Claude Code opus browser E2E suite"
+	@echo "  make test-e2e-agent  Run live Antigravity Helium (high) browser E2E suite"
 	@echo "  make bench           Run 300-page cold/warm/304 performance benchmark"
 	@echo "  make eval-retrieval  Run 4-arm retrieval quality benchmark (MRR/nDCG)"
 	@echo ""

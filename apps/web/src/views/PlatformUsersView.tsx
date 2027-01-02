@@ -25,6 +25,8 @@ import {
   PageState,
 } from "@/components/layout/PageShell";
 import * as AD from "@/components/ui/alert-dialog";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
 import * as Menu from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Input, InputGroup, InputClear } from "@/components/ui/input";
@@ -37,6 +39,7 @@ import {
   purgeQueryFamily,
   qk,
 } from "@/lib/queries";
+import { cn, formatInitials } from "@/lib/utils";
 import type { AdminUpdateUserInput, ApiConfig, User } from "@/types";
 import { formatRelativeTime } from "@/utils/markdown";
 
@@ -258,9 +261,9 @@ export default function PlatformUsersView({
           </InputGroup>
         }
       />
-      <div className="flex shrink-0 items-start gap-2 border-b border-border-subtle bg-surface-subtle px-7 py-2.5 text-[13px] leading-relaxed text-text-secondary max-[860px]:px-4">
+      <div className="flex shrink-0 items-start gap-2 border-b border-border-subtle bg-surface-subtle/35 px-4 py-2 text-xs leading-relaxed text-muted-foreground min-[860px]:px-6">
         <Shield
-          size={15}
+          size={13}
           className="mt-0.5 shrink-0 text-muted-foreground"
           aria-hidden
         />
@@ -269,7 +272,7 @@ export default function PlatformUsersView({
       {refreshWarning && (
         <div
           role="alert"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-7 py-2 text-xs text-warn max-[860px]:px-4"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn min-[860px]:px-6"
         >
           <span className="min-w-0 truncate" title={refreshWarning}>
             平台账号刷新失败，当前保留上次内容
@@ -342,7 +345,7 @@ export default function PlatformUsersView({
         </PageState>
       ) : (
         <ScrollArea className="@container min-h-0 flex-1">
-          <div className="grid grid-cols-[minmax(0,1.3fr)_minmax(110px,0.7fr)_100px_140px_64px] gap-5 border-b border-border bg-surface-subtle px-7 py-2.5 text-xs font-medium text-muted-foreground @max-[790px]:hidden">
+          <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(116px,0.65fr)_96px_140px_52px] gap-4 border-b border-border-subtle bg-surface-subtle/60 px-4 py-2.5 text-[12px] font-medium text-muted-foreground min-[860px]:px-6 @max-[790px]:hidden">
             <span>账号</span>
             <span>平台角色</span>
             <span>状态</span>
@@ -357,52 +360,66 @@ export default function PlatformUsersView({
               return (
                 <li
                   key={account.id}
-                  className="grid grid-cols-[minmax(0,1.3fr)_minmax(110px,0.7fr)_100px_140px_64px] items-center gap-5 px-7 py-3.5 text-[13px] text-text-secondary transition-colors hover:bg-surface-subtle @max-[790px]:grid-cols-[minmax(0,1fr)_auto_auto] @max-[790px]:gap-2 @max-[790px]:px-4"
+                  className="grid grid-cols-[minmax(0,1.4fr)_minmax(116px,0.65fr)_96px_140px_52px] items-center gap-4 px-4 py-3.5 text-[13px] text-text-secondary transition-[background-color] duration-[140ms] ease-[var(--ease-out)] hover:bg-surface-hover min-[860px]:px-6 @max-[790px]:grid-cols-[minmax(0,1fr)_auto_auto] @max-[790px]:gap-2.5 @max-[790px]:px-4"
                 >
-                  <div className="min-w-0 @max-[790px]:col-span-2">
-                    <p
-                      className="truncate text-sm font-semibold text-foreground"
-                      title={account.name}
+                  <div className="flex min-w-0 items-center gap-3 @max-[790px]:col-span-2">
+                    <Avatar
+                      className={cn("shrink-0", disabled && "opacity-60")}
                     >
-                      {account.name}
-                      {me && "（本人）"}
-                    </p>
-                    <p
-                      className="mt-0.5 truncate text-[12.5px] text-muted-foreground"
-                      title={account.email}
+                      <AvatarFallback
+                        className={cn(
+                          "font-mono text-[11.5px]",
+                          admin
+                            ? "bg-accent font-semibold text-accent-foreground ring-1 ring-inset ring-accent-border/80"
+                            : "bg-surface-muted font-medium text-text-secondary ring-1 ring-inset ring-border-subtle",
+                        )}
+                      >
+                        {formatInitials(account.name, account.email)}
+                      </AvatarFallback>
+                    </Avatar>
+                    <div className="min-w-0">
+                      <p
+                        className="truncate text-[13.5px] font-medium text-foreground"
+                        title={account.name}
+                      >
+                        {account.name}
+                        {me && (
+                          <span className="font-normal text-muted-foreground">
+                            （本人）
+                          </span>
+                        )}
+                      </p>
+                      <p
+                        className="mt-0.5 truncate font-mono text-[12px] text-muted-foreground"
+                        title={account.email}
+                      >
+                        {account.email}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center">
+                    <Badge variant={admin ? "accent" : "secondary"}>
+                      {admin ? "平台管理员" : "普通账号"}
+                    </Badge>
+                  </div>
+                  <div className="flex items-center">
+                    <Badge
+                      variant={disabled ? "destructive" : "success"}
+                      className="gap-1.5"
                     >
-                      {account.email}
-                    </p>
+                      <span
+                        className={cn(
+                          "size-1.5 shrink-0 rounded-full",
+                          disabled ? "bg-err-dot" : "bg-ok-dot",
+                        )}
+                        aria-hidden
+                      />
+                      {disabled ? "已停用" : "正常"}
+                    </Badge>
                   </div>
                   <span
-                    className={
-                      admin
-                        ? "whitespace-nowrap font-medium text-accent-foreground"
-                        : "whitespace-nowrap text-text-secondary"
-                    }
-                  >
-                    {admin ? "平台管理员" : "普通账号"}
-                  </span>
-                  <span
-                    className={
-                      disabled
-                        ? "inline-flex items-center gap-1.5 whitespace-nowrap text-err"
-                        : "inline-flex items-center gap-1.5 whitespace-nowrap text-ok"
-                    }
-                  >
-                    <span
-                      className={
-                        disabled
-                          ? "size-1.5 shrink-0 rounded-full bg-err-dot"
-                          : "size-1.5 shrink-0 rounded-full bg-ok-dot"
-                      }
-                      aria-hidden
-                    />
-                    {disabled ? "已停用" : "正常"}
-                  </span>
-                  <span
                     title={account.lastLoginAt ?? undefined}
-                    className="text-xs tabular-nums text-muted-foreground @max-[790px]:col-start-1 @max-[790px]:row-start-3"
+                    className="text-[12.5px] tabular-nums text-muted-foreground @max-[790px]:col-start-1 @max-[790px]:row-start-3"
                   >
                     <span className="hidden @max-[790px]:inline">
                       最近登录{" "}
@@ -416,9 +433,9 @@ export default function PlatformUsersView({
                       <Menu.DropdownMenu>
                         <Menu.DropdownMenuTrigger
                           aria-label={`管理账号 ${account.email}`}
-                          className="size-7 rounded-[6px] text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+                          className="size-7 rounded-[7px] text-muted-foreground hover:bg-surface-hover hover:text-foreground"
                         >
-                          <Ellipsis size={16} />
+                          <Ellipsis size={15} />
                         </Menu.DropdownMenuTrigger>
                         <Menu.DropdownMenuContent>
                           {!disabled && (
@@ -473,27 +490,27 @@ export default function PlatformUsersView({
         </ScrollArea>
       )}
       {pager && pager.totalPages > 1 && (
-        <div className="flex items-center justify-end gap-3 border-t border-border bg-surface-subtle px-6 py-2 text-[13px] text-text-secondary">
+        <div className="flex items-center justify-end gap-2.5 border-t border-border-subtle bg-surface-subtle/50 px-4 py-2.5 text-[12.5px] text-text-secondary min-[860px]:px-6">
           <Button
             variant="outline"
-            size="icon"
+            size="icon-sm"
             aria-label="上一页"
             disabled={loading || !pager.hasPrev}
             onClick={() => setPage(page - 1)}
           >
-            <ChevronLeft size={15} />
+            <ChevronLeft size={14} />
           </Button>
           <span className="tabular-nums">
             第 {page} / {pager.totalPages} 页
           </span>
           <Button
             variant="outline"
-            size="icon"
+            size="icon-sm"
             aria-label="下一页"
             disabled={loading || !pager.hasNext}
             onClick={() => setPage(page + 1)}
           >
-            <ChevronRight size={15} />
+            <ChevronRight size={14} />
           </Button>
         </div>
       )}
@@ -510,11 +527,14 @@ export default function PlatformUsersView({
             {action?.account.email} · {action?.impact}
           </AD.AlertDialogDescription>
           {error && (
-            <p role="alert" className="text-[13px] wrap-anywhere text-err">
+            <p
+              role="alert"
+              className="m-0 rounded-[8px] border border-err-border bg-err-bg/60 px-3 py-2 text-[12.5px] wrap-anywhere text-err"
+            >
               {error}
             </p>
           )}
-          <div className="flex justify-end gap-2">
+          <div className="mt-1 flex justify-end gap-2 border-t border-border-subtle pt-3">
             <AD.AlertDialogClose disabled={busy}>取消</AD.AlertDialogClose>
             <Button
               variant={

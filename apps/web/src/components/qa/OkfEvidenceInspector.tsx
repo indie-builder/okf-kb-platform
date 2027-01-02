@@ -17,15 +17,15 @@ import * as H from "./qa-helpers";
 export type InspectorTab = "source" | "claims" | "trace";
 const EV: ReadonlyArray<[string, string]> = [
   [
-    "cursor-pointer rounded-[6px] border border-accent-border bg-accent px-2 py-0.5 font-mono text-xs text-accent-foreground transition-colors hover:bg-accent hover:text-accent-foreground",
-    "break-all rounded-[6px] border border-border bg-surface px-2 py-0.5 font-mono text-xs text-text-secondary",
+    "cursor-pointer rounded-[6px] border border-accent-border bg-accent px-2 py-0.5 font-mono text-xs text-accent-foreground transition-[transform,scale,background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:border-[var(--brand-blue)] hover:text-[var(--brand-blue-hover)]",
+    "break-all rounded-[6px] border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-xs text-text-secondary",
   ],
   [
-    "cursor-pointer rounded-[5px] border border-accent-border bg-accent px-1.5 py-0.5 font-mono text-xs text-accent-foreground transition-colors hover:bg-accent hover:text-accent-foreground",
-    "break-all rounded-[5px] border border-border bg-surface px-1.5 py-0.5 font-mono text-xs text-text-secondary",
+    "cursor-pointer rounded-[6px] border border-accent-border bg-accent px-1.5 py-0.5 font-mono text-xs text-accent-foreground transition-[transform,scale,background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:border-[var(--brand-blue)] hover:text-[var(--brand-blue-hover)]",
+    "break-all rounded-[6px] border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-text-secondary",
   ],
   [
-    "cursor-pointer font-mono text-xs text-accent-foreground hover:text-accent-foreground hover:underline",
+    "cursor-pointer font-mono text-xs text-accent-foreground transition-colors duration-[140ms] ease-[var(--ease-out)] hover:text-[var(--brand-blue-hover)] hover:underline",
     "break-all font-mono text-xs text-text-secondary",
   ],
 ];
@@ -191,7 +191,7 @@ export function OkfEvidenceInspector(p: {
                   type="button"
                   disabled={!open}
                   onClick={open}
-                  className="flex w-full flex-col gap-1 py-2.5 text-left transition-colors enabled:cursor-pointer enabled:hover:bg-surface"
+                  className="flex w-full flex-col gap-1 rounded-[8px] px-2 py-2.5 text-left transition-colors duration-[140ms] ease-[var(--ease-out)] enabled:cursor-pointer enabled:hover:bg-surface-hover"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-[13px] font-medium text-foreground">
@@ -238,16 +238,19 @@ export function OkfEvidenceInspector(p: {
         </div>
       )}
       {st.data?.sections.length ? (
-        <div className="divide-y divide-border-subtle">
+        <div className="flex flex-col gap-3">
           {st.data.sections.map((sec) => (
-            <div key={sec.section} className="py-3.5 first:pt-0 last:pb-0">
+            <div
+              key={sec.section}
+              className="rounded-[10px] border border-border-subtle bg-surface p-3.5 shadow-[var(--shadow-card)]"
+            >
               {!isFaq && (
                 <div className="mb-2 flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-foreground">
+                  <span className="text-sm font-semibold tracking-normal text-foreground">
                     {sec.heading ?? sec.section}
                   </span>
                   <code
-                    className={`rounded-[5px] border px-1.5 py-0.5 font-mono text-xs ${cit.section && sec.section === cit.section ? "border-accent-border bg-accent text-accent-foreground" : "border-border bg-surface text-muted-foreground"}`}
+                    className={`rounded-[6px] border px-1.5 py-0.5 font-mono text-xs ${cit.section && sec.section === cit.section ? "border-accent-border bg-accent text-accent-foreground" : "border-border-subtle bg-surface-subtle text-muted-foreground"}`}
                   >
                     #{sec.section}
                   </code>
@@ -262,7 +265,7 @@ export function OkfEvidenceInspector(p: {
           ))}
         </div>
       ) : cit.excerpt ? (
-        <div className="text-sm leading-[1.7] text-text-secondary">
+        <div className="rounded-[10px] border border-border-subtle bg-surface p-3.5 text-sm leading-[1.7] text-text-secondary shadow-[var(--shadow-card)]">
           {cit.excerpt}
         </div>
       ) : null}
@@ -280,9 +283,12 @@ export function OkfEvidenceInspector(p: {
             : "这篇文档还没有关联核验依据。"}
         </div>
       ) : (
-        <div className="divide-y divide-border-subtle">
+        <div className="flex flex-col gap-2.5">
           {prov.claims.map((cl) => (
-            <div key={cl.id} className="py-3 first:pt-0 last:pb-0">
+            <div
+              key={cl.id}
+              className="rounded-[10px] border border-border-subtle bg-surface p-3 shadow-[var(--shadow-card)]"
+            >
               <div className="mb-1.5 flex items-center justify-between gap-2">
                 <code className="font-mono text-xs text-muted-foreground">
                   {cl.id}
@@ -331,8 +337,8 @@ export function OkfEvidenceInspector(p: {
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-surface-subtle">
-      <div className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-subtle px-4">
+    <div className="flex h-full min-h-0 flex-col bg-surface-subtle/60">
+      <div className="flex h-[54px] shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-4">
         <SC.SegmentedControl
           value={tab}
           onValueChange={(v) =>
@@ -412,7 +418,7 @@ export function OkfEvidenceInspector(p: {
                 "flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground",
               )}
               <div>
-                <h3 className="m-0 text-[15px] font-semibold leading-snug tracking-[-0.01em] text-foreground">
+                <h3 className="m-0 text-[15px] font-semibold leading-snug tracking-normal text-foreground">
                   {cit.title ?? cit.page}
                 </h3>
                 {!isFaq && (
@@ -441,7 +447,7 @@ export function OkfEvidenceInspector(p: {
                       </span>
                     )}
                     {cit.verifiedAt && (
-                      <span className="inline-flex items-center gap-1 text-ok">
+                      <span className="inline-flex items-center gap-1 rounded-[6px] border border-ok-border bg-ok-bg px-1.5 py-0.5 font-medium text-ok">
                         <I.ShieldCheck size={11} aria-hidden />
                         核验于 {fmtDate(cit.verifiedAt)}
                       </span>
@@ -460,7 +466,7 @@ export function OkfEvidenceInspector(p: {
                           isFaq ? undefined : cit.section,
                         )
                       }
-                      className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-accent-foreground transition-colors hover:text-accent-foreground"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-xs font-medium text-accent-foreground transition-[transform,scale,color,background-color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:bg-accent hover:text-[var(--brand-blue-hover)]"
                     >
                       在文档中打开
                       <I.ArrowUpRight size={12} aria-hidden />

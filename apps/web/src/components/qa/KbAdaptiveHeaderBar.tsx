@@ -81,7 +81,7 @@ export function KbAdaptiveHeaderBar(p: {
 
   return (
     <>
-      <header className="flex min-h-[52px] shrink-0 items-center justify-between gap-3 border-b border-border bg-surface px-4">
+      <header className="flex min-h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface px-4">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {iconBtn(
             I.PanelLeft,
@@ -91,7 +91,7 @@ export function KbAdaptiveHeaderBar(p: {
           )}
           <h1
             title={title}
-            className={`m-0 min-w-0 flex-1 truncate tracking-[-0.015em] text-foreground ${p.activeSession ? "text-[14px] font-medium" : "text-[14.5px] font-semibold"}`}
+            className={`m-0 min-w-0 flex-1 truncate tracking-normal text-foreground ${p.activeSession ? "text-[14px] font-medium" : "text-[15px] font-semibold"}`}
           >
             {title}
           </h1>
@@ -155,7 +155,7 @@ export function KbAdaptiveHeaderBar(p: {
         "关闭分享弹窗",
         shareUrl ? (
           <div className="flex flex-col gap-3">
-            <div className="flex items-center gap-1.5 rounded-[8px] border border-border bg-surface-subtle px-2.5 py-1.5">
+            <div className="flex items-center gap-1.5 rounded-[8px] border border-border-subtle bg-surface-subtle/70 px-2.5 py-1.5">
               <code
                 title={shareUrl}
                 className="min-w-0 flex-1 truncate font-mono text-xs text-text-secondary"

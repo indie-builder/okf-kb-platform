@@ -1,7 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { publicationState, DOMAIN_TAG } from "@okf-kb/shared";
-import { KnowledgeModeBar } from "@/components/KnowledgeModeBar";
 import { KnowledgeRequestButton } from "@/components/KnowledgeRequestButton";
+import {
+  LocalMiniGraph,
+  type MiniGraphNeighbor,
+} from "@/components/LocalMiniGraph";
+import { buildWikiTree, flattenWikiTree } from "@/lib/kb-tree";
 import {
   isTerminalAccessError,
   kbClaimIssuesQuery,
@@ -31,7 +35,6 @@ import {
 } from "react";
 import * as api from "@/api";
 import {
-  PageHeader,
   PageLoading,
   PageShell,
   PageState,
@@ -57,7 +60,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import * as Tab from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import * as Tip from "@/components/ui/tooltip";
-import * as Tr from "@/components/ui/tree";
 import { WikiHistoryDrawer } from "@/components/WikiHistoryDrawer";
 import { useAuth, usePermissions } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
@@ -84,13 +86,6 @@ interface WikiViewProps {
   onKbAccessDenied?: () => void;
   onRetryKbAccess?: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
-}
-
-interface TreeFolder {
-  name: string;
-  fullPath: string;
-  folders: TreeFolder[];
-  pages: T.OkfPageSummary[];
 }
 
 type IconComp = typeof I.Plus;
@@ -131,31 +126,26 @@ const TRUST_META: Record<
 };
 
 const C = {
-  toc: "h-auto w-full justify-start rounded-[6px] border border-transparent px-2 py-1.5 text-left text-[12px] leading-snug font-normal whitespace-normal text-text-secondary hover:bg-surface-hover/70 hover:text-foreground",
+  toc: "flex w-full cursor-pointer items-center rounded-r-[6px] border-l-2 border-transparent px-2.5 py-1.5 text-left text-[12.5px] leading-snug font-normal text-text-secondary outline-none transition-[background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover/70 hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
   tocOn:
-    "border-accent-border bg-accent font-medium text-accent-foreground hover:bg-accent hover:text-accent-foreground",
-  rel: "h-auto w-full justify-start rounded-[6px] px-2 py-1 text-left text-[12px] font-normal text-text-secondary hover:bg-surface-hover/70 hover:text-accent-foreground",
+    "border-l-[var(--brand-blue)] bg-accent/70 font-medium text-accent-foreground hover:bg-accent/80 hover:text-accent-foreground",
+  rel: "flex w-full cursor-pointer items-center rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] font-normal text-text-secondary outline-none transition-[background-color,color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover/70 hover:text-accent-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
   ver: "h-6 px-1.5 text-xs font-medium text-text-secondary hover:bg-surface-hover hover:text-foreground",
-  nav: "h-auto flex-col gap-1 rounded-[10px] border-border bg-surface px-4 py-3 hover:border-accent-border hover:bg-surface-subtle",
-  xBtn: "inline-flex size-7 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground hover:bg-surface-hover hover:text-foreground",
-  row: "flex items-center gap-2 py-2 text-[12px]",
-  rowC: "w-full cursor-pointer text-left text-accent-foreground transition-colors hover:opacity-80",
-  chip: "inline-flex max-w-full items-center gap-1 rounded-[6px] border border-border bg-surface px-1.5 py-0.5 text-xs",
+  nav: "flex w-full cursor-pointer flex-col gap-1 rounded-[10px] border border-border-subtle bg-surface-subtle/40 px-4 py-3 outline-none transition-[background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] hover:border-border hover:bg-surface-hover/70 focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
+  xBtn: "inline-flex size-7 cursor-pointer items-center justify-center rounded-[7px] text-muted-foreground outline-none transition-[transform,scale,background-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:bg-surface-hover hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
+  row: "flex items-center gap-2 rounded-[6px] px-1.5 py-2 text-[12.5px]",
+  rowC: "w-full cursor-pointer text-left text-accent-foreground transition-[background-color,color,opacity] duration-[160ms] ease-[var(--ease-out)] hover:bg-accent/55 hover:text-accent-foreground",
+  chip: "inline-flex max-w-full items-center gap-1 rounded-[6px] border border-border-subtle bg-surface px-1.5 py-0.5 text-xs",
   chipC:
-    "cursor-pointer text-accent-foreground transition-colors hover:border-accent-border hover:bg-accent",
-  fullS:
-    "h-auto w-full justify-between gap-1.5 rounded-[6px] px-2.5 py-2 text-left text-[12px] font-medium text-accent-foreground hover:bg-accent",
-  mLnk: "cursor-pointer bg-transparent p-0 text-[12px] text-muted-foreground transition-colors hover:text-accent-foreground",
-  dLnk: "inline-flex cursor-pointer items-center gap-1 bg-transparent p-0 text-[12px] font-medium text-warn hover:underline",
+    "cursor-pointer text-accent-foreground transition-[background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] hover:border-accent-border hover:bg-accent",
+  mLnk: "cursor-pointer bg-transparent p-0 text-[12.5px] tabular-nums text-muted-foreground transition-[color] duration-[160ms] ease-[var(--ease-out)] hover:text-accent-foreground",
+  dLnk: "inline-flex cursor-pointer items-center gap-1 bg-transparent p-0 text-[12.5px] font-medium tabular-nums text-warn hover:underline",
 };
 
 const INIT_S = {
   inspector: true,
-  mobileTree: false,
   mobileInspector: false,
   tab: "outline" as "outline" | "provenance",
-  filter: "",
-  expandedDirs: [] as string[],
   pathKbId: "",
   path: "",
   scrollTarget: undefined as string | undefined,
@@ -180,46 +170,6 @@ const INIT_D = {
   hOpen: false,
 };
 
-function buildPageTree(pages: T.OkfPageSummary[]): TreeFolder {
-  const root: TreeFolder = { name: "", fullPath: "", folders: [], pages: [] };
-  const map = new Map([["", root]]);
-  const ensure = (dir: string): TreeFolder => {
-    const hit = map.get(dir);
-    if (hit) return hit;
-    const parts = dir.split("/");
-    const node: TreeFolder = {
-      name: parts[parts.length - 1],
-      fullPath: dir,
-      folders: [],
-      pages: [],
-    };
-    ensure(parts.slice(0, -1).join("/")).folders.push(node);
-    map.set(dir, node);
-    return node;
-  };
-  for (const p of pages) {
-    const c = norm(p.path);
-    const i = c.lastIndexOf("/");
-    ensure(i === -1 ? "" : c.slice(0, i)).pages.push(p);
-  }
-  const sort = (n: TreeFolder) => {
-    n.folders.sort((a, b) => a.name.localeCompare(b.name));
-    n.pages.sort((a, b) => {
-      const r = (x: T.OkfPageSummary) => (isGuide(x.path) ? 0 : 1);
-      return r(a) - r(b) || a.path.localeCompare(b.path);
-    });
-    n.folders.forEach(sort);
-  };
-  sort(root);
-  return root;
-}
-
-const collectDirs = (f: TreeFolder): string[] =>
-  f.folders.flatMap((s) => [`dir:${s.fullPath}`, ...collectDirs(s)]);
-const flattenTree = (f: TreeFolder): T.OkfPageSummary[] => [
-  ...f.pages,
-  ...f.folders.flatMap(flattenTree),
-];
 const normText = (v: string) =>
   v
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
@@ -432,17 +382,11 @@ export function WikiView({
 }: WikiViewProps) {
   const { user } = useAuth();
   const { hasPermission } = usePermissions(kb.workspaceId);
-  const {
-    askDrawerOpen,
-    kbTreeCollapsed,
-    setKbTreeCollapsed,
-    openAskDrawer,
-    setAskPageContext,
-  } = useShell();
+  const { askDrawerOpen, openAskDrawer, setAskPageContext, navigateKbView } =
+    useShell();
   const queryClient = useQueryClient();
   const stageRef = useRef<HTMLDivElement>(null);
-  const [columns, setColumns] = useState(1);
-  const isDesktop = columns >= 2;
+  const [wideStage, setWideStage] = useState(false);
   const [s, set] = useReducer(patch<typeof INIT_S>, undefined, () => ({
     ...INIT_S,
     pathKbId: kb.id,
@@ -451,9 +395,7 @@ export function WikiView({
     spy: requestedSection,
   }));
   const activePath = s.pathKbId === kb.id ? s.path : (requestedPath ?? "");
-  const showDesktopTree = isDesktop && !kbTreeCollapsed;
-  const inlineInspector =
-    !askDrawerOpen && (columns === 3 || (isDesktop && kbTreeCollapsed));
+  const inlineInspector = !askDrawerOpen && wideStage;
   const [d, setD] = useReducer(patch<typeof INIT_D>, INIT_D);
   const [diffSelection, setDiffSelection] = useState({
     path: "",
@@ -501,10 +443,7 @@ export function WikiView({
   useLayoutEffect(() => {
     const root = stageRef.current;
     if (!root) return;
-    const resize = () =>
-      setColumns(
-        root.clientWidth >= 1080 ? 3 : root.clientWidth >= 780 ? 2 : 1,
-      );
+    const resize = () => setWideStage(root.clientWidth >= 780);
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(root);
@@ -512,9 +451,8 @@ export function WikiView({
   }, []);
 
   useEffect(() => {
-    if (isDesktop) set({ mobileTree: false });
     if (inlineInspector) set({ mobileInspector: false });
-  }, [isDesktop, inlineInspector]);
+  }, [inlineInspector]);
 
   const kbDenied = Boolean(kbAccessDenied) || localDeniedScope === kbScope;
   const pagesQuery = useQuery({
@@ -693,9 +631,10 @@ export function WikiView({
     }
   };
 
-  const fullTree = useMemo(() => buildPageTree(pages), [pages]);
-  const orderedPages = useMemo(() => flattenTree(fullTree), [fullTree]);
-  const allDirs = useMemo(() => collectDirs(fullTree), [fullTree]);
+  const orderedPages = useMemo(
+    () => flattenWikiTree(buildWikiTree(pages)),
+    [pages],
+  );
 
   const prevKbIdRef = useRef(kb.id);
   useEffect(() => {
@@ -707,20 +646,11 @@ export function WikiView({
       path: reqPathRef.current ?? "",
       scrollTarget: requestedSection,
       spy: requestedSection,
-      filter: "",
       chunk: null,
     });
     setD(INIT_D);
     setDiffSelection({ path: "", fromSha: "", toSha: "" });
   }, [kb.id, requestedSection]);
-
-  const prevExpandedKeyRef = useRef("");
-  const dirsKey = `${kb.id}\0${allDirs.join("\0")}`;
-  useEffect(() => {
-    if (!pagesData || prevExpandedKeyRef.current === dirsKey) return;
-    prevExpandedKeyRef.current = dirsKey;
-    set({ expandedDirs: allDirs });
-  }, [pagesData, dirsKey, allDirs]);
 
   useEffect(() => {
     if (!pagesData) return;
@@ -870,22 +800,6 @@ export function WikiView({
     pg?.aliases?.filter((alias) => alias.trim() !== pg.title.trim()) ?? [];
 
   const landing = pages.find((p) => isGuide(p.path)) ?? pages[0];
-  const qFilter = s.filter.trim().toLowerCase();
-  const filteredPages = useMemo(
-    () =>
-      qFilter
-        ? pages.filter((p) =>
-            `${p.title} ${p.path} ${p.type} ${p.tags.join(" ")}`
-              .toLowerCase()
-              .includes(qFilter),
-          )
-        : pages,
-    [pages, qFilter],
-  );
-  const tree = useMemo(
-    () => (qFilter ? buildPageTree(filteredPages) : fullTree),
-    [qFilter, filteredPages, fullTree],
-  );
   const sourceMap = useMemo(() => md.buildSourceDisplayMap(sources), [sources]);
 
   const curIdx = pg ? orderedPages.findIndex((p) => p.path === pg.path) : -1;
@@ -991,9 +905,8 @@ export function WikiView({
       root.removeEventListener("scroll", schedule);
       obs.disconnect();
     };
-  }, [pg, tocItems, isDesktop, s.scrollTarget]);
+  }, [pg, tocItems, s.scrollTarget]);
 
-  const driftPaths = new Set(issues.map((i) => norm(i.page)));
   const displayClaims = pg ? normalizeClaims(claims, issues, pg.path) : [];
   const pageDriftCount = pg
     ? issues.filter((i) => norm(i.page) === norm(pg.path)).length
@@ -1035,7 +948,13 @@ export function WikiView({
       `[id="${CSS.escape(slug)}"]`,
     );
     if (!el) return;
-    el.scrollIntoView({ behavior: "smooth", block: "start" });
+    const reduced = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    el.scrollIntoView({
+      behavior: reduced ? "auto" : "smooth",
+      block: "start",
+    });
     el.classList.add("md-anchor-highlight");
     window.setTimeout(() => el.classList.remove("md-anchor-highlight"), 1800);
   };
@@ -1059,10 +978,17 @@ export function WikiView({
       path: found ? found.path : clean,
       scrollTarget: section,
       spy: section,
-      mobileTree: false,
       mobileInspector: false,
     });
-    if (!section) readerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    if (!section) {
+      const reduced = window.matchMedia?.(
+        "(prefers-reduced-motion: reduce)",
+      ).matches;
+      readerRef.current?.scrollTo({
+        top: 0,
+        behavior: reduced ? "auto" : "smooth",
+      });
+    }
   };
 
   const openEvidence = useCallback(
@@ -1397,181 +1323,22 @@ export function WikiView({
     setD({ hOpen: true });
   };
 
-  const renderTree = (folder: TreeFolder): ReactNode => (
-    <>
-      {folder.pages.map((p) => {
-        const Icon =
-          isGuide(p.path) ||
-          ["orientation-guide", "overview"].includes(p.type.toLowerCase())
-            ? I.BookOpen
-            : I.FileText;
-        const drift = driftPaths.has(norm(p.path));
-        return (
-          <Tr.TreeItem key={p.path} value={p.path}>
-            <Tr.TreeItemLabel>
-              <Icon
-                size={14}
-                className={cn(
-                  "shrink-0",
-                  p.path === activePath
-                    ? "text-accent-foreground"
-                    : "text-muted-foreground",
-                )}
-                aria-hidden
-              />
-              <span className="min-w-0 flex-1 truncate" title={p.title}>
-                {p.title}
-              </span>
-              {p.status === "deprecated" ? (
-                <span className="shrink-0 rounded-[5px] border border-err-border bg-err-bg px-1.5 py-0.5 text-xs font-medium text-err">
-                  已废弃
-                </span>
-              ) : drift || p.status === "draft" ? (
-                <span
-                  className="size-1.5 shrink-0 rounded-full bg-warn-dot"
-                  title={drift ? "来源已变更" : "草稿"}
-                  aria-hidden
-                />
-              ) : null}
-            </Tr.TreeItemLabel>
-          </Tr.TreeItem>
-        );
-      })}
-      {folder.folders.map((sub) => (
-        <Tr.TreeItem key={`dir:${sub.fullPath}`} value={`dir:${sub.fullPath}`}>
-          <Tr.TreeItemLabel className="font-semibold text-text-secondary">
-            <Tr.TreeItemIndicator>
-              <I.ChevronRight size={13} aria-hidden />
-            </Tr.TreeItemIndicator>
-            <I.Folder
-              size={14}
-              className="shrink-0 text-muted-foreground"
-              aria-hidden
-            />
-            <span className="truncate" title={sub.fullPath || sub.name}>
-              {sub.name}
-            </span>
-          </Tr.TreeItemLabel>
-          <Tr.TreeGroup>{renderTree(sub)}</Tr.TreeGroup>
-        </Tr.TreeItem>
-      ))}
-    </>
-  );
-
-  const treePanel = (
-    <div className="flex h-full min-h-0 flex-col bg-sidebar">
-      <div className="flex flex-col gap-2 border-b border-sidebar-border px-3 pt-2.5 pb-2.5">
-        <KnowledgeModeBar active="wiki" variant="sidebar" />
-        <div className="flex items-center justify-between gap-2 pt-0.5">
-          <span className="text-[12px] font-semibold tabular-nums text-text-secondary">
-            全部文档 ({pages.length})
-          </span>
-        </div>
-        <Inp.InputGroup className="h-8 bg-surface">
-          <I.Search
-            size={13}
-            className="shrink-0 text-muted-foreground"
-            aria-hidden
-          />
-          <Inp.Input
-            aria-label="筛选知识文档"
-            value={s.filter}
-            onValueChange={(filter) => set({ filter })}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === "Escape") set({ filter: "" });
-              if (event.key === "Enter" && qFilter && filteredPages.length) {
-                event.preventDefault();
-                nav(filteredPages[0].path);
-              }
-            }}
-            placeholder="按标题、标签或路径查找"
-          />
-          <Inp.InputClear aria-label="清空文档筛选">
-            <I.X size={12} aria-hidden />
-          </Inp.InputClear>
-        </Inp.InputGroup>
-      </div>
-      {listRefreshError && (
-        <div
-          role="alert"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
-        >
-          <span className="min-w-0 truncate" title={listRefreshError}>
-            目录刷新失败，当前保留上次内容
-          </span>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            className="h-6 shrink-0 bg-surface px-2"
-            onClick={retryPages}
-          >
-            重试
-          </Button>
-        </div>
-      )}
-      <ScrollArea className="min-h-0 flex-1">
-        <div className="px-1.5 pt-2 pb-5">
-          {loadingPages ? (
-            <div className="flex flex-col gap-2 px-2 py-2">
-              {["w-4/5", "w-3/4", "w-5/6", "w-2/3", "w-4/5"].map((w, i) => (
-                <Skeleton key={i} className={`h-6 ${w}`} />
-              ))}
-            </div>
-          ) : listBlockingError ? (
-            <PageState
-              title={kbForbidden ? "无权访问文档目录" : "目录加载失败"}
-              description={listBlockingError}
-              retry={retryPages}
-            />
-          ) : !filteredPages.length ? (
-            <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-muted-foreground">
-              <I.FileText size={20} aria-hidden />
-              <p className="m-0 text-[13px]">
-                {qFilter ? "未匹配到相关文档" : "当前知识库尚无文档"}
-              </p>
-            </div>
-          ) : (
-            <Tr.Tree
-              aria-label="知识文档目录树"
-              value={activePath || null}
-              expanded={qFilter ? collectDirs(tree) : s.expandedDirs}
-              onExpandedChange={(expandedDirs) => set({ expandedDirs })}
-              onValueChange={(v) =>
-                typeof v === "string" &&
-                v &&
-                !v.startsWith("dir:") &&
-                v !== activePath &&
-                nav(v)
-              }
-            >
-              {renderTree(tree)}
-            </Tr.Tree>
-          )}
-        </div>
-      </ScrollArea>
-      {qFilter && onSearchFullText && (
-        <div className="shrink-0 border-t border-sidebar-border bg-surface-subtle p-2">
-          <Button
-            variant="ghost"
-            size="xs"
-            className={C.fullS}
-            onClick={() => {
-              const q = s.filter.trim();
-              set({ mobileTree: false });
-              onSearchFullText(q);
-            }}
-          >
-            <span className="truncate">
-              在全文章节中精准搜索「{s.filter.trim()}」
-            </span>
-            <I.ArrowRight size={12} className="shrink-0" aria-hidden />
-          </Button>
-        </div>
-      )}
-    </div>
-  );
+  const miniNeighbors: MiniGraphNeighbor[] = curNode
+    ? [
+        ...curNode.links.map((id) => ({
+          id: ensureMd(id),
+          label: graphNodes.get(id)?.title ?? id,
+          direction: "out" as const,
+          onSelect: () => nav(ensureMd(id)),
+        })),
+        ...curNode.backlinks.map((id) => ({
+          id: ensureMd(id),
+          label: graphNodes.get(id)?.title ?? id,
+          direction: "in" as const,
+          onSelect: () => nav(ensureMd(id)),
+        })),
+      ]
+    : [];
 
   const [provDot, provTxt, provLabel] = pageDriftCount
     ? ["bg-warn-dot", "font-medium text-warn", `${pageDriftCount} 项待更新`]
@@ -1587,9 +1354,9 @@ export function WikiView({
       onValueChange={(v) =>
         (v === "outline" || v === "provenance") && set({ tab: v })
       }
-      className="flex h-full min-h-0 flex-col border-l border-border bg-surface-subtle"
+      className="flex h-full min-h-0 flex-col border-l border-border-subtle bg-surface-subtle/40"
     >
-      <div className="flex h-12 shrink-0 items-center border-b border-border px-3">
+      <div className="flex h-11 shrink-0 items-center border-b border-border-subtle px-3">
         <Tab.TabsList variant="underline" className="gap-1">
           <Tab.TabsTab
             variant="underline"
@@ -1622,6 +1389,17 @@ export function WikiView({
           value="outline"
           className="flex flex-col gap-5 px-4 py-4"
         >
+          {miniNeighbors.length > 0 && (
+            <>
+              <LocalMiniGraph
+                center={{ id: ensureMd(norm(pg.path)), label: pg.title }}
+                neighbors={miniNeighbors}
+                fullGraphLabel="打开知识图谱"
+                onOpenFullGraph={() => navigateKbView("graph")}
+              />
+              <Separator />
+            </>
+          )}
           <div className="flex flex-col gap-1.5">
             <div className="text-xs font-semibold text-text-secondary">
               本页目录
@@ -1631,18 +1409,18 @@ export function WikiView({
             ) : (
               <nav aria-label="文档章节大纲" className="flex flex-col gap-0.5">
                 {tocItems.map((item) => (
-                  <Button
+                  <button
                     key={item.slug}
-                    variant="ghost"
+                    type="button"
                     className={cn(
                       C.toc,
-                      item.depth === 3 && "pl-4 text-xs",
+                      item.depth === 3 && "pl-5 text-[12px]",
                       s.spy === item.slug && C.tocOn,
                     )}
                     onClick={() => scrollToHeading(item.slug)}
                   >
                     <span className="line-clamp-2">{item.text}</span>
-                  </Button>
+                  </button>
                 ))}
               </nav>
             )}
@@ -1661,16 +1439,16 @@ export function WikiView({
                     </div>
                     <div className="flex flex-col gap-0.5">
                       {items.map((item) => (
-                        <Button
+                        <button
                           key={item.id}
-                          variant="ghost"
+                          type="button"
                           className={C.rel}
                           onClick={() => nav(item.path)}
                         >
                           <span className="truncate" title={item.title}>
                             {item.title}
                           </span>
-                        </Button>
+                        </button>
                       ))}
                     </div>
                   </div>
@@ -1692,7 +1470,9 @@ export function WikiView({
                 className="flex items-center justify-between text-muted-foreground"
               >
                 <span>{k}</span>
-                <span className="font-medium text-foreground">{v}</span>
+                <span className="font-medium tabular-nums text-foreground">
+                  {v}
+                </span>
               </div>
             ))}
             {pg.tags.length > 0 && (
@@ -1828,10 +1608,10 @@ export function WikiView({
   const readerArticle = (
     <div
       ref={readerRef}
-      className="@container h-full min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface px-8 pt-8 pb-20 max-[860px]:px-5 max-[640px]:pt-6"
+      className="@container h-full min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface px-8 pt-7 pb-20 max-[860px]:px-5 max-[640px]:pt-5"
     >
       {pg && auxiliary ? (
-        <article className="mx-auto max-w-[688px]">
+        <article className="mx-auto max-w-[68ch]">
           <div className="mb-5 flex flex-wrap items-center gap-2 border-b border-border-subtle pb-4">
             <Badge variant="secondary">
               {md.isRawPath(pg.path) ? "知识包原文" : "知识包文件"} · 只读
@@ -1846,9 +1626,9 @@ export function WikiView({
         </article>
       ) : (
         pg && (
-          <article className="mx-auto max-w-[688px]">
-            <header className="mb-7 border-b border-border-subtle pb-5">
-              <h1 className="m-0 text-[28px] font-bold leading-[1.3] wrap-anywhere @max-[400px]:text-2xl tracking-[-0.025em] text-foreground">
+          <article className="mx-auto max-w-[68ch]">
+            <header className="mb-8 border-b border-border-subtle pb-5">
+              <h1 className="m-0 text-[28px] font-semibold leading-[1.3] tracking-normal wrap-anywhere @max-[400px]:text-[24px] text-foreground">
                 {pg.title}
               </h1>
               {pg.description && !hideDupDesc && (
@@ -1856,12 +1636,33 @@ export function WikiView({
                   {pg.description}
                 </p>
               )}
-              <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[13px] text-muted-foreground">
+              <div className="mt-4 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[12.5px] text-muted-foreground">
                 {(() => {
                   const tier: T.OkfTrustTier = pg.trustTier ?? "unverified";
                   const [lbl, variant] = TRUST_META[tier];
                   return (
-                    <Badge variant={variant} className="px-2 py-0 text-xs">
+                    <Badge
+                      variant={variant}
+                      className={cn(
+                        "gap-1.5 border-transparent px-2 py-0.5 text-[11.5px]",
+                        variant === "success" && "bg-ok-bg text-ok",
+                        variant === "accent" &&
+                          "bg-accent text-accent-foreground",
+                        variant === "secondary" &&
+                          "bg-surface-muted text-muted-foreground",
+                      )}
+                    >
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "size-1.5 shrink-0 rounded-full",
+                          variant === "success"
+                            ? "bg-ok-dot"
+                            : variant === "accent"
+                              ? "bg-[var(--brand-blue)]"
+                              : "bg-muted-foreground",
+                        )}
+                      />
                       {lbl}
                     </Badge>
                   );
@@ -1873,7 +1674,10 @@ export function WikiView({
                   </Badge>
                 )}
                 {stage !== "expired" && pg.staleAfterMs !== undefined && (
-                  <time title={new Date(pg.staleAfterMs).toISOString()}>
+                  <time
+                    className="tabular-nums"
+                    title={new Date(pg.staleAfterMs).toISOString()}
+                  >
                     复核日期{" "}
                     {new Date(pg.staleAfterMs).toISOString().slice(0, 10)}
                   </time>
@@ -1906,7 +1710,7 @@ export function WikiView({
                 {(pg.generated?.at || pg.verified[0]?.at) && (
                   <>
                     <span className="text-border-strong">·</span>
-                    <span>
+                    <span className="tabular-nums">
                       更新于{" "}
                       {md.formatRelativeTime(
                         pg.generated?.at ?? pg.verified[0]?.at,
@@ -2025,9 +1829,9 @@ export function WikiView({
               >
                 {[prevPage, nextPage].map((page, i) =>
                   page ? (
-                    <Button
+                    <button
                       key={i}
-                      variant="outline"
+                      type="button"
                       className={cn(
                         C.nav,
                         i === 0
@@ -2047,7 +1851,7 @@ export function WikiView({
                       >
                         {page.title}
                       </span>
-                    </Button>
+                    </button>
                   ) : (
                     <div key={i} />
                   ),
@@ -2060,8 +1864,8 @@ export function WikiView({
     </div>
   );
 
-  const treeVis = isDesktop ? showDesktopTree : s.mobileTree;
   const inspVis = inlineInspector ? s.inspector : s.mobileInspector;
+  const pathParts = pg ? norm(pg.path).split("/").filter(Boolean) : [];
 
   const menuActions: [boolean, IconComp, string, () => void, boolean?][] = pg
     ? [
@@ -2126,302 +1930,334 @@ export function WikiView({
 
   return (
     <PageShell>
-      <PageHeader
-        icon={<I.BookOpen size={16} />}
-        title={immersive ? kb.name : auxiliary ? "知识包文件" : "OKF 文档"}
-        meta={
-          <>
-            {pg && (!treeVis || immersive) ? (
-              <>
-                <span className="text-border-strong">/</span>
-                <span
-                  className="max-w-[260px] truncate text-[12.5px] text-muted-foreground"
-                  title={pg.path}
+      <header className="@container/navigation flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface px-4 min-[860px]:px-6">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[12px] text-muted-foreground">
+          <I.BookOpen
+            size={13}
+            className="shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+          {pg ? (
+            <nav
+              aria-label="文档路径"
+              className="flex min-w-0 items-center gap-1 overflow-hidden"
+            >
+              {pathParts.map((part, idx) => {
+                const isLast = idx === pathParts.length - 1;
+                return (
+                  <span
+                    key={`${idx}-${part}`}
+                    className={cn(
+                      "flex min-w-0 items-center gap-1",
+                      isLast
+                        ? "shrink"
+                        : "shrink-0 @max-[480px]/navigation:hidden",
+                    )}
+                  >
+                    {idx > 0 && (
+                      <I.ChevronRight
+                        size={11}
+                        className="shrink-0 text-border-strong"
+                        aria-hidden
+                      />
+                    )}
+                    <span
+                      title={isLast ? pg.path : part}
+                      className={cn(
+                        "truncate font-mono",
+                        isLast
+                          ? "font-medium text-foreground"
+                          : "text-muted-foreground",
+                      )}
+                    >
+                      {part}
+                    </span>
+                  </span>
+                );
+              })}
+              {auxiliary && (
+                <Badge
+                  variant="secondary"
+                  className="ml-1 shrink-0 px-1.5 py-0 text-[10.5px]"
                 >
-                  {pg.path}
-                </span>
-              </>
-            ) : !pg ? (
+                  知识包文件
+                </Badge>
+              )}
+            </nav>
+          ) : (
+            <span
+              className="truncate font-medium text-text-secondary"
+              title={kb.name}
+            >
+              {immersive ? kb.name : `${kb.name} · OKF 文档`}
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {pg && !auxiliary && (
+            <span className="mr-1 inline-flex shrink-0 items-center gap-1.5 rounded-[6px] bg-surface-subtle px-2 py-0.5 text-[11.5px] @max-[560px]/navigation:hidden">
               <span
-                className="truncate text-[12px] text-muted-foreground"
-                title={kb.name}
-              >
-                {kb.name}
+                className={cn("size-1.5 shrink-0 rounded-full", provDot)}
+                aria-hidden
+              />
+              <span className={cn("whitespace-nowrap", provTxt)}>
+                {provLabel}
               </span>
-            ) : null}
-          </>
-        }
-        actions={
-          <>
-            {pg && (
-              <IconBtn
-                v="ghost"
-                cls="text-text-secondary"
-                icon={I.History}
-                sz={13}
-                aria="查看历史版本"
-                label={<span className="max-[640px]:hidden">历史</span>}
-                onClick={openHistory}
-              />
-            )}
-            <ToggleTip
-              active={treeVis}
-              onClick={() =>
-                isDesktop
-                  ? setKbTreeCollapsed(!kbTreeCollapsed)
-                  : set({ mobileTree: !s.mobileTree })
+            </span>
+          )}
+          {pg && (
+            <IconBtn
+              v="ghost"
+              cls="text-text-secondary"
+              icon={I.History}
+              sz={13}
+              aria="查看历史版本"
+              label={
+                <span className="@max-[460px]/navigation:hidden">历史</span>
               }
-              label={treeVis ? "收起文档目录" : "展开文档目录"}
-              tip={treeVis ? "收起目录" : "展开目录"}
-              Icon={treeVis ? I.PanelLeftClose : I.PanelLeftOpen}
+              onClick={openHistory}
             />
-            {pg && (
-              <ToggleTip
-                active={inspVis}
-                onClick={() =>
-                  set(
-                    inlineInspector
-                      ? { inspector: !s.inspector }
-                      : { mobileInspector: !s.mobileInspector },
-                  )
-                }
-                label={inspVis ? "收起大纲与依据" : "展开大纲与依据"}
-                tip={inspVis ? "收起大纲与依据" : "展开大纲与依据"}
-                Icon={inspVis ? I.PanelRightClose : I.PanelRightOpen}
-              />
-            )}
-            {immersive && onToggleImmersive && (
-              <IconBtn
-                v="outline"
-                icon={I.Minimize2}
-                label="退出沉浸"
-                aria="退出沉浸阅读"
-                onClick={onToggleImmersive}
-              />
-            )}
-            {pg && (
-              <Menu.DropdownMenu>
-                <Menu.DropdownMenuTrigger
-                  aria-label={`更多文档操作 ${pg.title}`}
-                >
-                  <I.MoreHorizontal size={15} aria-hidden />
-                </Menu.DropdownMenuTrigger>
-                <Menu.DropdownMenuContent>
-                  {menuActions
-                    .filter((x) => x[0])
-                    .map(([, Icon, label, onSelect, disabled]) => (
-                      <Menu.DropdownMenuItem
-                        key={label}
-                        disabled={disabled}
-                        onSelect={onSelect}
-                      >
-                        <Icon size={13} aria-hidden />
-                        {label}
-                      </Menu.DropdownMenuItem>
-                    ))}
-                </Menu.DropdownMenuContent>
-              </Menu.DropdownMenu>
-            )}
-          </>
-        }
-      />
+          )}
+          {pg && (
+            <ToggleTip
+              active={inspVis}
+              onClick={() =>
+                set(
+                  inlineInspector
+                    ? { inspector: !s.inspector }
+                    : { mobileInspector: !s.mobileInspector },
+                )
+              }
+              label={inspVis ? "收起大纲与依据" : "展开大纲与依据"}
+              tip={inspVis ? "收起大纲与依据" : "展开大纲与依据"}
+              Icon={inspVis ? I.PanelRightClose : I.PanelRightOpen}
+            />
+          )}
+          {onToggleImmersive && (
+            <ToggleTip
+              active={immersive}
+              onClick={onToggleImmersive}
+              label={immersive ? "退出沉浸阅读" : "沉浸阅读"}
+              tip={immersive ? "退出沉浸阅读" : "沉浸阅读"}
+              Icon={immersive ? I.Minimize2 : I.Maximize2}
+            />
+          )}
+          {pg && (
+            <Menu.DropdownMenu>
+              <Menu.DropdownMenuTrigger aria-label={`更多文档操作 ${pg.title}`}>
+                <I.MoreHorizontal size={15} aria-hidden />
+              </Menu.DropdownMenuTrigger>
+              <Menu.DropdownMenuContent>
+                {menuActions
+                  .filter((x) => x[0])
+                  .map(([, Icon, label, onSelect, disabled]) => (
+                    <Menu.DropdownMenuItem
+                      key={label}
+                      disabled={disabled}
+                      onSelect={onSelect}
+                    >
+                      <Icon size={13} aria-hidden />
+                      {label}
+                    </Menu.DropdownMenuItem>
+                  ))}
+              </Menu.DropdownMenuContent>
+            </Menu.DropdownMenu>
+          )}
+        </div>
+      </header>
 
       <div
         ref={stageRef}
         className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-surface"
       >
         {loadingPages && !pages.length && !pg ? (
-          <PageLoading variant="wiki" label="正在加载文档" />
+          <PageLoading variant="list" label="正在加载文档" />
         ) : (
-          <>
-            {showDesktopTree && (
-              <aside className="flex w-[244px] shrink-0 flex-col border-r border-border bg-sidebar">
-                {treePanel}
-              </aside>
-            )}
-
-            <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
-              {loadingPage ? (
-                <div className="mx-auto flex w-full max-w-[74ch] flex-1 flex-col gap-4 px-10 py-10 max-[860px]:px-5">
-                  <Skeleton className="h-8 w-2/3" />
-                  <Skeleton className="h-4 w-5/6" />
-                  <div className="flex gap-2 pb-4">
-                    <Skeleton className="h-5 w-16 rounded-full" />
-                    <Skeleton className="h-5 w-24 rounded-full" />
-                  </div>
-                  {["w-full", "w-11/12", "w-4/5"].map((w) => (
-                    <Skeleton key={w} className={`h-4 ${w}`} />
-                  ))}
-                  <Skeleton className="mt-4 h-36 w-full rounded-xl" />
-                </div>
-              ) : pageBlockingError ? (
-                <PageState
-                  title={
-                    missingPage
-                      ? "找不到这篇文档"
-                      : forbiddenPage
-                        ? "无权访问这篇文档"
-                        : "未能加载文档"
-                  }
-                  icon={missingPage ? <I.FileQuestion size={20} /> : undefined}
-                  description={
-                    missingPage ? (
-                      <span className="wrap-anywhere">
-                        {activePath} 可能已被移动或删除。
-                      </span>
-                    ) : (
-                      pageBlockingError
-                    )
-                  }
-                  retry={
-                    missingPage
-                      ? undefined
-                      : forbiddenPage
-                        ? retryPages
-                        : () => void pageQuery.refetch()
-                  }
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
+            {listRefreshError && (
+              <div
+                role="alert"
+                className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-6 py-2 text-xs text-warn max-[860px]:px-4"
+              >
+                <span className="min-w-0 truncate" title={listRefreshError}>
+                  目录刷新失败，当前保留上次内容
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="h-6 shrink-0 bg-surface px-2"
+                  onClick={retryPages}
                 >
-                  {landing && landing.path !== activePath && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => nav(landing.path)}
-                    >
-                      返回首篇文档
-                    </Button>
-                  )}
-                  {missingPage && onSearchFullText && (
-                    <Button
-                      size="sm"
-                      onClick={() =>
-                        onSearchFullText(
-                          activePath.split("/").at(-1)?.replace(/\.md$/i, "") ??
-                            "",
-                        )
-                      }
-                    >
-                      搜索相关内容
-                    </Button>
-                  )}
-                </PageState>
-              ) : listBlockingError && !pg ? (
-                <PageState
-                  title={kbForbidden ? "无权访问文档目录" : "未能加载文档目录"}
-                  description={listBlockingError}
-                  retry={retryPages}
-                />
-              ) : !pg ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-muted-foreground">
-                  <I.FileText size={28} aria-hidden />
-                  <h3 className="m-0 text-[15px] font-semibold text-foreground">
-                    {loadingPages
-                      ? "正在加载文档…"
-                      : pages.length
-                        ? "选择一篇文档"
-                        : "库中还没有文档"}
-                  </h3>
-                  {!loadingPages && !pages.length && (
-                    <>
-                      <p className="m-0 max-w-md text-[13px] leading-relaxed">
-                        文档由 CLI / MCP 自动同步接入并编译生成（例如{" "}
-                        <code className="rounded-[4px] border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-[12px] text-foreground">
-                          okfkb sync provision
-                        </code>
-                        ）。你也可以向维护者提交知识需求。
-                      </p>
-                      <div className="flex flex-wrap items-center justify-center gap-2">
-                        {hasPermission("sync:read") && (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => onAddContent("sync")}
-                          >
-                            查看同步状态
-                          </Button>
-                        )}
+                  重试
+                </Button>
+              </div>
+            )}
+            {loadingPage ? (
+              <div className="mx-auto flex w-full max-w-[68ch] flex-1 flex-col gap-4 px-8 py-10 max-[860px]:px-5">
+                <Skeleton className="h-8 w-2/3" />
+                <Skeleton className="h-4 w-5/6" />
+                <div className="flex gap-2 pb-4">
+                  <Skeleton className="h-5 w-16 rounded-full" />
+                  <Skeleton className="h-5 w-24 rounded-full" />
+                </div>
+                {["w-full", "w-11/12", "w-4/5"].map((w) => (
+                  <Skeleton key={w} className={`h-4 ${w}`} />
+                ))}
+                <Skeleton className="mt-4 h-36 w-full rounded-xl" />
+              </div>
+            ) : pageBlockingError ? (
+              <PageState
+                title={
+                  missingPage
+                    ? "找不到这篇文档"
+                    : forbiddenPage
+                      ? "无权访问这篇文档"
+                      : "未能加载文档"
+                }
+                icon={missingPage ? <I.FileQuestion size={20} /> : undefined}
+                description={
+                  missingPage ? (
+                    <span className="wrap-anywhere">
+                      {activePath} 可能已被移动或删除。
+                    </span>
+                  ) : (
+                    pageBlockingError
+                  )
+                }
+                retry={
+                  missingPage
+                    ? undefined
+                    : forbiddenPage
+                      ? retryPages
+                      : () => void pageQuery.refetch()
+                }
+              >
+                {landing && landing.path !== activePath && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => nav(landing.path)}
+                  >
+                    返回首篇文档
+                  </Button>
+                )}
+                {missingPage && onSearchFullText && (
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      onSearchFullText(
+                        activePath.split("/").at(-1)?.replace(/\.md$/i, "") ??
+                          "",
+                      )
+                    }
+                  >
+                    搜索相关内容
+                  </Button>
+                )}
+              </PageState>
+            ) : listBlockingError && !pg ? (
+              <PageState
+                title={kbForbidden ? "无权访问文档目录" : "未能加载文档目录"}
+                description={listBlockingError}
+                retry={retryPages}
+              />
+            ) : !pg ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-muted-foreground">
+                <I.FileText size={28} aria-hidden />
+                <h3 className="m-0 text-[15px] font-semibold text-foreground">
+                  {loadingPages
+                    ? "正在加载文档…"
+                    : pages.length
+                      ? "选择一篇文档"
+                      : "库中还没有文档"}
+                </h3>
+                {!loadingPages && !pages.length && (
+                  <>
+                    <p className="m-0 max-w-md text-[13px] leading-relaxed">
+                      文档由 CLI / MCP 自动同步接入并编译生成（例如{" "}
+                      <code className="rounded-[4px] border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-[12px] text-foreground">
+                        okfkb sync provision
+                      </code>
+                      ）。你也可以向维护者提交知识需求。
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {hasPermission("sync:read") && (
                         <Button
                           variant="outline"
                           size="sm"
-                          onClick={() => onAddContent("sources")}
+                          onClick={() => onAddContent("sync")}
                         >
-                          查看原始资料
+                          查看同步状态
                         </Button>
-                        <KnowledgeRequestButton
-                          config={config}
-                          kbs={[kb]}
-                          onNotify={onNotify}
-                          onCreated={() => onAddContent("requests")}
-                        />
-                      </div>
+                      )}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => onAddContent("sources")}
+                      >
+                        查看原始资料
+                      </Button>
+                      <KnowledgeRequestButton
+                        config={config}
+                        kbs={[kb]}
+                        onNotify={onNotify}
+                        onCreated={() => onAddContent("requests")}
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+            ) : (
+              <>
+                {pageRefreshError && (
+                  <div
+                    role="alert"
+                    className="flex shrink-0 items-center justify-between gap-3 border-b border-warn-border bg-warn-bg px-6 py-2 text-[13px] text-warn max-[860px]:px-4"
+                  >
+                    <span className="min-w-0 truncate" title={pageRefreshError}>
+                      文档刷新失败，当前保留上次加载的内容。
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="shrink-0 bg-surface"
+                      onClick={() => void pageQuery.refetch()}
+                    >
+                      重试
+                    </Button>
+                  </div>
+                )}
+                <Resiz.ResizablePanelGroup
+                  orientation="horizontal"
+                  className="min-h-0 flex-1"
+                >
+                  <Resiz.ResizablePanel id="wiki-article" minSize="60%">
+                    {readerArticle}
+                  </Resiz.ResizablePanel>
+                  {inlineInspector && s.inspector && (
+                    <>
+                      <Resiz.ResizableHandle
+                        aria-label="调整正文与侧边检查器宽度"
+                        className="-mr-px bg-transparent"
+                      />
+                      <Resiz.ResizablePanel
+                        id="wiki-inspector"
+                        defaultSize="284px"
+                        minSize="240px"
+                        maxSize="420px"
+                      >
+                        {inspectorPanel}
+                      </Resiz.ResizablePanel>
                     </>
                   )}
-                </div>
-              ) : (
-                <>
-                  {pageRefreshError && (
-                    <div
-                      role="alert"
-                      className="flex shrink-0 items-center justify-between gap-3 border-b border-warn-border bg-warn-bg px-6 py-2 text-[13px] text-warn max-[860px]:px-4"
-                    >
-                      <span
-                        className="min-w-0 truncate"
-                        title={pageRefreshError}
-                      >
-                        文档刷新失败，当前保留上次加载的内容。
-                      </span>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        className="shrink-0 bg-surface"
-                        onClick={() => void pageQuery.refetch()}
-                      >
-                        重试
-                      </Button>
-                    </div>
-                  )}
-                  <Resiz.ResizablePanelGroup
-                    orientation="horizontal"
-                    className="min-h-0 flex-1"
-                  >
-                    <Resiz.ResizablePanel id="wiki-article" minSize="60%">
-                      {readerArticle}
-                    </Resiz.ResizablePanel>
-                    {inlineInspector && s.inspector && (
-                      <>
-                        <Resiz.ResizableHandle
-                          aria-label="调整正文与侧边检查器宽度"
-                          className="-mr-px bg-transparent"
-                        />
-                        <Resiz.ResizablePanel
-                          id="wiki-inspector"
-                          defaultSize="284px"
-                          minSize="240px"
-                          maxSize="420px"
-                        >
-                          {inspectorPanel}
-                        </Resiz.ResizablePanel>
-                      </>
-                    )}
-                  </Resiz.ResizablePanelGroup>
-                </>
-              )}
-            </section>
-          </>
+                </Resiz.ResizablePanelGroup>
+              </>
+            )}
+          </section>
         )}
 
-        {!isDesktop && (
-          <MobileSheet
-            open={s.mobileTree}
-            onOpenChange={(mobileTree) => set({ mobileTree })}
-            side="left"
-            cls="w-[290px] max-w-[85vw] gap-0 p-0"
-            title="文档目录树"
-            desc="选择或筛选当前知识库的文档"
-          >
-            {treePanel}
-          </MobileSheet>
-        )}
         {!inlineInspector && pg && (
           <MobileSheet
             open={s.mobileInspector}

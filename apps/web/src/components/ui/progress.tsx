@@ -27,7 +27,7 @@ export const ProgressTrack = ({
 }: P<typeof UiProgressTrack>) => (
   <UiProgressTrack
     className={cn(
-      "h-1.5 w-full overflow-hidden rounded-full bg-surface-hover",
+      "h-1.5 w-full overflow-hidden rounded-full bg-surface-muted",
       className,
     )}
     {...props}

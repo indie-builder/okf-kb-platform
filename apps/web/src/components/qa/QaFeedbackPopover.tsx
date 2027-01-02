@@ -18,7 +18,7 @@ const TAGS: ReadonlyArray<[T.ChatFeedbackTag, string]> = [
   ["other", "其他问题"],
 ];
 const TAG_BASE =
-  "inline-flex cursor-pointer items-center gap-1 rounded-[7px] border px-2.5 py-1 text-xs font-medium transition-colors";
+  "inline-flex cursor-pointer items-center gap-1 rounded-[7px] border px-2.5 py-1 text-xs font-medium transition-[transform,scale,background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100";
 
 export function QaFeedbackPopover(p: {
   config: T.ApiConfig;
@@ -170,7 +170,7 @@ export function QaFeedbackPopover(p: {
             !p.messageId,
           )}
         />
-        <P.PopoverContent align="start" side="top" className="w-[348px] p-4">
+        <P.PopoverContent align="start" side="top" className="w-[352px] p-4">
           <div className="flex flex-col gap-3">
             <div>
               <P.PopoverTitle>反馈回答问题</P.PopoverTitle>
@@ -231,7 +231,7 @@ export function QaFeedbackPopover(p: {
               placeholder="可选：补充期望的正确答案或过期段落..."
             />
             {downOk && p.canGovern && kbId && govTag && govActs.length > 0 && (
-              <div className="flex flex-col gap-2 rounded-lg border border-warn-border bg-warn-bg p-2.5">
+              <div className="flex flex-col gap-2 rounded-[10px] border border-warn-border bg-warn-bg p-3">
                 <div className="text-xs font-medium text-warn">
                   已记录治理项，可查看反馈队列或核对对应文档：
                 </div>

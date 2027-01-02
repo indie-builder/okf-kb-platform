@@ -29,7 +29,10 @@ export const TreeGroup = ({ className, ...props }: P<typeof UiTreeGroup>) => (
 
 export const TreeItem = ({ className, ...props }: P<typeof UiTreeItem>) => (
   <UiTreeItem
-    className={cn("flex flex-col outline-none", className)}
+    className={cn(
+      "flex flex-col outline-none [&:focus-visible>[data-slot=tree-label]]:outline-2 [&:focus-visible>[data-slot=tree-label]]:outline-solid [&:focus-visible>[data-slot=tree-label]]:outline-ring [&:focus-visible>[data-slot=tree-label]]:-outline-offset-2",
+      className,
+    )}
     {...props}
   />
 );
@@ -40,7 +43,7 @@ export const TreeItemLabel = ({
 }: P<typeof UiTreeItemLabel>) => (
   <UiTreeItemLabel
     className={cn(
-      "flex w-full cursor-pointer select-none touch-manipulation items-center gap-1.5 rounded-[6px] px-2 py-1.5 text-left text-[13px] font-medium text-text-secondary outline-none transition-[background-color,color,box-shadow] duration-[150ms] ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] data-selected:bg-accent data-selected:text-accent-foreground",
+      "flex w-full cursor-pointer select-none touch-manipulation items-center gap-1.5 rounded-[8px] px-2 py-1.5 text-left text-[13px] font-medium text-text-secondary outline-none transition-[background-color,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] data-selected:bg-accent data-selected:text-accent-foreground",
       className,
     )}
     {...props}
@@ -53,7 +56,7 @@ export const TreeItemIndicator = ({
 }: P<typeof UiTreeItemIndicator>) => (
   <UiTreeItemIndicator
     className={cn(
-      "inline-flex shrink-0 text-muted-foreground transition-transform duration-[150ms] ease-[var(--ease-out)] data-expanded:rotate-90",
+      "inline-flex shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none data-expanded:rotate-90",
       className,
     )}
     {...props}

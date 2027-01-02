@@ -71,6 +71,14 @@ interface CrossKbChatViewProps {
   onRetryKbAccess?: () => void;
   shareToken?: string;
   compact?: boolean;
+  externalDraft?: string;
+  onExternalDraftChange?: (draft: string) => void;
+  externalScopeKbIds?: string[];
+  onExternalScopeKbIdsChange?: (kbIds: string[]) => void;
+  externalPathHints?: string[];
+  onExternalPathHintsChange?: (hints: string[]) => void;
+  externalSessionId?: string | null;
+  onExternalSessionIdChange?: (sessionId: string | null) => void;
   seedPrompt?: string | null;
   onSeedPromptConsumed?: () => void;
   contextHint?: { path: string; title: string } | null;
@@ -89,14 +97,19 @@ interface CrossKbChatViewProps {
 type InnerProps = Omit<
   CrossKbChatViewProps,
   "workspace" | "shareToken" | "onExitSharedView"
-> & { wsId: string; workspaceId?: string; canShare: boolean };
+> & {
+  wsId: string;
+  workspaceId?: string;
+  canReadKb: boolean;
+  canShare: boolean;
+};
 type ViewportMode = "desktop" | "tablet" | "mobile";
 
 const S = {
   input:
-    "[&_[data-slot=input-group]]:rounded-[10px] [&_[data-slot=input-group]]:border-[var(--border-control)] [&_[data-slot=input-group]]:bg-surface [&_[data-slot=input-group]]:shadow-[0_2px_8px_-2px_rgba(20,21,23,0.06)] [&_[data-slot=input-group]]:transition-[border-color,box-shadow] [&_[data-slot=input-group]]:duration-150 [&_[data-slot=input-group]:hover]:border-[var(--border-hover)] [&_[data-slot=input-group]:focus-within]:border-primary [&_[data-slot=input-group]:focus-within]:ring-0 [&_[data-slot=input-group]:focus-within]:shadow-[0_0_0_1px_var(--ring)] [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:border-primary [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:ring-0 [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:shadow-[0_0_0_1px_var(--ring)]",
+    "[&_[data-slot=input-group]]:rounded-[14px] [&_[data-slot=input-group]]:bg-surface [&_[data-slot=input-group]]:shadow-[var(--shadow-card)] [&_[data-slot=input-group]]:transition-[border-color,box-shadow] [&_[data-slot=input-group]]:duration-[160ms] [&_[data-slot=input-group]]:ease-[var(--ease-out)] [&_[data-slot=input-group]:focus-within]:border-[var(--ring)] [&_[data-slot=input-group]:focus-within]:ring-0 [&_[data-slot=input-group]:focus-within]:shadow-[0_0_0_3px_rgba(37,99,235,0.10)] [&_[data-slot=input-group]:has([data-slot=input-group-control]:focus)]:border-[var(--ring)] [&_[data-slot=input-group]:has([data-slot=input-group-control]:focus)]:ring-0 [&_[data-slot=input-group]:has([data-slot=input-group-control]:focus)]:shadow-[0_0_0_3px_rgba(37,99,235,0.10)] [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:border-[var(--ring)] [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:ring-0 [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:shadow-[0_0_0_3px_rgba(37,99,235,0.10)]",
   kbRow:
-    "flex cursor-pointer items-center gap-2 rounded-[6px] px-2 py-1.5 text-[13px] text-text-secondary hover:bg-surface-subtle hover:text-foreground",
+    "flex cursor-pointer items-center gap-2 rounded-[7px] px-2 py-1.5 text-[13px] text-text-secondary transition-colors duration-[140ms] ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground",
   tBtn: "size-7 rounded-[7px] text-muted-foreground hover:bg-surface-hover hover:text-foreground",
   chipB:
     "inline-flex h-6 items-center gap-1 rounded-full border border-accent-border bg-accent px-2 text-xs font-medium text-accent-foreground",
@@ -104,8 +117,8 @@ const S = {
     "inline-flex h-6 items-center gap-1 rounded-full border border-accent-border bg-accent px-2 font-mono text-xs font-medium text-accent-foreground",
   chipG:
     "inline-flex h-6 items-center gap-1 rounded-full border border-ok-border bg-ok-bg px-2 text-xs font-medium text-ok",
-  xB: "cursor-pointer text-accent-foreground hover:opacity-80",
-  xG: "cursor-pointer text-ok hover:opacity-80",
+  xB: "cursor-pointer text-accent-foreground transition-[transform,scale,opacity] duration-[120ms] ease-[var(--ease-out)] active:scale-[0.9] motion-reduce:active:scale-100 hover:opacity-75",
+  xG: "cursor-pointer text-ok transition-[transform,scale,opacity] duration-[120ms] ease-[var(--ease-out)] active:scale-[0.9] motion-reduce:active:scale-100 hover:opacity-75",
 };
 const PROFILE_META = {
   code: {
@@ -245,9 +258,16 @@ const getViewport = (): ViewportMode =>
       ? "tablet"
       : "mobile";
 
-const isAccessDeniedError = (error: unknown) =>
-  error instanceof api.ApiClientError &&
-  (error.status === 401 || error.status === 403);
+const isAccessDeniedError = (error: unknown) => {
+  if (error instanceof api.ApiClientError) {
+    return error.status === 401 || error.status === 403;
+  }
+  if (error && typeof error === "object" && "statusCode" in error) {
+    const statusCode = (error as { statusCode?: unknown }).statusCode;
+    return statusCode === 401 || statusCode === 403;
+  }
+  return false;
+};
 
 const isAbortError = (error: unknown) =>
   (error instanceof DOMException || error instanceof Error) &&
@@ -284,6 +304,7 @@ export function CrossKbChatView({
       onJumpToKbSources={
         hasPermission("kb:read") ? rest.onJumpToKbSources : undefined
       }
+      canReadKb={hasPermission("kb:read")}
       canShare={hasPermission("page:write")}
     />
   );
@@ -300,26 +321,73 @@ function QaWorkbenchInner(p: InnerProps) {
     onKbAccessDenied,
     onRetryKbAccess,
     compact = false,
+    externalDraft,
+    onExternalDraftChange,
+    externalScopeKbIds,
+    onExternalScopeKbIdsChange,
+    externalPathHints,
+    onExternalPathHintsChange,
+    externalSessionId,
+    onExternalSessionIdChange,
     seedPrompt,
     onSeedPromptConsumed,
     contextHint,
     onSyncChatRoute,
     onNotify,
+    canReadKb,
   } = p;
+  const initialSessionId =
+    externalSessionId !== undefined
+      ? externalSessionId
+      : (requestedSessionId ?? null);
   const [viewport, setViewport] = useState(getViewport);
   const [sessions, setSessions] = useState<T.ChatSession[]>([]);
-  const [sessionId, setSessionId] = useState<string | null>(
-    requestedSessionId ?? null,
+  const [sessionId, setSessionIdState] = useState<string | null>(
+    initialSessionId,
   );
   const [chatKey, setChatKey] = useState(
-    () => requestedSessionId ?? `draft-${Date.now()}`,
+    () => initialSessionId ?? `draft-${Date.now()}`,
   );
   const [serverMsgs, setServerMsgs] = useState<T.ChatMessage[]>([]);
   const [branches, setBranches] = useState<Record<string, number>>({});
-  const [scope, setScope] = useState({
+  const [internalScope, setInternalScope] = useState({
     all: lockedKbId ? false : !requestedKbId,
     ids: lockedKbId ? [lockedKbId] : requestedKbId ? [requestedKbId] : [],
   });
+  const isScopeControlled = !lockedKbId && externalScopeKbIds !== undefined;
+  const scope = isScopeControlled
+    ? { all: externalScopeKbIds.length === 0, ids: externalScopeKbIds }
+    : internalScope;
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const onExternalScopeKbIdsChangeRef = useRef(onExternalScopeKbIdsChange);
+  onExternalScopeKbIdsChangeRef.current = onExternalScopeKbIdsChange;
+  const setScope = useCallback(
+    (
+      next:
+        | { all: boolean; ids: string[] }
+        | ((prev: { all: boolean; ids: string[] }) => {
+            all: boolean;
+            ids: string[];
+          }),
+    ) => {
+      if (isScopeControlled) {
+        const resolved =
+          typeof next === "function" ? next(scopeRef.current) : next;
+        const nextIds = resolved.all ? [] : resolved.ids;
+        scopeRef.current = { all: nextIds.length === 0, ids: nextIds };
+        onExternalScopeKbIdsChangeRef.current?.(nextIds);
+      } else {
+        setInternalScope((prev) => {
+          const resolved = typeof next === "function" ? next(prev) : next;
+          scopeRef.current = resolved;
+          return resolved;
+        });
+      }
+    },
+    [isScopeControlled],
+  );
+
   const [strat, setStrat] = useState({
     hints: [] as string[],
     draft: "",
@@ -328,6 +396,29 @@ function QaWorkbenchInner(p: InnerProps) {
     verified: false,
     compare: false,
   });
+  const isHintsControlled = externalPathHints !== undefined;
+  const pathHints = isHintsControlled ? externalPathHints : strat.hints;
+  const pathHintsRef = useRef(pathHints);
+  pathHintsRef.current = pathHints;
+  const onExternalPathHintsChangeRef = useRef(onExternalPathHintsChange);
+  onExternalPathHintsChangeRef.current = onExternalPathHintsChange;
+  const setPathHints = useCallback(
+    (next: string[] | ((prev: string[]) => string[])) => {
+      if (isHintsControlled) {
+        const resolved =
+          typeof next === "function" ? next(pathHintsRef.current) : next;
+        pathHintsRef.current = resolved;
+        onExternalPathHintsChangeRef.current?.(resolved);
+      } else {
+        setStrat((s) => {
+          const resolved = typeof next === "function" ? next(s.hints) : next;
+          pathHintsRef.current = resolved;
+          return { ...s, hints: resolved };
+        });
+      }
+    },
+    [isHintsControlled],
+  );
   const [ui, setUi] = useState({
     search: "",
     debounced: "",
@@ -342,7 +433,7 @@ function QaWorkbenchInner(p: InnerProps) {
     loading: false,
     listFailed: false,
     nextPage: 0,
-    detailPending: !!requestedSessionId,
+    detailPending: !!initialSessionId,
     detailError: "",
     retryDetail: 0,
   });
@@ -353,6 +444,35 @@ function QaWorkbenchInner(p: InnerProps) {
   const patchUi = useCallback(
     (n: Partial<typeof ui>) => setUi((s) => ({ ...s, ...n })),
     [],
+  );
+  const onExternalSessionIdChangeRef = useRef(onExternalSessionIdChange);
+  onExternalSessionIdChangeRef.current = onExternalSessionIdChange;
+  const setSessionId = useCallback((next: string | null) => {
+    setSessionIdState(next);
+    onExternalSessionIdChangeRef.current?.(next);
+  }, []);
+  const isDraftControlled = externalDraft !== undefined;
+  const draft = isDraftControlled ? externalDraft : ui.input;
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const onExternalDraftChangeRef = useRef(onExternalDraftChange);
+  onExternalDraftChangeRef.current = onExternalDraftChange;
+  const setDraft = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      if (isDraftControlled) {
+        const resolved =
+          typeof next === "function" ? next(draftRef.current) : next;
+        draftRef.current = resolved;
+        onExternalDraftChangeRef.current?.(resolved);
+      } else {
+        setUi((s) => {
+          const resolved = typeof next === "function" ? next(s.input) : next;
+          draftRef.current = resolved;
+          return s.input === resolved ? s : { ...s, input: resolved };
+        });
+      }
+    },
+    [isDraftControlled],
   );
   const patchStrat = (n: Partial<typeof strat>) =>
     setStrat((s) => ({ ...s, ...n }));
@@ -373,15 +493,10 @@ function QaWorkbenchInner(p: InnerProps) {
   const detailAbortRef = useRef<AbortController | null>(null);
   const keyFnRef = useRef<(e: KeyboardEvent) => void>(() => {});
   const [sessionAccessDenied, setSessionAccessDenied] = useState(false);
-
-  useEffect(() => {
-    return () => {
-      listAbortRef.current?.abort();
-      listAbortRef.current = null;
-      detailAbortRef.current?.abort();
-      detailAbortRef.current = null;
-    };
-  }, []);
+  const disposedRef = useRef(false);
+  const guardEpochRef = useRef(0);
+  const canReadKbRef = useRef(canReadKb);
+  canReadKbRef.current = canReadKb;
 
   const syncSidebarCollapsed = useCallback(() => {
     const collapsed = sidebarController.isCollapsed("qa-sessions");
@@ -452,7 +567,8 @@ function QaWorkbenchInner(p: InnerProps) {
 
   const queryClient = useQueryClient();
   const shellLockedKbDenied = Boolean(lockedKbId && p.kbAccessDenied);
-  const kbMetaEnabled = Boolean(singleKbId) && !shellLockedKbDenied;
+  const kbMetaEnabled =
+    Boolean(singleKbId) && canReadKb && !shellLockedKbDenied;
   const qaProfileQuery = useQuery({
     ...kbQaProfileQuery(config, singleKbId ?? ""),
     enabled: kbMetaEnabled,
@@ -476,6 +592,19 @@ function QaWorkbenchInner(p: InnerProps) {
   );
   const lockedKbDeniedRef = useRef(lockedKbDenied);
   lockedKbDeniedRef.current = lockedKbDenied;
+  const accessRevoked = Boolean(
+    !canReadKb || lockedKbDenied || sessionAccessDenied,
+  );
+  const accessRevokedRef = useRef(accessRevoked);
+  accessRevokedRef.current = accessRevoked;
+  const isAccessBlocked = useCallback(
+    () =>
+      disposedRef.current ||
+      !canReadKbRef.current ||
+      lockedKbDeniedRef.current ||
+      accessRevokedRef.current,
+    [],
+  );
 
   const metaDeniedParts: string[] = [];
   if (
@@ -546,16 +675,26 @@ function QaWorkbenchInner(p: InnerProps) {
     (Boolean(singleKbId) && isTerminalAccessError(kbFaqsQueryRes.error));
   const kbAccessForbidden = lockedKbDenied || metaAccessForbidden;
 
+  const prevExternalSessionIdRef = useRef(externalSessionId);
   useEffect(() => {
-    if (lockedKbDenied) return;
+    if (accessRevoked) return;
     if (lockedKbId) setScope({ all: false, ids: [lockedKbId] });
     else if (requestedKbId && requestedKbId !== lastRouteKbRef.current) {
       setScope({ all: false, ids: [requestedKbId] });
     }
     lastRouteKbRef.current = requestedKbId;
-    if ((requestedSessionId ?? null) !== sessionId) {
-      setSessionId(requestedSessionId ?? null);
-      setChatKey(requestedSessionId ?? `draft-${Date.now()}`);
+    let targetSessionId: string | null;
+    if (externalSessionId !== undefined) {
+      if (externalSessionId === prevExternalSessionIdRef.current) return;
+      prevExternalSessionIdRef.current = externalSessionId;
+      targetSessionId = externalSessionId;
+    } else {
+      prevExternalSessionIdRef.current = undefined;
+      targetSessionId = requestedSessionId ?? null;
+    }
+    if (targetSessionId !== sessionId) {
+      setSessionIdState(targetSessionId);
+      setChatKey(targetSessionId ?? `draft-${Date.now()}`);
       setServerMsgs([]);
       setBranches({});
       patchUi({
@@ -564,15 +703,23 @@ function QaWorkbenchInner(p: InnerProps) {
         inspector: false,
         detailError: "",
       });
-      if (!requestedSessionId && !requestedKbId && !lockedKbId)
+      if (
+        !targetSessionId &&
+        !requestedKbId &&
+        !lockedKbId &&
+        !isScopeControlled
+      )
         setScope({ all: true, ids: [] });
     }
   }, [
-    lockedKbDenied,
+    accessRevoked,
     lockedKbId,
     requestedKbId,
     requestedSessionId,
+    externalSessionId,
     sessionId,
+    isScopeControlled,
+    setScope,
     patchUi,
   ]);
   useEffect(() => {
@@ -640,12 +787,13 @@ function QaWorkbenchInner(p: InnerProps) {
 
   const loadSessions = useCallback(
     async (page = 1) => {
-      if (lockedKbDeniedRef.current) {
+      if (isAccessBlocked()) {
         listRequest.current += 1;
         listAbortRef.current?.abort();
         listAbortRef.current = null;
         return;
       }
+      const epoch = guardEpochRef.current;
       listAbortRef.current?.abort();
       const controller = new AbortController();
       listAbortRef.current = controller;
@@ -665,8 +813,9 @@ function QaWorkbenchInner(p: InnerProps) {
         );
         if (
           request !== listRequest.current ||
+          epoch !== guardEpochRef.current ||
           controller.signal.aborted ||
-          lockedKbDeniedRef.current
+          isAccessBlocked()
         )
           return;
         setSessions((old) =>
@@ -679,15 +828,17 @@ function QaWorkbenchInner(p: InnerProps) {
       } catch (e) {
         if (
           request !== listRequest.current ||
+          epoch !== guardEpochRef.current ||
           controller.signal.aborted ||
           isAbortError(e) ||
-          lockedKbDeniedRef.current
+          isAccessBlocked()
         ) {
           return;
         }
-        if (lockedKbId && isAccessDeniedError(e)) {
+        if (isAccessDeniedError(e)) {
+          guardEpochRef.current += 1;
           setSessionAccessDenied(true);
-          purgeKbCache(queryClient, config, lockedKbId);
+          if (lockedKbId) purgeKbCache(queryClient, config, lockedKbId);
           onKbAccessDenied?.();
           return;
         }
@@ -703,6 +854,7 @@ function QaWorkbenchInner(p: InnerProps) {
       wsId,
       ui.debounced,
       lockedKbId,
+      isAccessBlocked,
       patchUi,
       queryClient,
       onKbAccessDenied,
@@ -710,9 +862,9 @@ function QaWorkbenchInner(p: InnerProps) {
   );
 
   useEffect(() => {
-    if (lockedKbDenied) return;
+    if (accessRevoked) return;
     void loadSessions();
-  }, [loadSessions, lockedKbDenied]);
+  }, [loadSessions, accessRevoked]);
   useEffect(() => {
     setLegacyCount(qa.detectLegacyLocalSessions(wsId).length);
   }, [wsId]);
@@ -720,19 +872,29 @@ function QaWorkbenchInner(p: InnerProps) {
   const activeSession = sessions.find((s) => s.id === sessionId) ?? null;
 
   const combinedHints = useMemo(() => {
-    const base = strat.hints;
+    const base = pathHints;
     if (contextHint?.path && !base.includes(contextHint.path)) {
       return [contextHint.path, ...base];
     }
     return base;
-  }, [strat.hints, contextHint?.path]);
+  }, [pathHints, contextHint?.path]);
 
+  const consumedSeedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!seedPrompt) return;
-    patchUi({ input: seedPrompt });
+    if (!seedPrompt) {
+      consumedSeedRef.current = null;
+      return;
+    }
+    if (consumedSeedRef.current === seedPrompt) return;
+    consumedSeedRef.current = seedPrompt;
+    setDraft((prev) => {
+      if (!prev.trim()) return seedPrompt;
+      if (prev.trim() === seedPrompt.trim()) return prev;
+      return `${prev.trimEnd()}\n${seedPrompt}`;
+    });
     onSeedPromptConsumed?.();
     window.requestAnimationFrame(() => textareaRef.current?.focus());
-  }, [seedPrompt, patchUi, onSeedPromptConsumed]);
+  }, [seedPrompt, setDraft, onSeedPromptConsumed]);
 
   const reqBodyRef = useRef<Record<string, unknown>>({});
   reqBodyRef.current = {
@@ -772,12 +934,13 @@ function QaWorkbenchInner(p: InnerProps) {
 
   const hydrateSession = useCallback(
     async (sid: string, syncScope: boolean, opening = false) => {
-      if (lockedKbDeniedRef.current) {
+      if (isAccessBlocked()) {
         detailRequest.current += 1;
         detailAbortRef.current?.abort();
         detailAbortRef.current = null;
         return null;
       }
+      const epoch = guardEpochRef.current;
       detailAbortRef.current?.abort();
       const controller = new AbortController();
       detailAbortRef.current = controller;
@@ -788,8 +951,9 @@ function QaWorkbenchInner(p: InnerProps) {
         });
         if (
           request !== detailRequest.current ||
+          epoch !== guardEpochRef.current ||
           controller.signal.aborted ||
-          lockedKbDeniedRef.current
+          isAccessBlocked()
         )
           return null;
         if (
@@ -804,7 +968,10 @@ function QaWorkbenchInner(p: InnerProps) {
         }
         patchUi({ detailPending: false, detailError: "" });
         setServerMsgs(detail.messages);
-        if (syncScope) {
+        if (
+          syncScope &&
+          !(isScopeControlled && scopeRef.current.ids.length > 0)
+        ) {
           const empty = detail.session.kbIds.length === 0;
           setScope({ all: empty, ids: empty ? [] : detail.session.kbIds });
         }
@@ -812,10 +979,18 @@ function QaWorkbenchInner(p: InnerProps) {
       } catch (e) {
         if (
           request !== detailRequest.current ||
+          epoch !== guardEpochRef.current ||
           controller.signal.aborted ||
           isAbortError(e) ||
-          lockedKbDeniedRef.current
+          isAccessBlocked()
         ) {
+          return null;
+        }
+        if (isAccessDeniedError(e)) {
+          guardEpochRef.current += 1;
+          setSessionAccessDenied(true);
+          if (lockedKbId) purgeKbCache(queryClient, config, lockedKbId);
+          onKbAccessDenied?.();
           return null;
         }
         if (opening)
@@ -834,16 +1009,36 @@ function QaWorkbenchInner(p: InnerProps) {
         }
       }
     },
-    [config, wsId, lockedKbId, patchUi, onNotify],
+    [
+      config,
+      wsId,
+      lockedKbId,
+      isScopeControlled,
+      isAccessBlocked,
+      setScope,
+      patchUi,
+      queryClient,
+      onKbAccessDenied,
+      onNotify,
+    ],
   );
 
   const { messages, status, error, sendMessage, stop, setMessages } =
     useChat<qa.OkfChatUIMessage>({
       id: chatKey,
       transport,
-      onFinish: async ({ message }) => {
+      onFinish: async ({ message, isAbort, isError, isDisconnect }) => {
+        const finishEpoch = guardEpochRef.current;
         pendingParentRef.current = undefined;
-        if (lockedKbDeniedRef.current) return;
+        if (
+          isAbort ||
+          isError ||
+          isDisconnect ||
+          isAccessBlocked() ||
+          finishEpoch !== guardEpochRef.current
+        ) {
+          return;
+        }
         const resolvedId =
           qa.extractSessionData(message)?.sessionId ?? sessionId;
         if (resolvedId) {
@@ -853,30 +1048,67 @@ function QaWorkbenchInner(p: InnerProps) {
             syncRoute(singleKbId ?? undefined, resolvedId, true);
           }
           const detail = await hydrateSession(resolvedId, false);
-          if (detail && !lockedKbDeniedRef.current)
+          if (
+            detail &&
+            !isAccessBlocked() &&
+            finishEpoch === guardEpochRef.current
+          )
             setMessages(
               qa
                 .buildBranchPath(detail.messages, branches)
                 .map((n) => n.uiMessage),
             );
         }
-        if (!lockedKbDeniedRef.current) void loadSessions();
+        if (!isAccessBlocked() && finishEpoch === guardEpochRef.current) {
+          void loadSessions();
+        }
       },
       onError: (err) => {
         pendingParentRef.current = undefined;
-        if (lockedKbDeniedRef.current) return;
+        if (isAccessBlocked()) return;
+        if (isAccessDeniedError(err)) {
+          guardEpochRef.current += 1;
+          listRequest.current += 1;
+          detailRequest.current += 1;
+          listAbortRef.current?.abort();
+          listAbortRef.current = null;
+          detailAbortRef.current?.abort();
+          detailAbortRef.current = null;
+          setSessionAccessDenied(true);
+          if (lockedKbId) purgeKbCache(queryClient, config, lockedKbId);
+          onKbAccessDenied?.();
+          return;
+        }
         onNotify(err.message || "智能问答请求失败", "error");
       },
     });
 
-  const prevLockedKbDeniedRef = useRef(false);
+  const prevAccessRevokedRef = useRef(false);
   const chatActionsRef = useRef({ stop, setMessages });
   chatActionsRef.current = { stop, setMessages };
 
   useEffect(() => {
-    const wasDenied = prevLockedKbDeniedRef.current;
-    prevLockedKbDeniedRef.current = lockedKbDenied;
-    if (!lockedKbDenied || wasDenied) return;
+    disposedRef.current = false;
+    return () => {
+      disposedRef.current = true;
+      guardEpochRef.current += 1;
+      listRequest.current += 1;
+      detailRequest.current += 1;
+      listAbortRef.current?.abort();
+      listAbortRef.current = null;
+      detailAbortRef.current?.abort();
+      detailAbortRef.current = null;
+      pendingParentRef.current = undefined;
+      skipDetailRef.current = false;
+      void chatActionsRef.current.stop();
+    };
+  }, []);
+
+  useEffect(() => {
+    const wasRevoked = prevAccessRevokedRef.current;
+    prevAccessRevokedRef.current = accessRevoked;
+    if (!accessRevoked || wasRevoked) return;
+    guardEpochRef.current += 1;
     listRequest.current += 1;
     detailRequest.current += 1;
     listAbortRef.current?.abort();
@@ -904,22 +1136,30 @@ function QaWorkbenchInner(p: InnerProps) {
       mention: false,
       sheet: false,
     });
-  }, [lockedKbDenied, patchUi]);
+  }, [accessRevoked, patchUi, setSessionId]);
 
   const isBusy = status === "submitted" || status === "streaming";
 
   useEffect(() => {
-    if (lockedKbDenied || !isBusy || sessionId) return;
+    if (accessRevoked || !isBusy || sessionId) return;
     const latest = messages.findLast((m) => m.role === "assistant");
     const sid = latest ? qa.extractSessionData(latest)?.sessionId : null;
     if (!sid) return;
     skipDetailRef.current = true;
     setSessionId(sid);
     syncRoute(singleKbId ?? undefined, sid, true);
-  }, [lockedKbDenied, isBusy, sessionId, messages, syncRoute, singleKbId]);
+  }, [
+    accessRevoked,
+    isBusy,
+    sessionId,
+    messages,
+    syncRoute,
+    singleKbId,
+    setSessionId,
+  ]);
 
   useEffect(() => {
-    if (lockedKbDenied) {
+    if (accessRevoked) {
       detailRequest.current += 1;
       detailAbortRef.current?.abort();
       detailAbortRef.current = null;
@@ -940,10 +1180,17 @@ function QaWorkbenchInner(p: InnerProps) {
       return;
     }
     let off = false;
+    const epoch = guardEpochRef.current;
     patchUi({ detailPending: true, detailError: "" });
     void hydrateSession(sessionId, !lockedKbId && !requestedKbId, true).then(
       (detail) => {
-        if (off || !detail || lockedKbDeniedRef.current) return;
+        if (
+          off ||
+          !detail ||
+          isAccessBlocked() ||
+          epoch !== guardEpochRef.current
+        )
+          return;
         setBranches({});
         setMessages(
           qa.buildBranchPath(detail.messages, {}).map((n) => n.uiMessage),
@@ -956,9 +1203,10 @@ function QaWorkbenchInner(p: InnerProps) {
       detailAbortRef.current = null;
     };
   }, [
-    lockedKbDenied,
+    accessRevoked,
     sessionId,
     hydrateSession,
+    isAccessBlocked,
     lockedKbId,
     requestedKbId,
     setMessages,
@@ -994,12 +1242,15 @@ function QaWorkbenchInner(p: InnerProps) {
     setServerMsgs([]);
     setBranches({});
     setMessages([]);
-    patchUi({ input: "", inspectedMsgId: null, inspectedIdx: 0, sheet: false });
+    setDraft("");
+    if (isScopeControlled) setScope({ all: true, ids: [] });
+    setPathHints([]);
+    patchUi({ inspectedMsgId: null, inspectedIdx: 0, sheet: false });
     syncRoute(singleKbId ?? undefined, undefined, false);
   };
 
   keyFnRef.current = (e) => {
-    if (lockedKbDeniedRef.current) return;
+    if (isAccessBlocked()) return;
     const t = e.target as HTMLElement | null;
     const editable =
       /^(INPUT|TEXTAREA)$/.test(t?.tagName ?? "") ||
@@ -1012,9 +1263,16 @@ function QaWorkbenchInner(p: InnerProps) {
       textareaRef.current?.focus();
     } else if (e.key === "Escape") {
       if (e.isComposing || e.defaultPrevented) return;
-      if (ui.mention) patchUi({ mention: false });
-      else if (isBusy) void stop();
-      else if (ui.inspector) patchUi({ inspector: false });
+      if (ui.mention) {
+        e.preventDefault();
+        patchUi({ mention: false });
+      } else if (isBusy) {
+        e.preventDefault();
+        void stop();
+      } else if (ui.inspector) {
+        e.preventDefault();
+        patchUi({ inspector: false });
+      }
     } else if (
       !editable &&
       ui.inspector &&
@@ -1035,7 +1293,7 @@ function QaWorkbenchInner(p: InnerProps) {
     branchFromParent = false,
   ) => {
     const text = raw.trim();
-    if (lockedKbDeniedRef.current || !text || isBusy) return;
+    if (isAccessBlocked() || !text || isBusy) return;
     if (!branchFromParent && !kbs.length) {
       onNotify(
         "当前工作区暂无知识库，请先通过 CLI 或 MCP 自动同步接入",
@@ -1043,6 +1301,22 @@ function QaWorkbenchInner(p: InnerProps) {
       );
       return;
     }
+    const nextParentId = branchFromParent
+      ? (parentId ?? null)
+      : (branchNodes.at(-1)?.message.id ?? undefined);
+    const sendBody: Record<string, unknown> = {
+      workspaceId: wsId,
+      ...(sessionId ? { sessionId } : {}),
+      ...(nextParentId !== undefined ? { parentMessageId: nextParentId } : {}),
+      kbIds: effectiveKbIds,
+      kbId: effectiveKbIds.length === 1 ? effectiveKbIds[0] : undefined,
+      pathHints: combinedHints.length > 0 ? combinedHints : undefined,
+      ...(activeProfile === "code"
+        ? { includeMermaid: strat.mermaid }
+        : activeProfile === "docs"
+          ? { strictCitation: strat.strict, verifiedOnly: strat.verified }
+          : { compareMode: strat.compare }),
+    };
     if (branchFromParent) {
       const prefix: qa.OkfChatUIMessage[] = [];
       if (parentId)
@@ -1053,10 +1327,13 @@ function QaWorkbenchInner(p: InnerProps) {
       setMessages(prefix);
       pendingParentRef.current = parentId ?? null;
     } else {
-      pendingParentRef.current = branchNodes.at(-1)?.message.id ?? undefined;
-      patchUi({ input: "", mention: false });
+      pendingParentRef.current = nextParentId;
+      setDraft("");
+      if (isScopeControlled) setScope({ all: true, ids: [] });
+      if (isHintsControlled) setPathHints([]);
+      patchUi({ mention: false });
     }
-    void sendMessage({ text });
+    void sendMessage({ text }, { body: sendBody });
   };
 
   const regenerateAt = (idx: number) => {
@@ -1093,18 +1370,16 @@ function QaWorkbenchInner(p: InnerProps) {
 
   const addPathHint = () => {
     const t = strat.draft.trim();
-    if (t)
-      patchStrat({
-        hints: strat.hints.includes(t) ? strat.hints : [...strat.hints, t],
-        draft: "",
-      });
+    if (t) {
+      setPathHints((prev) => (prev.includes(t) ? prev : [...prev, t]));
+      patchStrat({ draft: "" });
+    }
   };
 
   const appendMention = (token: string) => {
-    setUi((s) => ({
-      ...s,
-      input: `${s.input.endsWith("@") ? s.input.slice(0, -1) : s.input}${token} `,
-    }));
+    setDraft(
+      (prev) => `${prev.endsWith("@") ? prev.slice(0, -1) : prev}${token} `,
+    );
     textareaRef.current?.focus();
   };
 
@@ -1220,6 +1495,16 @@ function QaWorkbenchInner(p: InnerProps) {
         : `已选 ${selectedKbs.length} 个库`;
   const stratDefs = STRAT_DEFS.filter((d) => d[0] === activeProfile);
   const chips = [
+    ...(compact && !lockedKbId && !effectiveAll
+      ? selectedKbs.map((kb) => ({
+          key: `kb:${kb.id}`,
+          label: `@${kb.name}`,
+          aria: `移除知识库范围 ${kb.name}`,
+          cls: S.chipB,
+          xCls: S.xB,
+          onRemove: () => toggleKb(kb.id, false),
+        }))
+      : []),
     ...stratDefs
       .filter((d) => strat[d[1]])
       .map((d) => ({
@@ -1230,21 +1515,18 @@ function QaWorkbenchInner(p: InnerProps) {
         xCls: d[7] ? S.xG : S.xB,
         onRemove: () => patchStrat({ [d[1]]: false }),
       })),
-    ...(activeProfile === "code"
-      ? strat.hints.map((h) => ({
-          key: `h:${h}`,
-          label: h,
-          aria: `移除路径提权 ${h}`,
-          cls: S.chipM,
-          xCls: S.xB,
-          onRemove: () =>
-            patchStrat({ hints: strat.hints.filter((x) => x !== h) }),
-        }))
-      : []),
+    ...pathHints.map((h) => ({
+      key: `h:${h}`,
+      label: h,
+      aria: `移除路径提权 ${h}`,
+      cls: S.chipM,
+      xCls: S.xB,
+      onRemove: () => setPathHints((prev) => prev.filter((x) => x !== h)),
+    })),
   ];
 
   const scopePop = lockedKbId ? (
-    <span className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-border bg-surface-subtle px-2.5 text-[12px] font-medium text-foreground">
+    <span className="inline-flex h-7 items-center gap-1.5 rounded-[8px] border border-border-subtle bg-surface-subtle/80 px-2.5 text-[12px] font-medium text-foreground">
       <ScopeIcon size={12} className={scopeTone} aria-hidden />
       <span className="max-w-[160px] truncate">{scopeLabel}</span>
     </span>
@@ -1254,7 +1536,7 @@ function QaWorkbenchInner(p: InnerProps) {
         render={
           <PI.PromptInputButton
             aria-label="选择检索知识库范围"
-            className="h-7 gap-1.5 rounded-[7px] border border-border bg-surface-subtle px-2.5 text-[12px] font-medium text-foreground hover:border-border-strong hover:bg-surface-hover hover:text-foreground"
+            className="h-7 gap-1.5 rounded-[8px] border border-border-subtle bg-surface-subtle/80 px-2.5 text-[12px] font-medium text-foreground hover:border-border hover:bg-surface-hover hover:text-foreground"
           >
             <ScopeIcon size={12} className={scopeTone} aria-hidden />
             <span className="max-w-[150px] truncate">{scopeLabel}</span>
@@ -1432,8 +1714,9 @@ function QaWorkbenchInner(p: InnerProps) {
               appendMention(`@${kb.name}`);
             }}
             onSelectPage={(pg) => {
-              if (!strat.hints.includes(pg.path))
-                patchStrat({ hints: [...strat.hints, pg.path] });
+              setPathHints((prev) =>
+                prev.includes(pg.path) ? prev : [...prev, pg.path],
+              );
               appendMention(`「${pg.title}」`);
             }}
           />
@@ -1443,7 +1726,7 @@ function QaWorkbenchInner(p: InnerProps) {
           >
             <PI.PromptInputTextarea
               ref={textareaRef}
-              value={ui.input}
+              value={draft}
               disabled={isBusy}
               className={cn(
                 "text-foreground placeholder:text-[var(--text-placeholder)]",
@@ -1454,10 +1737,10 @@ function QaWorkbenchInner(p: InnerProps) {
               aria-label="输入问题"
               onChange={(e) => {
                 const v = e.target.value;
-                patchUi({
-                  input: v,
-                  ...(v.endsWith("@") && !ui.mention ? { mention: true } : {}),
-                });
+                setDraft(v);
+                if (v.endsWith("@") && !ui.mention) {
+                  patchUi({ mention: true });
+                }
               }}
               placeholder={
                 contextHint
@@ -1505,15 +1788,13 @@ function QaWorkbenchInner(p: InnerProps) {
               </PI.PromptInputTools>
               <PI.PromptInputSubmit
                 status={status}
-                disabled={!isBusy && !ui.input.trim()}
+                disabled={!isBusy && !draft.trim()}
                 onStop={() => void stop()}
                 className={cn(
-                  "size-8 rounded-full transition-colors duration-150",
-                  isBusy
-                    ? "bg-foreground text-surface hover:opacity-90"
-                    : ui.input.trim()
-                      ? "bg-primary text-primary-foreground hover:bg-[var(--primary-hover)]"
-                      : "bg-surface-hover text-muted-foreground disabled:opacity-100",
+                  "size-8 rounded-full transition-[transform,scale,background-color,color,opacity,box-shadow] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100",
+                  isBusy || draft.trim()
+                    ? "bg-primary text-primary-foreground shadow-[0_1px_2px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.14)] hover:bg-[var(--primary-hover)] active:bg-[var(--primary-active)]"
+                    : "bg-surface-muted text-muted-foreground disabled:opacity-100 disabled:active:scale-100",
                 )}
               >
                 {isBusy ? (
@@ -1630,7 +1911,7 @@ function QaWorkbenchInner(p: InnerProps) {
                     key={q}
                     type="button"
                     onClick={() => sendText(q)}
-                    className="w-full cursor-pointer rounded-[8px] border border-border bg-surface-subtle px-3 py-2 text-left text-[12.5px] leading-snug text-foreground transition-colors hover:border-accent-border hover:bg-accent hover:text-accent-foreground"
+                    className="w-full cursor-pointer rounded-[10px] border border-border-subtle bg-surface-subtle/70 px-3 py-2 text-left text-[12.5px] leading-snug text-foreground transition-[background-color,border-color,color] duration-[140ms] ease-[var(--ease-out)] hover:border-accent-border hover:bg-accent hover:text-accent-foreground"
                   >
                     {q}
                   </button>
@@ -1657,7 +1938,7 @@ function QaWorkbenchInner(p: InnerProps) {
                 : undefined
             }
             onSelectPrompt={(input) => {
-              patchUi({ input });
+              setDraft(input);
               textareaRef.current?.focus();
             }}
             onOpenPage={p.onJumpToCitation}
@@ -1782,7 +2063,7 @@ function QaWorkbenchInner(p: InnerProps) {
                 </div>
               )}
             </Conv.ConversationContent>
-            <Conv.ConversationScrollButton className="bottom-3 size-8 border-border bg-surface/95 text-text-secondary shadow-[0_2px_8px_-2px_rgba(20,21,23,0.08)] backdrop-blur-xs hover:border-border-strong hover:bg-surface-subtle hover:text-foreground" />
+            <Conv.ConversationScrollButton className="bottom-3 size-8 border-border bg-surface/95 text-text-secondary shadow-[var(--shadow-popover)] backdrop-blur-xs hover:border-border-strong hover:bg-surface hover:text-foreground" />
           </Conv.Conversation>
           {composerNode}
         </>
@@ -1810,13 +2091,15 @@ function QaWorkbenchInner(p: InnerProps) {
     }
   }, [onRetryKbAccess, lockedKbId, singleKbId, queryClient, config]);
 
-  if (lockedKbDenied) {
+  if (accessRevoked) {
     const deniedState = (
       <PageState
         title="没有访问权限"
         description="当前账号没有查看此知识库问答内容的权限，请联系工作区管理员或重试。"
         retry={
-          onRetryKbAccess || !p.kbAccessDenied ? retryLockedKbAccess : undefined
+          canReadKb && (onRetryKbAccess || !p.kbAccessDenied)
+            ? retryLockedKbAccess
+            : undefined
         }
       />
     );
@@ -1920,7 +2203,7 @@ function QaWorkbenchInner(p: InnerProps) {
                 </R.ResizablePanel>
               </R.ResizablePanelGroup>
               {viewport === "desktop" && ui.inspector && (
-                <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-border bg-surface-subtle">
+                <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-border-subtle bg-surface-subtle/60">
                   {inspectorNode}
                 </aside>
               )}

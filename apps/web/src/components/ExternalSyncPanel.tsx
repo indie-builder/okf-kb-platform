@@ -301,14 +301,14 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
     return (
       <div
         key={conn.id}
-        className="@container px-5 py-4 transition-colors duration-150 hover:bg-surface-subtle max-[640px]:px-4"
+        className="@container px-5 py-4 transition-colors duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover max-[640px]:px-4"
       >
         <div className="flex flex-wrap items-start gap-x-3 gap-y-3">
           <H.PlatformBrandEmblem pluginId={conn.type} />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span
-                className="truncate text-[15px] font-semibold tracking-[-0.01em] text-foreground"
+                className="truncate text-[14px] font-semibold tracking-normal text-foreground"
                 title={conn.name}
               >
                 {conn.name}
@@ -392,7 +392,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
               {traceId && (
                 <button
                   type="button"
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 font-mono text-xs text-text-secondary transition-colors duration-150 hover:bg-surface-subtle hover:text-foreground"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 font-mono text-xs text-text-secondary transition-[transform,scale,background-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] hover:bg-surface-hover hover:text-foreground motion-reduce:active:scale-100"
                   aria-label="复制跟踪 ID"
                   title={traceId}
                   onClick={() => copyTrace(traceId)}
@@ -425,10 +425,13 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
     );
   };
 
-  const cliBanner = (
+  const cliBanner = (centered = false) => (
     <section
       aria-label="CLI 与 MCP 同步接入"
-      className="rounded-[10px] border border-border bg-surface-subtle px-4 py-3.5"
+      className={cn(
+        "rounded-[12px] border border-border-subtle bg-surface-subtle/60 p-3.5 text-left",
+        centered && "mx-auto w-full max-w-[600px]",
+      )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-[13px] font-medium text-foreground">
@@ -437,16 +440,16 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
         </div>
         <span className="text-xs text-muted-foreground">
           MCP：
-          <code className="rounded-[4px] border border-border bg-surface px-1 py-0.5 font-mono text-[11.5px] text-foreground">
+          <code className="rounded-[6px] border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-[11.5px] text-foreground">
             kb_sync_upsert
           </code>{" "}
           /{" "}
-          <code className="rounded-[4px] border border-border bg-surface px-1 py-0.5 font-mono text-[11.5px] text-foreground">
+          <code className="rounded-[6px] border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-[11.5px] text-foreground">
             kb_sync_provision
           </code>
         </span>
       </div>
-      <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-[8px] border border-border bg-surface px-3 py-2">
+      <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-[8px] border border-border-subtle bg-surface px-3 py-2">
         <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[12px] leading-5 text-foreground select-all">
           {provisionCmd}
         </code>
@@ -506,30 +509,36 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
     <div className="space-y-4">
       {refreshError && H.errBox("同步连接刷新失败，当前展示上次加载结果。")}
       <PageState
-        className="min-h-56"
+        className="min-h-72"
         icon={H.ic(L.Cable, 21)}
         title="暂未配置外部同步连接"
         description="使用 CLI 或 MCP 接入代码仓库、协同文档或网页抓取后，可在此追踪同步状态、日志与编译任务。"
       >
-        {canReadKb && (
-          <Button variant="outline" size="sm" onClick={() => p.onOpenSources()}>
-            查看原始资料
-          </Button>
-        )}
+        <div className="flex w-full flex-col items-center gap-3">
+          {cliBanner(true)}
+          {canReadKb && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => p.onOpenSources()}
+            >
+              查看原始资料
+            </Button>
+          )}
+        </div>
       </PageState>
-      {cliBanner}
     </div>
   ) : (
     <section className="space-y-4">
       {refreshError && H.errBox("同步连接刷新失败，当前展示上次加载结果。")}
       <div className="flex items-center justify-between gap-3">
-        <h2 className="m-0 text-sm font-semibold tracking-[-0.01em] tabular-nums text-foreground">
+        <h2 className="m-0 text-[15px] font-semibold tracking-normal tabular-nums text-foreground">
           已配置连接 ({pg?.total ?? conns.length})
         </h2>
       </div>
       <div className={H.LIST_BOX}>{conns.map(renderRow)}</div>
       {H.pagBar(pg, "外部同步连接分页导航", setPage, "pt-1")}
-      {!p.connectionId && cliBanner}
+      {!p.connectionId && cliBanner()}
     </section>
   );
 
@@ -553,9 +562,9 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
         }
       />
       <ScrollArea className="min-h-0 flex-1 bg-surface">
-        <div className="mx-auto w-full max-w-[1120px] space-y-5 px-8 py-7 max-[860px]:px-4 max-[860px]:py-5">
+        <div className="mx-auto w-full max-w-[1120px] space-y-5 px-4 py-5 min-[860px]:px-6 min-[860px]:py-7">
           {p.connectionId && (
-            <div className="flex items-center justify-between border-b border-border pb-3 text-sm text-text-secondary">
+            <div className="flex items-center justify-between border-b border-border-subtle pb-3 text-sm text-text-secondary">
               原始资料所属连接
               <Button variant="outline" size="xs" onClick={p.onShowAll}>
                 查看全部连接

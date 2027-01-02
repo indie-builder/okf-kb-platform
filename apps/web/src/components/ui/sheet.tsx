@@ -40,19 +40,33 @@ export function SheetContent({
   children,
   side = "right",
   showCloseButton = true,
+  instant = false,
   ...props
 }: Omit<P<typeof UiDialogContent>, "children"> & {
   children?: React.ReactNode;
   side?: keyof typeof SIDE_CLS;
   showCloseButton?: boolean;
+  instant?: boolean;
 }) {
   return (
     <>
-      <UiDialogBackdrop className="fixed inset-0 z-50 bg-[var(--overlay-scrim)] transition-opacity duration-[260ms] ease-[var(--ease-drawer)] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[200ms] motion-reduce:duration-[120ms]" />
+      <UiDialogBackdrop
+        data-instant={instant ? "" : undefined}
+        className={cn(
+          "fixed inset-0 z-50 bg-[var(--overlay-scrim)]",
+          instant
+            ? "transition-none duration-0"
+            : "transition-opacity duration-[260ms] ease-[var(--ease-drawer)] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[200ms] motion-reduce:duration-[120ms]",
+        )}
+      />
       <UiDialogContent
         data-sheet=""
+        data-instant={instant ? "" : undefined}
         className={cn(
-          "fixed z-50 flex flex-col gap-4 overscroll-contain bg-surface text-foreground shadow-[var(--shadow-drawer)] outline-none transition-[transform,translate,opacity] duration-[260ms] ease-[var(--ease-drawer)] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[200ms] motion-reduce:transition-opacity motion-reduce:duration-[120ms]",
+          "fixed z-50 flex flex-col gap-4 overscroll-contain bg-surface text-foreground shadow-[var(--shadow-drawer)] outline-none",
+          instant
+            ? "transition-none duration-0"
+            : "transition-[transform,translate,opacity] duration-[260ms] ease-[var(--ease-drawer)] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[200ms] motion-reduce:transition-opacity motion-reduce:duration-[120ms]",
           SIDE_CLS[side],
           className,
           SAFE_AREA_CLS[side],
@@ -64,7 +78,7 @@ export function SheetContent({
           <UiDialogClose
             aria-label="Close"
             className={cn(
-              "absolute inline-flex size-7 items-center justify-center rounded-[6px] text-muted-foreground outline-none transition-colors duration-[140ms] ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)] disabled:pointer-events-none data-disabled:pointer-events-none",
+              "absolute inline-flex size-7 items-center justify-center rounded-[8px] text-muted-foreground outline-none transition-[transform,scale,background-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:bg-surface-hover hover:text-foreground focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)] disabled:pointer-events-none data-disabled:pointer-events-none",
               side === "bottom"
                 ? "top-3.5"
                 : "top-[calc(0.875rem+env(safe-area-inset-top,0px))]",
@@ -98,7 +112,7 @@ export const SheetTitle = ({
   ...props
 }: P<typeof UiDialogTitle>) => (
   <UiDialogTitle
-    className={cn("font-semibold text-foreground", className)}
+    className={cn("font-semibold tracking-normal text-foreground", className)}
     {...props}
   />
 );

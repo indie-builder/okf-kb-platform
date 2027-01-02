@@ -41,6 +41,7 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/lib/auth-context";
+import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
   HealthCheckStatus,
@@ -78,6 +79,13 @@ function inferEndpointPreset(url: string): ServerEndpointPreset {
   return "custom";
 }
 
+function probeDotClass(probe?: HealthCheckStatus) {
+  if (!probe || probe.configured === false) return "bg-muted-foreground/45";
+  return probe.ok
+    ? "bg-ok-dot ring-2 ring-ok-dot/20"
+    : "bg-err-dot ring-2 ring-err-dot/20";
+}
+
 function ProbeStatusPill({
   probe,
   loading,
@@ -86,7 +94,7 @@ function ProbeStatusPill({
   loading?: boolean;
 }) {
   if (loading) {
-    return <Skeleton className="h-5 w-14 rounded-full" />;
+    return <Skeleton className="h-5 w-14 rounded-[6px]" />;
   }
   if (!probe) return <Badge variant="secondary">未知</Badge>;
   if (probe.configured === false) {
@@ -99,11 +107,15 @@ function ProbeStatusPill({
   );
 }
 
-function ProbeResultCell({
+function ProbeTile({
+  label,
+  description,
   probe,
   loading,
   fallbackText,
 }: {
+  label: string;
+  description: string;
   probe?: HealthCheckStatus;
   loading: boolean;
   fallbackText: string;
@@ -111,26 +123,65 @@ function ProbeResultCell({
   const showErrorDetail = Boolean(
     probe && probe.configured !== false && !probe.ok && probe.detail,
   );
+  const hasLatency = probe?.latencyMs !== undefined;
+  const metricText = hasLatency
+    ? `${Math.round(probe.latencyMs ?? 0)} ms`
+    : fallbackText;
 
   return (
-    <div className="flex flex-col items-end gap-1">
-      <div className="flex items-center justify-end gap-3">
-        {loading ? (
-          <Skeleton className="h-4 w-14" />
-        ) : (
-          <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
-            {probe?.latencyMs !== undefined
-              ? `${Math.round(probe.latencyMs)} ms`
-              : fallbackText}
-          </span>
-        )}
-        <ProbeStatusPill probe={probe} loading={loading} />
-      </div>
-      {!loading && showErrorDetail && (
-        <p className="m-0 max-w-[360px] break-words text-right text-[12px] leading-snug text-err">
-          {probe?.detail}
+    <div className="flex flex-col justify-between gap-3 rounded-[10px] border border-border-subtle bg-surface-subtle/60 p-4">
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            {loading ? (
+              <Skeleton className="size-2 shrink-0 rounded-full" />
+            ) : (
+              <span
+                className={cn(
+                  "size-2 shrink-0 rounded-full",
+                  probeDotClass(probe),
+                )}
+                aria-hidden="true"
+              />
+            )}
+            <span className="truncate text-[13.5px] font-medium text-foreground">
+              {label}
+            </span>
+          </div>
+          <ProbeStatusPill probe={probe} loading={loading} />
+        </div>
+        <p className="m-0 text-[12.5px] leading-relaxed text-muted-foreground">
+          {description}
         </p>
-      )}
+      </div>
+
+      <div className="flex flex-col gap-2">
+        {!loading && showErrorDetail && (
+          <p className="m-0 rounded-[7px] border border-err-border/70 bg-err-bg/60 px-2.5 py-1.5 text-[12px] leading-snug break-words text-err">
+            {probe?.detail}
+          </p>
+        )}
+        <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-2.5">
+          <span className="text-[12px] text-muted-foreground">
+            {hasLatency ? "响应耗时" : "状态说明"}
+          </span>
+          {loading ? (
+            <Skeleton className="h-4 w-14" />
+          ) : (
+            <span
+              className={cn(
+                "truncate font-mono text-[12.5px] tabular-nums",
+                hasLatency
+                  ? "font-medium text-foreground"
+                  : "text-muted-foreground",
+              )}
+              title={metricText || undefined}
+            >
+              {metricText || "—"}
+            </span>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -224,6 +275,14 @@ export function SystemMonitorView({
     onSaveConfig({ apiKey: apiKey.trim(), serverUrl: resolvedServerUrl });
   };
 
+  const overallDotClass = !health
+    ? healthError
+      ? "bg-err-dot ring-2 ring-err-dot/20"
+      : "bg-muted-foreground/45"
+    : health.status === "ok"
+      ? "bg-ok-dot ring-2 ring-ok-dot/20"
+      : "bg-warn-dot ring-2 ring-warn-dot/20";
+
   return (
     <PageShell>
       <PageHeader
@@ -231,13 +290,29 @@ export function SystemMonitorView({
         title="系统与监控"
         meta={
           initialProbeLoading ? (
-            <Skeleton className="h-5 w-14 rounded-full" />
+            <Skeleton className="h-5 w-14 rounded-[6px]" />
           ) : health ? (
-            <Badge variant={health.status === "ok" ? "success" : "warning"}>
+            <Badge
+              variant={health.status === "ok" ? "success" : "warning"}
+              className="gap-1.5"
+            >
+              <span
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  health.status === "ok" ? "bg-ok-dot" : "bg-warn-dot",
+                )}
+                aria-hidden="true"
+              />
               {health.status === "ok" ? "就绪" : "降级"}
             </Badge>
           ) : healthError ? (
-            <Badge variant="destructive">异常</Badge>
+            <Badge variant="destructive" className="gap-1.5">
+              <span
+                className="size-1.5 shrink-0 rounded-full bg-err-dot"
+                aria-hidden="true"
+              />
+              异常
+            </Badge>
           ) : undefined
         }
         actions={
@@ -302,101 +377,108 @@ export function SystemMonitorView({
             ) : undefined
           }
         >
-          <PageSettingRow
-            label="服务端"
-            description={`${health?.runtime ?? "bun"} · role=${health?.role ?? "all"} · storage=${health?.storageMode ?? "postgres"}`}
-          >
-            <div className="flex items-center justify-end gap-3">
-              {initialProbeLoading ? (
-                <>
-                  <Skeleton className="h-4 w-12" />
-                  <Skeleton className="h-5 w-14 rounded-full" />
-                </>
-              ) : (
-                <>
-                  <code className="font-mono text-[12px] text-muted-foreground">
-                    v{health?.version ?? "0.1.0"}
-                  </code>
-                  <Badge
-                    variant={
-                      !health
+          <div className="flex flex-col gap-3 pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-border-subtle bg-surface-subtle/60 px-4 py-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                {initialProbeLoading ? (
+                  <Skeleton className="size-2 shrink-0 rounded-full" />
+                ) : (
+                  <span
+                    className={cn(
+                      "size-2 shrink-0 rounded-full",
+                      overallDotClass,
+                    )}
+                    aria-hidden="true"
+                  />
+                )}
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-medium text-foreground">
+                    服务端
+                  </div>
+                  <div className="truncate font-mono text-[12px] tabular-nums text-muted-foreground">
+                    {`${health?.runtime ?? "bun"} · role=${health?.role ?? "all"} · storage=${health?.storageMode ?? "postgres"}`}
+                  </div>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2.5">
+                {initialProbeLoading ? (
+                  <>
+                    <Skeleton className="h-4 w-12" />
+                    <Skeleton className="h-5 w-14 rounded-[6px]" />
+                  </>
+                ) : (
+                  <>
+                    <code className="font-mono text-[12px] tabular-nums text-muted-foreground">
+                      v{health?.version ?? "0.1.0"}
+                    </code>
+                    <Badge
+                      variant={
+                        !health
+                          ? healthError
+                            ? "destructive"
+                            : "secondary"
+                          : health.status === "ok"
+                            ? "success"
+                            : "warning"
+                      }
+                    >
+                      {!health
                         ? healthError
-                          ? "destructive"
-                          : "secondary"
+                          ? "异常"
+                          : "检测中"
                         : health.status === "ok"
-                          ? "success"
-                          : "warning"
-                    }
-                  >
-                    {!health
-                      ? healthError
-                        ? "异常"
-                        : "检测中"
-                      : health.status === "ok"
-                        ? "就绪"
-                        : "降级"}
-                  </Badge>
-                </>
-              )}
+                          ? "就绪"
+                          : "降级"}
+                    </Badge>
+                  </>
+                )}
+              </div>
             </div>
-          </PageSettingRow>
 
-          <PageSettingRow
-            label="PostgreSQL 数据库"
-            description="核心元数据、RBAC 权限、同步任务与检索索引存储。"
-          >
-            <ProbeResultCell
-              probe={health?.checks?.database}
-              loading={initialProbeLoading}
-              fallbackText="等待探针"
-            />
-          </PageSettingRow>
-
-          <PageSettingRow
-            label="Redis"
-            description="分布式队列、速率限制与热数据缓存（未配置时自动回退本地内存）。"
-          >
-            <ProbeResultCell
-              probe={health?.checks?.redis}
-              loading={initialProbeLoading}
-              fallbackText={
-                health?.checks?.redis?.configured === false
-                  ? "本地内存缓存"
-                  : "等待探针"
-              }
-            />
-          </PageSettingRow>
-
-          <PageSettingRow
-            label="文档解析服务"
-            description="PDF / DOCX / XLSX / PPTX 多格式文档结构化解析服务。"
-          >
-            <ProbeResultCell
-              probe={health?.checks?.docreader}
-              loading={initialProbeLoading}
-              fallbackText={
-                health?.checks?.docreader?.ok !== false &&
-                health?.checks?.docreader?.detail
-                  ? health.checks.docreader.detail
-                  : "内联解析回退可用"
-              }
-            />
-          </PageSettingRow>
-
-          <PageSettingRow
-            label="对象存储"
-            description={
-              health?.checks?.objectStore?.backend
-                ? `${health.checks.objectStore.backend}${health.checks.objectStore.bucket ? ` (${health.checks.objectStore.bucket})` : ""}`
-                : "local filesystem"
-            }
-          >
-            <ProbeResultCell
-              probe={health?.checks?.objectStore}
-              loading={initialProbeLoading}
-              fallbackText=""
-            />
-          </PageSettingRow>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <ProbeTile
+                label="PostgreSQL 数据库"
+                description="核心元数据、RBAC 权限、同步任务与检索索引存储。"
+                probe={health?.checks?.database}
+                loading={initialProbeLoading}
+                fallbackText="等待探针"
+              />
+              <ProbeTile
+                label="Redis"
+                description="分布式队列、速率限制与热数据缓存（未配置时自动回退本地内存）。"
+                probe={health?.checks?.redis}
+                loading={initialProbeLoading}
+                fallbackText={
+                  health?.checks?.redis?.configured === false
+                    ? "本地内存缓存"
+                    : "等待探针"
+                }
+              />
+              <ProbeTile
+                label="文档解析服务"
+                description="PDF / DOCX / XLSX / PPTX 多格式文档结构化解析服务。"
+                probe={health?.checks?.docreader}
+                loading={initialProbeLoading}
+                fallbackText={
+                  health?.checks?.docreader?.ok !== false &&
+                  health?.checks?.docreader?.detail
+                    ? health.checks.docreader.detail
+                    : "内联解析回退可用"
+                }
+              />
+              <ProbeTile
+                label="对象存储"
+                description={
+                  health?.checks?.objectStore?.backend
+                    ? `${health.checks.objectStore.backend}${health.checks.objectStore.bucket ? ` (${health.checks.objectStore.bucket})` : ""}`
+                    : "local filesystem"
+                }
+                probe={health?.checks?.objectStore}
+                loading={initialProbeLoading}
+                fallbackText=""
+              />
+            </div>
+          </div>
         </PageSettingSection>
 
         <form onSubmit={handleSave}>
@@ -500,18 +582,17 @@ export function SystemMonitorView({
                 onOpenChange={setAdvancedAuthOpen}
                 className="border-0 bg-transparent"
               >
-                <CollapsibleTrigger className="justify-between rounded-[6px] px-0 py-1.5 text-[12.5px] font-medium text-foreground hover:bg-transparent hover:text-accent-foreground">
+                <CollapsibleTrigger className="justify-between rounded-[6px] px-0 py-1.5 text-[12.5px] font-medium text-foreground transition-[color] duration-[140ms] ease-[var(--ease-out)] hover:bg-transparent hover:text-accent-foreground">
                   <span>
                     手动 API 密钥覆盖
                     {hasApiKeyOverride ? "（已启用）" : "（未启用）"}
                   </span>
                   <ChevronDown
                     size={14}
-                    className={
-                      advancedAuthOpen
-                        ? "rotate-180 transition-transform"
-                        : "transition-transform"
-                    }
+                    className={cn(
+                      "shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none",
+                      advancedAuthOpen && "rotate-180",
+                    )}
                     aria-hidden="true"
                   />
                 </CollapsibleTrigger>
@@ -529,7 +610,7 @@ export function SystemMonitorView({
                       type="button"
                       variant="ghost"
                       size="icon-sm"
-                      className="-mr-1 size-6 text-muted-foreground hover:text-foreground"
+                      className="-mr-1 size-6 rounded-[6px] text-muted-foreground hover:text-foreground"
                       aria-label={apiKeyVisible ? "隐藏密钥" : "显示密钥"}
                       onClick={() => setApiKeyVisible((prev) => !prev)}
                     >

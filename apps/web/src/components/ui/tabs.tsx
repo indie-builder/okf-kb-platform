@@ -1,5 +1,6 @@
 import {
   Tabs as UiTabs,
+  TabsIndicator as UiTabsIndicator,
   TabsList as UiTabsList,
   TabsPanel as UiTabsPanel,
   TabsTab as UiTabsTab,
@@ -19,17 +20,30 @@ export const Tabs = ({ className, ...props }: P<typeof UiTabs>) => (
 export const TabsList = ({
   className,
   variant = "pill",
+  children,
   ...props
-}: P<typeof UiTabsList> & { variant?: "pill" | "underline" }) => (
+}: Omit<P<typeof UiTabsList>, "children"> & {
+  variant?: "pill" | "underline";
+  children?: React.ReactNode;
+}) => (
   <UiTabsList
     className={cn(
       variant === "underline"
-        ? "flex h-full items-center gap-0.5"
-        : "inline-flex items-center gap-0.5 rounded-[7px] border border-border bg-surface-subtle p-0.5",
+        ? "relative isolate flex h-full items-center gap-0.5"
+        : "relative isolate inline-flex items-center gap-0.5 rounded-[8px] border border-border bg-surface-muted p-0.5",
       className,
     )}
     {...props}
-  />
+  >
+    <UiTabsIndicator
+      className={
+        variant === "underline"
+          ? "after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[var(--brand-blue)]"
+          : "rounded-[6px] bg-surface shadow-[var(--shadow-pill)]"
+      }
+    />
+    {children}
+  </UiTabsList>
 );
 
 export const TabsTab = ({
@@ -40,8 +54,8 @@ export const TabsTab = ({
   <UiTabsTab
     className={cn(
       variant === "underline"
-        ? "inline-flex h-full cursor-pointer select-none touch-manipulation items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-3 text-[13px] font-medium text-muted-foreground outline-none transition-[color,border-color,box-shadow] duration-[150ms] ease-[var(--ease-out)] hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] data-selected:border-primary data-selected:text-accent-foreground"
-        : "inline-flex cursor-pointer select-none touch-manipulation items-center gap-1.5 whitespace-nowrap rounded-[5px] px-2.5 py-1 text-xs font-medium text-muted-foreground outline-none transition-[background-color,color,box-shadow] duration-[150ms] ease-[var(--ease-out)] hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] data-selected:bg-surface data-selected:text-foreground data-selected:shadow-[0_1px_2px_rgba(20,21,23,0.06)]",
+        ? "relative z-[1] inline-flex h-full cursor-pointer select-none touch-manipulation items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-3 text-[13px] font-medium text-muted-foreground outline-none transition-[color,box-shadow] duration-[160ms] ease-[var(--ease-out)] hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] data-selected:text-accent-foreground"
+        : "relative z-[1] inline-flex cursor-pointer select-none touch-manipulation items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 py-1 text-xs font-medium text-muted-foreground outline-none transition-[transform,scale,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] data-selected:text-foreground data-disabled:active:scale-100",
       className,
     )}
     {...props}

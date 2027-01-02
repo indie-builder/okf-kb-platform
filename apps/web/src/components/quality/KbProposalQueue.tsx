@@ -970,7 +970,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       role="status"
       aria-live="polite"
       className={cn(
-        "flex flex-wrap items-center justify-between gap-2.5 border-ok-border bg-ok-bg px-4 py-2.5 text-xs text-ok md:px-6",
+        "flex flex-wrap items-center justify-between gap-2.5 border-ok-border bg-ok-bg px-4 py-2.5 text-xs text-ok min-[860px]:px-6",
         inline ? "border-t" : "border-b",
       )}
     >
@@ -986,7 +986,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         {merged.appliedCommitSha && (
           <span
             title={merged.appliedCommitSha}
-            className="rounded-[5px] border border-ok-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ok tabular-nums"
+            className="rounded-[6px] border border-ok-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ok tabular-nums"
           >
             提交 {shortSha(merged.appliedCommitSha)}
           </span>
@@ -1047,7 +1047,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         <div
           role="alert"
           aria-live="polite"
-          className="space-y-1 rounded-[8px] border border-warn-border bg-warn-bg px-3.5 py-2.5 text-xs text-warn"
+          className="space-y-1 rounded-[10px] border border-warn-border bg-warn-bg/85 px-3.5 py-2.5 text-xs text-warn"
         >
           <div className="flex flex-wrap items-center gap-2">
             <AlertTriangle
@@ -1086,7 +1086,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         <div
           role="alert"
           aria-live="polite"
-          className="flex flex-wrap items-start justify-between gap-3 rounded-[8px] border border-warn-border bg-warn-bg px-3.5 py-2.5 text-xs text-warn"
+          className="flex flex-wrap items-start justify-between gap-3 rounded-[10px] border border-warn-border bg-warn-bg/85 px-3.5 py-2.5 text-xs text-warn"
         >
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -1129,7 +1129,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
                   {outcome.conflictFiles.map((file) => (
                     <li
                       key={`${item.id}:need:${file}`}
-                      className="flex flex-wrap items-center gap-1.5 rounded-[6px] border border-warn-border bg-surface px-2 py-1"
+                      className="flex flex-wrap items-center gap-1.5 rounded-[7px] border border-warn-border bg-surface px-2 py-1"
                     >
                       <code
                         title={file}
@@ -1162,7 +1162,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         <div
           role="alert"
           aria-live="polite"
-          className="space-y-1.5 rounded-[8px] border border-err-border bg-err-bg px-3.5 py-2.5 text-xs text-err"
+          className="space-y-1.5 rounded-[10px] border border-err-border bg-err-bg/85 px-3.5 py-2.5 text-xs text-err"
         >
           <div className="flex flex-wrap items-center gap-2">
             <AlertTriangle
@@ -1193,7 +1193,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         <div
           role="status"
           aria-live="polite"
-          className="space-y-1 rounded-[8px] border border-ok-border bg-ok-bg px-3.5 py-2.5 text-xs text-ok"
+          className="space-y-1 rounded-[10px] border border-ok-border bg-ok-bg/85 px-3.5 py-2.5 text-xs text-ok"
         >
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="success">变基成功</Badge>
@@ -1217,7 +1217,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         <div
           role="status"
           aria-live="polite"
-          className="space-y-1.5 rounded-[8px] border border-warn-border bg-warn-bg px-3.5 py-2.5 text-xs text-warn"
+          className="space-y-1.5 rounded-[10px] border border-warn-border bg-warn-bg/85 px-3.5 py-2.5 text-xs text-warn"
         >
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="warning">已变基 · 依赖待复核</Badge>
@@ -1263,7 +1263,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       <div
         role="alert"
         aria-live="polite"
-        className="space-y-2 rounded-[8px] border border-err-border bg-err-bg px-3.5 py-2.5 text-xs text-err"
+        className="space-y-2 rounded-[10px] border border-err-border bg-err-bg/85 px-3.5 py-2.5 text-xs text-err"
       >
         <div className="flex flex-wrap items-center gap-2">
           <AlertTriangle
@@ -1288,7 +1288,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
             {outcome.conflictFiles.map((file) => (
               <li
                 key={`${item.id}:conflict:${file}`}
-                className="flex flex-wrap items-center gap-1.5 rounded-[6px] border border-err-border bg-surface px-2.5 py-1"
+                className="flex flex-wrap items-center gap-1.5 rounded-[7px] border border-err-border bg-surface px-2.5 py-1"
               >
                 <code
                   title={file}
@@ -1367,13 +1367,13 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         key={item.id}
         ref={isSelected ? selectedCardRef : undefined}
         className={cn(
-          "bg-surface transition-colors duration-150",
+          "bg-surface transition-colors duration-[160ms] ease-[var(--ease-out)]",
           isSelected &&
-            "bg-accent text-foreground shadow-[inset_0_0_0_1px_var(--accent-border)]",
+            "bg-accent/55 text-foreground shadow-[inset_2px_0_0_var(--brand-blue),inset_0_0_0_1px_var(--accent-border)]",
         )}
       >
         {pinned && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-accent-border bg-accent px-4 py-1.5 text-xs text-accent-foreground md:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-accent-border bg-accent/65 px-4 py-1.5 text-xs text-accent-foreground min-[860px]:px-6">
             <div className="flex min-w-0 items-center gap-2">
               <span className="font-medium">已定位提案</span>
               <span
@@ -1397,7 +1397,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
           </div>
         )}
 
-        <div className={cn(Q.CLS.row, isSelected && "hover:bg-accent")}>
+        <div className={cn(Q.CLS.row, isSelected && "hover:bg-accent/70")}>
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-2">
               {closed ? (
@@ -1414,7 +1414,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
               {Q.pageLink(
                 title,
                 () => p.onNavigateWiki(item.path),
-                "text-[13.5px]",
+                "text-[14px]",
               )}
               <span
                 title={item.path}
@@ -1474,7 +1474,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
                 size={12}
                 aria-hidden="true"
                 className={cn(
-                  "transition-transform duration-150",
+                  "transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none",
                   exp && "rotate-90",
                 )}
               />
@@ -1527,10 +1527,10 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         </div>
 
         {item.candidateBranch && (
-          <div className="space-y-2.5 border-t border-border-subtle bg-surface-subtle px-4 py-2.5 text-xs text-text-secondary md:px-6">
+          <div className="space-y-2.5 border-t border-border-subtle bg-surface-subtle/60 px-4 py-2.5 text-xs text-text-secondary min-[860px]:px-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
-                <span className="inline-flex max-w-full items-center gap-1 rounded-[5px] border border-accent-border bg-accent px-2 py-0.5">
+                <span className="inline-flex max-w-full items-center gap-1 rounded-[6px] border border-accent-border bg-accent/80 px-2 py-0.5">
                   <GitBranch
                     size={12}
                     className="shrink-0 text-accent-foreground"
@@ -1610,7 +1610,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         )}
 
         {!item.candidateBranch && outcome && (
-          <div className="border-t border-border-subtle bg-surface-subtle px-4 py-2.5 md:px-6">
+          <div className="border-t border-border-subtle bg-surface-subtle/60 px-4 py-2.5 min-[860px]:px-6">
             {renderOutcomeBanner(
               item,
               outcome,
@@ -1630,7 +1630,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
         {exp && (
           <div className="border-t border-border-subtle bg-surface">
             {item.lintWarnings.length > 0 && (
-              <div className="flex flex-col gap-1 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn md:px-6">
+              <div className="flex flex-col gap-1 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn min-[860px]:px-6">
                 {item.lintWarnings.map((w, i) => (
                   <div
                     key={`${item.id}-${w.code}-${w.target ?? i}`}
@@ -1647,7 +1647,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
               </div>
             )}
             {item.preflightSummary && (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border-subtle bg-surface-subtle px-4 py-1.5 text-xs text-text-secondary tabular-nums md:px-6">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border-subtle bg-surface-subtle/60 px-4 py-1.5 text-xs text-text-secondary tabular-nums min-[860px]:px-6">
                 <span>声明预检：共 {item.preflightSummary.totalClaims} 条</span>
                 <span
                   className={
@@ -1672,7 +1672,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
             {isItemDetailError && detailQ && (
               <div
                 role="alert"
-                className="flex flex-wrap items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn md:px-6"
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn min-[860px]:px-6"
               >
                 <span className="min-w-0 truncate">
                   {isItemDetailTerminal
@@ -1693,7 +1693,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
               </div>
             )}
             <div
-              className={`flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle px-4 py-1.5 text-muted-foreground md:px-6 ${Q.CLS.mono}`}
+              className={`flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-4 py-1.5 text-muted-foreground min-[860px]:px-6 ${Q.CLS.mono}`}
             >
               <span title={item.path} className="truncate">
                 {item.path}
@@ -1786,6 +1786,9 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
           "按状态筛选修订提案",
           "h-8 w-30",
         ),
+        <span className="hidden text-xs text-muted-foreground min-[960px]:inline">
+          核对差异后合入或驳回；「事实纠偏」可批量生成提案
+        </span>,
       )}
 
       {showTopMergedBanner &&
@@ -1795,7 +1798,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       {showDeepLoading && (
         <div
           role="status"
-          className="flex items-center gap-2 border-b border-accent-border bg-accent px-4 py-3 text-xs text-accent-foreground md:px-6"
+          className="flex items-center gap-2 border-b border-accent-border bg-accent/65 px-4 py-3 text-xs text-accent-foreground min-[860px]:px-6"
         >
           <Loader2
             size={14}
@@ -1809,7 +1812,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       {showDeepError && selectedProposalId && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 border-b border-warn-border bg-warn-bg px-4 py-3.5 text-xs text-warn md:px-6"
+          className="flex flex-wrap items-center justify-between gap-3 border-b border-warn-border bg-warn-bg px-4 py-3.5 text-xs text-warn min-[860px]:px-6"
         >
           <div className="flex min-w-0 items-start gap-2.5">
             <AlertTriangle
@@ -1881,7 +1884,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       {showDeepRefreshWarning && (
         <div
           role="alert"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn md:px-6"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn min-[860px]:px-6"
         >
           <span className="min-w-0 truncate" title={deepErrorMessage}>
             定位提案刷新失败，当前保留上次内容
@@ -1899,7 +1902,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       )}
 
       {pinnedDeepProposal && (
-        <div className="border-b border-border">
+        <div className="border-b border-border-subtle">
           {renderItem(pinnedDeepProposal, true)}
         </div>
       )}
@@ -1909,7 +1912,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
       ) : permissionError || deepPermissionDenied ? (
         showDeepError ? null : (
           <PageState
-            className="border-b border-border py-6"
+            className="border-b border-border-subtle py-6"
             title="无法加载修订提案"
             retry={retryAccess}
           />
@@ -1921,7 +1924,7 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
           {listItems.map((it) => renderItem(it, false))}
         </div>
       ) : hasTopContext ? (
-        <div className="flex flex-col items-center gap-2 px-4 py-6 text-center text-xs text-muted-foreground md:px-6">
+        <div className="flex flex-col items-center gap-2 px-4 py-6 text-center text-xs text-muted-foreground min-[860px]:px-6">
           <span>
             {queue.query
               ? "当前搜索条件下没有其他修订提案"

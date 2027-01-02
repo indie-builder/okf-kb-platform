@@ -34,7 +34,24 @@ function loadClaudeSettingsEnv(): Record<string, string> {
   return out;
 }
 
-const ACP_EXECUTORS: Record<string, (model?: string) => StepExecutor> = {
+const ACP_EXECUTORS: Record<
+  string,
+  (model?: string, thoughtLevel?: string) => StepExecutor
+> = {
+  antigravity: (model, thoughtLevel) =>
+    acp({
+      command: "bun",
+      args: [
+        "run",
+        path.resolve(import.meta.dirname, "scripts/agy-acp-bridge.ts"),
+        "--thought-level",
+        thoughtLevel || "high",
+        "acp",
+        "--include-default-customizations=false",
+      ],
+      name: "antigravity",
+      model: model || "gemini-helium",
+    }),
   "claude-code": (model) => {
     const env = loadClaudeSettingsEnv();
     return claudeCode({
@@ -42,13 +59,6 @@ const ACP_EXECUTORS: Record<string, (model?: string) => StepExecutor> = {
       ...(Object.keys(env).length > 0 ? { env } : {}),
     });
   },
-  antigravity: (model) =>
-    acp({
-      command: "agy",
-      args: ["acp"],
-      name: "antigravity",
-      ...(model ? { model } : {}),
-    }),
   codex: (model) => codex(model ? { model } : undefined),
   devin: (model) =>
     acp({
@@ -59,14 +69,15 @@ const ACP_EXECUTORS: Record<string, (model?: string) => StepExecutor> = {
     }),
 };
 
-const acpAgent = process.env.E2E_ACP_AGENT?.trim() || "claude-code";
+const acpAgent = process.env.E2E_ACP_AGENT?.trim() || "antigravity";
 const acpModel = process.env.E2E_ACP_MODEL?.trim() || undefined;
+const acpThoughtLevel = process.env.E2E_ACP_THOUGHT_LEVEL?.trim() || undefined;
 if (!Object.hasOwn(ACP_EXECUTORS, acpAgent)) {
   throw new Error(
     `Unsupported E2E_ACP_AGENT "${acpAgent}". Expected one of: ${Object.keys(ACP_EXECUTORS).join(", ")}.`,
   );
 }
-const executor = ACP_EXECUTORS[acpAgent]!(acpModel);
+const executor = ACP_EXECUTORS[acpAgent]!(acpModel, acpThoughtLevel);
 
 const appUrl = process.env.APP_URL?.trim();
 

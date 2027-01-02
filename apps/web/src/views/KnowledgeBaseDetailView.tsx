@@ -134,7 +134,7 @@ function toQaConfig(d: KbDraft): T.KbQaConfig {
 
 const SubViewFallback = () => (
   <div className="flex h-full min-h-0 flex-1 flex-col bg-surface">
-    <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-border px-6">
+    <div className="flex h-[54px] shrink-0 items-center justify-between border-b border-border-subtle px-6">
       <div className="flex items-center gap-2.5">
         <Skeleton className="size-4 rounded-[5px]" />
         <Skeleton className="h-4 w-28" />
@@ -159,7 +159,7 @@ const SubViewFallback = () => (
           "h-4 w-3/4",
           "h-4 w-full",
           "h-4 w-5/6",
-          "mt-2 h-32 w-full rounded-[10px]",
+          "mt-2 h-32 w-full rounded-[12px]",
         ].map((c) => (
           <Skeleton key={c} className={c} />
         ))}
@@ -181,7 +181,7 @@ const ConfirmContent = (p: {
     <AD.AlertDialogContent>
       <AD.AlertDialogTitle>{p.title}</AD.AlertDialogTitle>
       <AD.AlertDialogDescription>{p.desc}</AD.AlertDialogDescription>
-      <div className="flex justify-end gap-2">
+      <div className="mt-2 flex justify-end gap-2">
         <AD.AlertDialogClose>{p.cancel}</AD.AlertDialogClose>
         <AD.AlertDialogClose
           value="confirm"
@@ -291,6 +291,11 @@ interface KnowledgeBaseDetailViewProps {
       impactDepth?: number;
     },
   ) => void;
+  onOpenBusinessGraph?: (params?: {
+    root?: string;
+    scope?: "kb" | "workspace";
+    depth?: number;
+  }) => void;
   onOpenGraphImpact?: (params?: {
     scope?: "kb" | "workspace";
     target?: string;
@@ -563,6 +568,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         onOpenProposal={props.onOpenProposal}
         onOpenEvals={props.onOpenEvals}
         onOpenLedgers={props.onOpenLedgers}
+        onOpenBusinessGraph={props.onOpenBusinessGraph}
         onOpenGraphImpact={props.onOpenGraphImpact}
         onView={onNavigateView}
         onUpdated={onKbUpdated}
@@ -837,7 +843,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         onOpenProposalCountChange={props.onOpenProposalCountChange}
       >
         {activeView === "exchange" && (
-          <div className="border-b border-border px-6 max-[860px]:px-4">
+          <div className="border-b border-border-subtle px-6 max-[860px]:px-4">
             <Row
               label="导出知识包"
               description="导出当前知识库的 OKF JSON 备份（不含同步凭据）。如需导入或恢复知识包，请使用 CLI（okfkb kb import）或 MCP。"
@@ -953,6 +959,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
           canUpdate ? (
             isDirty ? (
               <>
+                <Badge variant="warning">未保存修改</Badge>
                 <Button
                   type="button"
                   variant="outline"
@@ -968,6 +975,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                   size="sm"
                   disabled={ui.saving || !draft.name.trim()}
                 >
+                  <L.Save size={13} aria-hidden />
                   {ui.saving ? "保存中..." : "保存修改"}
                 </Button>
               </>
@@ -1021,7 +1029,11 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                     {ui.reindexing ? "重建中…" : "重建 OKF 索引"}
                   </Button>
                   {ui.reindexMsg && (
-                    <span className="text-[12px] tabular-nums text-muted-foreground">
+                    <span className="inline-flex items-center gap-1.5 text-[12px] tabular-nums text-ok">
+                      <span
+                        className="size-1.5 shrink-0 rounded-full bg-ok-dot"
+                        aria-hidden
+                      />
                       {ui.reindexMsg}
                     </span>
                   )}
@@ -1052,13 +1064,14 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
               <Col.Collapsible
                 open={ui.advOpen}
                 onOpenChange={(advOpen) => setU({ advOpen })}
+                className="rounded-[10px] border-border-subtle bg-surface-subtle/50"
               >
                 <Col.CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[13px] font-medium text-foreground">
                   <span className="flex items-center gap-2">
                     <L.ChevronDown
                       size={14}
                       className={cn(
-                        "shrink-0 text-muted-foreground transition-transform duration-150",
+                        "shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none",
                         !ui.advOpen && "-rotate-90",
                       )}
                       aria-hidden
@@ -1125,7 +1138,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
 
         <Section title="知识库标识">
           <Row label="知识库 ID">
-            <div className="flex items-center justify-between gap-2 rounded-[8px] border border-border bg-surface-subtle px-3 py-1.5">
+            <div className="flex items-center justify-between gap-2 rounded-[8px] border border-border-subtle bg-surface-subtle/60 px-3 py-1.5">
               <code className="truncate font-mono text-[12.5px] text-foreground">
                 {kb.id}
               </code>
@@ -1148,29 +1161,35 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
 
         {canDelete && (
           <Section title="危险操作">
-            <Row
-              label="删除知识库"
-              description="永久删除全部文档与资料，不可撤销"
-            >
-              <AD.AlertDialog>
-                <AD.AlertDialogTrigger
-                  className={cn(
-                    buttonVariants({ variant: "destructive", size: "sm" }),
-                  )}
-                >
-                  <L.Trash2 size={13} aria-hidden />
-                  删除知识库
-                </AD.AlertDialogTrigger>
-                <ConfirmContent
-                  title={`确认删除「${kb.name}」？`}
-                  desc="此操作不可撤销，将永久删除该知识库内的全部文档与资料。"
-                  cancel="取消"
-                  ok="确认删除"
-                  agent={`永久删除知识库 ${kb.name} 并返回知识库列表`}
-                  onOk={() => void onDelete()}
-                />
-              </AD.AlertDialog>
-            </Row>
+            <div className="mt-2 rounded-[10px] border border-err-border/70 bg-err-bg/60 px-4">
+              <Row
+                label="删除知识库"
+                description="永久删除全部文档与资料，不可撤销"
+                className="border-b-0 [&>div:first-child>div:first-child]:text-err"
+              >
+                <div className="flex justify-end">
+                  <AD.AlertDialog>
+                    <AD.AlertDialogTrigger
+                      className={cn(
+                        buttonVariants({ variant: "outline", size: "sm" }),
+                        "border-err-border bg-surface text-err hover:border-[var(--destructive)] hover:bg-err-bg hover:text-err",
+                      )}
+                    >
+                      <L.Trash2 size={13} aria-hidden />
+                      删除知识库
+                    </AD.AlertDialogTrigger>
+                    <ConfirmContent
+                      title={`确认删除「${kb.name}」？`}
+                      desc="此操作不可撤销，将永久删除该知识库内的全部文档与资料。"
+                      cancel="取消"
+                      ok="确认删除"
+                      agent={`永久删除知识库 ${kb.name} 并返回知识库列表`}
+                      onOk={() => void onDelete()}
+                    />
+                  </AD.AlertDialog>
+                </div>
+              </Row>
+            </div>
           </Section>
         )}
       </P.PageSettingBody>

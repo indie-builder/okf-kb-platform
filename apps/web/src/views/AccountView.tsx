@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Eye,
   EyeOff,
+  Info,
   KeyRound,
   Laptop,
   Loader2,
@@ -129,7 +130,7 @@ function SecretFieldInput({
     <InputGroup
       className={cn(
         invalid &&
-          "border-err-border focus-within:border-err-border focus-within:shadow-[inset_0_0_0_1px_#D92D20]",
+          "border-err-border focus-within:border-err-border focus-within:shadow-[inset_0_0_0_1px_var(--err)]",
       )}
     >
       <Input
@@ -147,7 +148,7 @@ function SecretFieldInput({
         type="button"
         variant="ghost"
         size="icon-sm"
-        className="-mr-1 size-6 text-muted-foreground hover:text-foreground"
+        className="-mr-1 size-6 rounded-[6px] text-muted-foreground hover:text-foreground"
         aria-label={visible ? "隐藏密码" : "显示密码"}
         onClick={() => setVisible((prev) => !prev)}
       >
@@ -428,10 +429,17 @@ export function AccountView({
 
       <PageSettingBody>
         {!isSessionAuth && (
-          <div className="rounded-[10px] border border-accent-border bg-accent px-4 py-3 text-[13px] text-accent-foreground">
-            {principal?.kind === "dev_fallback"
-              ? "当前处于本地开发免登模式，密码修改与多设备会话管理仅在启用会话登录后可用。"
-              : "当前通过 API 密钥覆盖模式访问，如需管理个人资料与登录会话，请在「系统与监控」清除覆盖并使用邮箱登录。"}
+          <div className="flex items-start gap-2.5 rounded-[10px] border border-accent-border bg-accent/60 px-4 py-3 text-[13px] leading-relaxed text-accent-foreground">
+            <Info
+              size={15}
+              className="mt-0.5 shrink-0 text-accent-foreground"
+              aria-hidden="true"
+            />
+            <span>
+              {principal?.kind === "dev_fallback"
+                ? "当前处于本地开发免登模式，密码修改与多设备会话管理仅在启用会话登录后可用。"
+                : "当前通过 API 密钥覆盖模式访问，如需管理个人资料与登录会话，请在「系统与监控」清除覆盖并使用邮箱登录。"}
+            </span>
           </div>
         )}
 
@@ -460,7 +468,7 @@ export function AccountView({
             >
               <div className="flex items-center gap-3">
                 <Avatar size="lg" className="shrink-0">
-                  <AvatarFallback className="bg-accent font-mono text-[13px] font-semibold text-accent-foreground">
+                  <AvatarFallback className="bg-accent font-mono text-[13px] font-semibold text-accent-foreground ring-1 ring-inset ring-accent-border/80">
                     {formatInitials(user?.name, user?.email)}
                   </AvatarFallback>
                 </Avatar>
@@ -653,7 +661,7 @@ export function AccountView({
             {sessionRefreshWarning && (
               <div
                 role="alert"
-                className="flex items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+                className="flex items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3.5 py-2.5 text-xs text-warn"
               >
                 <span
                   className="min-w-0 truncate"
@@ -676,8 +684,8 @@ export function AccountView({
             {loadingSessions ? (
               <div className="divide-y divide-border-subtle">
                 {["s1", "s2", "s3"].map((id) => (
-                  <div key={id} className="flex items-center gap-3 py-3.5">
-                    <Skeleton className="size-8 rounded-[7px]" />
+                  <div key={id} className="flex items-center gap-3 px-2 py-3.5">
+                    <Skeleton className="size-8 rounded-[8px]" />
                     <div className="flex flex-1 flex-col gap-1.5">
                       <Skeleton className="h-3.5 w-44" />
                       <Skeleton className="h-3 w-64" />
@@ -704,10 +712,10 @@ export function AccountView({
                   return (
                     <div
                       key={session.id}
-                      className="group flex flex-wrap items-center justify-between gap-3 px-1 py-3.5 transition-colors hover:bg-surface-subtle"
+                      className="group flex flex-wrap items-center justify-between gap-3 px-2 py-3.5 transition-[background-color] duration-[140ms] ease-[var(--ease-out)] hover:bg-surface-hover"
                     >
                       <div className="flex min-w-0 items-start gap-3">
-                        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-[7px] border border-border bg-surface-subtle text-text-secondary">
+                        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-[8px] border border-border-subtle bg-surface-subtle/60 text-text-secondary">
                           {session.clientType === "cli" ? (
                             <Terminal size={15} aria-hidden="true" />
                           ) : (
@@ -722,9 +730,15 @@ export function AccountView({
                                 : "Web 控制台会话"}
                             </span>
                             {session.current && (
-                              <Badge variant="accent">当前会话</Badge>
+                              <Badge variant="success" className="gap-1.5">
+                                <span
+                                  className="size-1.5 shrink-0 rounded-full bg-ok-dot ring-2 ring-ok-dot/20"
+                                  aria-hidden="true"
+                                />
+                                当前会话
+                              </Badge>
                             )}
-                            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                            <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                               {session.ipAddress || "未知 IP"}
                             </span>
                           </div>
@@ -797,7 +811,7 @@ export function AccountView({
             将立即吊销包括当前浏览器与所有已登录 CLI 在内的全部{" "}
             {sessions.length} 个会话，之后需重新登录。
           </AlertDialogDescription>
-          <div className="flex justify-end gap-2">
+          <div className="mt-1 flex justify-end gap-2 border-t border-border-subtle pt-3">
             <AlertDialogClose disabled={revokingAll}>取消</AlertDialogClose>
             <Button
               variant="destructive"
@@ -836,7 +850,7 @@ export function AccountView({
               ? "这是您当前正在使用的会话，吊销后将立即退出登录。"
               : `吊销后该设备（${pendingRevokeSession?.ipAddress || "未知 IP"}）将立即失去访问权限。`}
           </AlertDialogDescription>
-          <div className="flex justify-end gap-2">
+          <div className="mt-1 flex justify-end gap-2 border-t border-border-subtle pt-3">
             <AlertDialogClose>取消</AlertDialogClose>
             <AlertDialogClose
               value="confirm"

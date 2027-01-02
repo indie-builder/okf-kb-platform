@@ -8,7 +8,10 @@ export const Table = ({
   <div data-slot="table-container" className="w-full overflow-x-auto">
     <table
       data-slot="table"
-      className={cn("w-full border-collapse text-[13px]", className)}
+      className={cn(
+        "w-full border-collapse text-[13px] tabular-nums",
+        className,
+      )}
       {...props}
     />
   </div>
@@ -43,7 +46,7 @@ export const TableRow = ({
   <tr
     data-slot="table-row"
     className={cn(
-      "border-b border-border-subtle transition-colors duration-150 hover:bg-surface-subtle/70",
+      "border-b border-border-subtle transition-colors duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-subtle/80",
       className,
     )}
     {...props}

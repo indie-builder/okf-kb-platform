@@ -95,7 +95,7 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
       ],
     ] as const;
     return (
-      <div className="flex flex-col gap-3 border-t border-border pt-3.5">
+      <div className="flex flex-col gap-3 border-t border-border-subtle pt-3.5">
         <div
           className={`grid divide-y divide-border-subtle text-center text-xs sm:grid-cols-3 sm:divide-x sm:divide-y-0 ${Q.CLS.box}`}
         >
@@ -125,9 +125,9 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
               return (
                 <div
                   key={ed.path}
-                  className="overflow-hidden rounded-[8px] border border-border bg-surface"
+                  className="overflow-hidden rounded-[10px] border border-border-subtle bg-surface"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-3 py-1.5 text-xs">
                     <div className="flex min-w-0 items-center gap-2">
                       <span
                         className={`shrink-0 font-medium ${auth ? "text-foreground" : "text-accent-foreground"}`}

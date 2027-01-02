@@ -42,7 +42,7 @@ function groupSessions(sessions: T.ChatSession[]) {
 }
 
 const MENU_WRAP =
-  "okf-hover-reveal pointer-events-none absolute top-0 right-0 bottom-0 flex items-center rounded-r-[8px] pr-1.5 pl-6 has-[[data-open]]:opacity-100! bg-gradient-to-l to-transparent";
+  "okf-hover-reveal pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 flex items-center has-[[data-open]]:opacity-100!";
 
 export function QaSessionSidebar(p: {
   sessions: T.ChatSession[];
@@ -87,26 +87,26 @@ export function QaSessionSidebar(p: {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col border-r border-border bg-surface-subtle">
+    <div className="flex h-full min-h-0 flex-col border-r border-border-subtle bg-surface-subtle/50">
       <div className="flex shrink-0 flex-col gap-2 px-3 pt-3 pb-2">
         <Button
           variant="outline"
           size="sm"
-          className="h-8 w-full justify-start gap-2 rounded-[8px] border-border bg-surface px-2.5 text-[13px] font-medium text-foreground shadow-none hover:border-border-strong hover:bg-surface-subtle"
+          className="h-8 w-full justify-start gap-2 rounded-[8px] border-border bg-surface px-2.5 text-[13px] font-medium text-foreground shadow-[var(--shadow-card)] hover:border-border-strong hover:bg-surface active:scale-100"
           disabled={p.busy}
           aria-label="新建问答会话"
           onClick={p.onNewSession}
         >
           <I.Plus size={14} className="text-muted-foreground" aria-hidden />
           新建会话
-          <span className="ml-auto font-mono text-xs font-normal text-muted-foreground">
+          <kbd className="ml-auto rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-muted-foreground">
             {/Mac/.test(navigator.platform) ? "⌘⇧O" : "Ctrl ⇧ O"}
-          </span>
+          </kbd>
         </Button>
-        <div className="mt-2 text-xs font-medium text-muted-foreground">
+        <div className="mt-2 px-0.5 text-xs font-medium text-muted-foreground">
           工作区会话
         </div>
-        <InputGroup className="h-8 rounded-[7px] border-[var(--border-control)] bg-surface-subtle px-2.5 shadow-none hover:border-[var(--border-hover)] hover:bg-surface focus-within:border-primary focus-within:bg-surface">
+        <InputGroup className="h-8 rounded-[8px] border-[var(--border-control)] bg-surface px-2.5 shadow-none hover:border-[var(--border-hover)] focus-within:border-[var(--ring)] focus-within:shadow-[0_0_0_3px_rgba(37,99,235,0.10)]">
           <I.Search
             size={13}
             className="shrink-0 text-muted-foreground"
@@ -186,13 +186,13 @@ export function QaSessionSidebar(p: {
                   return (
                     <div
                       key={s.id}
-                      className={`group relative flex items-center rounded-[8px] px-2.5 py-2 transition-colors ${active ? "bg-accent text-foreground shadow-[inset_0_0_0_1px_var(--accent-border)]" : "text-text-secondary hover:bg-surface-hover/80 hover:text-foreground"}`}
+                      className={`group relative flex items-center rounded-[8px] px-2.5 py-2 transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] ${active ? "bg-surface text-foreground shadow-[var(--shadow-pill)]" : "text-text-secondary hover:bg-surface-hover hover:text-foreground"}`}
                     >
                       <button
                         type="button"
                         disabled={p.busy}
                         onClick={() => p.onSelectSession(s)}
-                        className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 overflow-hidden text-left outline-none disabled:cursor-not-allowed"
+                        className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 overflow-hidden text-left outline-none disabled:cursor-not-allowed [@media(hover:none)]:pr-8"
                       >
                         <div className="flex min-w-0 items-center gap-1.5">
                           {s.pinned && (
@@ -223,9 +223,7 @@ export function QaSessionSidebar(p: {
                           {scope}
                         </span>
                       </button>
-                      <div
-                        className={`${MENU_WRAP} ${active ? "from-accent via-accent/95" : "from-surface-subtle via-surface-subtle/95 group-hover:from-surface-hover group-hover:via-surface-hover/95"}`}
-                      >
+                      <div className={MENU_WRAP}>
                         {menuBtn(
                           [
                             [
@@ -247,7 +245,7 @@ export function QaSessionSidebar(p: {
                           "end",
                           <DropdownMenuTrigger
                             aria-label={`会话操作 ${s.title}`}
-                            className="pointer-events-auto size-6 rounded-[6px] text-muted-foreground hover:bg-surface hover:text-foreground data-open:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto"
+                            className="pointer-events-auto size-6 rounded-[6px] bg-surface/95 text-muted-foreground shadow-[var(--shadow-pill)] backdrop-blur-xs hover:bg-surface hover:text-foreground data-open:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto"
                           >
                             <I.MoreHorizontal size={13} aria-hidden />
                           </DropdownMenuTrigger>,
@@ -263,7 +261,7 @@ export function QaSessionSidebar(p: {
             <Button
               variant="ghost"
               size="sm"
-              className="w-full"
+              className="w-full active:scale-100"
               disabled={p.loading}
               onClick={p.onLoadNext}
             >
@@ -288,7 +286,7 @@ export function QaSessionSidebar(p: {
             required
           />
           <div className="flex justify-end gap-2">
-            <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[8px] px-3 text-[13px] font-medium text-text-secondary hover:bg-surface-hover hover:text-foreground">
+            <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[8px] px-3 text-[13px] font-medium text-text-secondary transition-[transform,scale,background-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:bg-surface-hover hover:text-foreground">
               取消
             </DialogClose>
             <Button type="submit" size="sm" disabled={saving || !title.trim()}>

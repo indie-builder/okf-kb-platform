@@ -18,9 +18,6 @@ export type ShellContextValue = {
     prompt?: string;
     pageContext?: AskPageContext | null;
   }) => void;
-  kbTreeCollapsed: boolean;
-  setKbTreeCollapsed: (collapsed: boolean) => void;
-  toggleKbTree: () => void;
   navigateKbView: (view: KbSubView, targetId?: string) => void;
 };
 
@@ -34,9 +31,6 @@ export const ShellContext = createContext<ShellContextValue>({
   askPageContext: null,
   setAskPageContext: noop,
   openAskDrawer: noop,
-  kbTreeCollapsed: false,
-  setKbTreeCollapsed: noop,
-  toggleKbTree: noop,
   navigateKbView: noop,
 });
 

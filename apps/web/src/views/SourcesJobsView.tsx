@@ -17,10 +17,10 @@ import {
   useState,
 } from "react";
 import { ApiClientError, getApiConnectionScope } from "@/api";
-import { KnowledgeModeBar } from "@/components/KnowledgeModeBar";
 import {
   PageHeader,
   PageLoading,
+  PageSettingBody,
   PageShell,
   PageState,
   PageToolbar,
@@ -220,14 +220,14 @@ const reducer = (
 const C = {
   row: "cursor-pointer border-border-subtle outline-none focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
   jGrid:
-    "grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-6 py-2.5 text-[12.5px] transition-colors duration-100 hover:bg-surface-subtle max-[860px]:px-4 max-[640px]:grid-cols-[1fr_84px_88px]",
+    "grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-4 py-2.5 text-[12.5px] transition-colors duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover min-[860px]:px-6 max-[640px]:grid-cols-[1fr_84px_88px]",
   jHead:
-    "grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 border-b border-border bg-surface-subtle px-6 py-2 text-[12px] font-medium text-muted-foreground max-[860px]:px-4 max-[640px]:grid-cols-[1fr_84px_88px]",
+    "grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 border-b border-border-subtle bg-surface-subtle/60 px-4 py-2 text-[12px] font-medium text-muted-foreground min-[860px]:px-6 max-[640px]:grid-cols-[1fr_84px_88px]",
   mono: "whitespace-nowrap font-mono text-[12px] tabular-nums",
   monoLg: "whitespace-nowrap font-mono text-[12.5px] tabular-nums",
   dotRow: "inline-flex items-center gap-1.5 whitespace-nowrap text-[12px]",
-  ban: "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-6 py-2 text-[12.5px] max-[860px]:px-4",
-  fmt: "flex h-5 w-8 shrink-0 items-center justify-center rounded-[5px] border font-mono text-[11px] font-semibold",
+  ban: "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-[12.5px] min-[860px]:px-6",
+  fmt: "flex h-5 w-8 shrink-0 items-center justify-center rounded-[6px] border font-mono text-[11px] font-semibold",
 };
 
 function stageState(job: T.CompileJob, stage: T.CompileJobStatus) {
@@ -402,7 +402,7 @@ const emptyBox = (
       cls,
     )}
   >
-    <div className={desc ? "text-[13.5px] font-medium text-foreground" : ""}>
+    <div className={desc ? "text-[15px] font-semibold text-foreground" : ""}>
       {title}
     </div>
     {desc && <p className="m-0 text-[12.5px]">{desc}</p>}
@@ -457,8 +457,8 @@ function sel<K extends string>(
   );
 }
 const tHeads = (cols: Array<[string, string?]>) => (
-  <Tbl.TableHeader className="bg-surface-subtle">
-    <Tbl.TableRow className="border-border hover:bg-surface-subtle">
+  <Tbl.TableHeader className="bg-surface-subtle/60">
+    <Tbl.TableRow className="border-border-subtle hover:bg-transparent">
       {cols.map(([l, cls]) => (
         <Tbl.TableHead key={l} className={cls}>
           {l}
@@ -1948,6 +1948,16 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
     rawFilesEnabled ? rawFilesQuery : null,
   ].filter((q): q is NonNullable<typeof q> => q !== null);
 
+  const sourcesLoading =
+    sourcesEnabled &&
+    !sourcesBlocked &&
+    (sourcesQuery.isPending ||
+      (sourcesQuery.isFetching && sourcesQuery.data === undefined));
+  const pagesLoading =
+    pagesEnabled &&
+    !pagesBlocked &&
+    (pagesQuery.isPending ||
+      (pagesQuery.isFetching && pagesQuery.data === undefined));
   const initialLoading = enabledQueries.some(
     (q) => q.isPending || (q.isFetching && q.data === undefined),
   );
@@ -2053,7 +2063,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       .catch(() => onNotify("复制失败，请检查剪贴板权限", "error"));
 
   const cliHint = (cmd: string, mcpTools: string) => (
-    <div className="mt-2 flex w-full max-w-xl flex-col gap-1.5 rounded-[10px] border border-border bg-surface-subtle p-3 text-left">
+    <div className="mt-2 flex w-full max-w-[600px] flex-col gap-1.5 rounded-[12px] border border-border-subtle bg-surface-subtle/60 p-3.5 text-left">
       <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
           {H.ic(L.Terminal, 12, "text-muted-foreground")}
@@ -2073,7 +2083,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
           {s.copiedHint ? "已复制" : "复制命令"}
         </Button>
       </div>
-      <code className="overflow-x-auto whitespace-nowrap rounded-[6px] border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-foreground select-all">
+      <code className="overflow-x-auto whitespace-nowrap rounded-[7px] border border-border-subtle bg-surface px-2.5 py-1.5 font-mono text-xs text-foreground select-all">
         {cmd}
       </code>
     </div>
@@ -2094,7 +2104,6 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
   if (failed)
     return (
       <PageShell>
-        {section === "faq" && <KnowledgeModeBar active="faq" variant="strip" />}
         <PageHeader title={KB_VIEW_LABELS[section]} meta={kb.name} />
         <PageState
           title={accessDenied ? "没有访问权限" : "暂时无法加载内容"}
@@ -2157,10 +2166,10 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       (selectedJob ||
         activeJobs.length > 0 ||
         featured.status === "failed") && (
-        <section className="flex flex-col gap-3.5 border-b border-border bg-surface px-6 py-4 max-[860px]:px-4">
+        <section className="flex flex-col gap-3.5 border-b border-border-subtle bg-surface-subtle/35 px-4 py-4 min-[860px]:px-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
-              <span className="text-[13.5px] font-semibold text-foreground">
+              <span className="text-[15px] font-semibold tracking-normal text-foreground">
                 {jobType(featured.type)}
               </span>
               <Badge
@@ -2192,14 +2201,14 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
             </div>
           </div>
           <Prog.Progress value={progress} aria-label="编译进度">
-            <Prog.ProgressTrack className="h-1.5 bg-surface-hover">
+            <Prog.ProgressTrack className="h-1.5 bg-surface-muted">
               <Prog.ProgressIndicator
                 className={
                   featured.status === "failed"
                     ? "bg-err-dot"
                     : featured.status === "complete"
                       ? "bg-ok-dot"
-                      : "bg-primary"
+                      : "bg-[var(--brand-blue)]"
                 }
               />
             </Prog.ProgressTrack>
@@ -2228,7 +2237,9 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                       <span
                         className={cn(
                           "size-2 shrink-0 rounded-full",
-                          prevDone ? "bg-primary/45" : "bg-surface-active",
+                          prevDone
+                            ? "bg-[var(--brand-blue)]/45"
+                            : "bg-surface-active",
                         )}
                         aria-hidden
                       />
@@ -2284,7 +2295,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       );
 
     const historyPanel = section === "jobs" && jobs.length > 0 && (
-      <section className="border-b border-border bg-surface">
+      <section className="border-b border-border-subtle bg-surface">
         <div className={C.jHead}>
           <span>任务类型</span>
           <span>状态</span>
@@ -2298,7 +2309,10 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                 ? ["bg-ok-dot", "text-text-secondary"]
                 : job.status === "failed"
                   ? ["bg-err-dot", "font-medium text-err"]
-                  : ["bg-primary", "font-medium text-accent-foreground"];
+                  : [
+                      "bg-[var(--brand-blue)]",
+                      "font-medium text-accent-foreground",
+                    ];
             return (
               <button
                 type="button"
@@ -2346,7 +2360,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                   {H.ic(
                     L.ChevronRight,
                     14,
-                    "text-muted-foreground transition-colors group-hover:text-foreground",
+                    "text-muted-foreground transition-colors duration-[160ms] ease-[var(--ease-out)] group-hover:text-foreground motion-reduce:transition-none",
                   )}
                 </span>
               </button>
@@ -2354,7 +2368,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
           })}
         </div>
         {jobs.length > 8 && (
-          <div className="border-t border-border bg-surface-subtle px-6 py-2 text-center max-[860px]:px-4">
+          <div className="border-t border-border-subtle bg-surface-subtle/60 px-4 py-2 text-center min-[860px]:px-6">
             {b(
               s.allHistory ? "收起历史记录" : `展开全部 ${jobs.length} 条记录`,
               () => set({ allHistory: !s.allHistory }),
@@ -2366,8 +2380,8 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
     );
 
     const issuesPanel = section === "quality" && issues.length > 0 && (
-      <section className="border-b border-border bg-surface">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-6 py-2 text-[12px] font-medium text-warn max-[860px]:px-4">
+      <section className="border-b border-border-subtle bg-surface">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-[12px] font-medium text-warn min-[860px]:px-6">
           <span className="inline-flex items-center gap-1.5 tabular-nums">
             {H.ic(L.AlertTriangle, 13)}来源变更提醒 ({issues.length})
           </span>
@@ -2376,7 +2390,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
           {issues.map((issue) => (
             <div
               key={`${issue.page}:${issue.claimId}:${issue.kind}`}
-              className="flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 max-[860px]:px-4"
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 min-[860px]:px-6"
             >
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <Badge
@@ -2400,7 +2414,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                   return (
                     <span
                       key={res}
-                      className="rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-text-secondary"
+                      className="rounded-[6px] border border-border-subtle bg-surface-subtle/70 px-1.5 py-0.5 font-mono text-xs text-text-secondary"
                     >
                       {r.name}
                       {r.detail ? ` · ${r.detail}` : ""}
@@ -2425,7 +2439,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       section !== "quality" ? null : initialLoading &&
         claimsData === null &&
         !pages.length ? (
-        <div className="divide-y divide-border-subtle px-6 max-[860px]:px-4">
+        <div className="divide-y divide-border-subtle px-4 min-[860px]:px-6">
           {[0, 1, 2].map((i) => (
             <div
               key={i}
@@ -2469,13 +2483,13 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       ) : (
         <Tbl.Table className="table-fixed">
           {tHeads([
-            ["文档", "pl-6 max-[640px]:pl-4"],
+            ["文档", "first:pl-4 min-[860px]:first:pl-6"],
             ["引用依据", "w-[104px] whitespace-nowrap max-[720px]:hidden"],
             ["关联资料", "w-[104px] whitespace-nowrap max-[720px]:hidden"],
             ["状态", "w-[140px] whitespace-nowrap max-[640px]:w-[84px]"],
             [
               "操作",
-              "w-[100px] pr-6 text-right whitespace-nowrap max-[640px]:hidden",
+              "w-[100px] text-right whitespace-nowrap max-[640px]:hidden last:pr-4 min-[860px]:last:pr-6",
             ],
           ])}
           <Tbl.TableBody>
@@ -2494,13 +2508,13 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                 <Tbl.TableRow
                   key={row.path}
                   {...rowNav(() => goWiki(row.path, row.state === "drift"))}
-                  className={cn(C.row, "hover:bg-surface-subtle")}
+                  className={cn(C.row, "hover:bg-surface-hover")}
                 >
-                  <Td className="pl-6 max-[640px]:pl-4">
+                  <Td className="first:pl-4 min-[860px]:first:pl-6">
                     <div className="flex min-w-0 items-center gap-2.5">
                       {H.ic(L.FileText, 14, "shrink-0 text-muted-foreground")}
                       <div className="min-w-0">
-                        <div className="line-clamp-2 text-[13.5px] font-medium text-foreground [overflow-wrap:anywhere]">
+                        <div className="line-clamp-2 text-[13px] font-medium text-foreground [overflow-wrap:anywhere]">
                           {row.title}
                         </div>
                         <div className="truncate font-mono text-xs text-muted-foreground max-[640px]:hidden">
@@ -2553,7 +2567,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                     )}
                   </Td>
                   <Td
-                    className="pr-6 text-right whitespace-nowrap max-[640px]:hidden"
+                    className="text-right whitespace-nowrap max-[640px]:hidden last:pr-4 min-[860px]:last:pr-6"
                     onClick={(e) => e.stopPropagation()}
                   >
                     {b(
@@ -2576,7 +2590,6 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
 
     return (
       <PageShell>
-        {section === "faq" && <KnowledgeModeBar active="faq" variant="strip" />}
         <PageHeader
           icon={H.ic(sectionIcon, 16)}
           title={title}
@@ -2632,12 +2645,13 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               {b("手动刷新", () => refreshAll())}
             </div>
           )}
-        {section === "jobs" && !initialLoading && jobs.length > 0 && (
+        {section === "jobs" && jobs.length > 0 && (
           <PageToolbar
             left={
               <span className="tabular-nums text-text-secondary">
-                {sourceStats.ready} 份就绪资料 · {pages.length} 篇文档
-                {pendingCompile.needed && (
+                {sourcesLoading ? "—" : sourceStats.ready} 份就绪资料 ·{" "}
+                {pagesLoading ? "—" : pages.length} 篇文档
+                {!sourcesLoading && !pagesLoading && pendingCompile.needed && (
                   <span className="ml-3 font-medium text-warn">
                     {pendingCompile.n} 份待编译
                   </span>
@@ -2653,71 +2667,87 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
             }
           />
         )}
-        <ScrollArea className="min-h-0 flex-1 bg-surface">
-          <div className="flex w-full flex-col">
-            {p.jobId && !jobsQuery.isPending && (
-              <div
-                className={cn(
-                  C.ban,
-                  "border-accent-border bg-accent text-accent-foreground",
-                )}
-              >
-                <span className="min-w-0 truncate">
-                  {selectedJob ? "任务详情" : "未找到关联任务"} · {p.jobId}
-                </span>
-                {b("返回全部任务", goJobs)}
-              </div>
-            )}
-            {pipelineCard}
-            {!p.jobId && historyPanel}
-            {section === "jobs" &&
-              !p.jobId &&
-              !jobs.length &&
-              (initialLoading ? (
-                <PageLoading label="正在加载编译任务" />
-              ) : (
-                <PageState
-                  className="min-h-72"
-                  icon={H.ic(L.Hammer, 21)}
-                  title="暂无编译任务记录"
-                  description={
-                    sourceStats.ready
-                      ? `已有 ${sourceStats.ready} 份就绪资料。通过 CLI 或 MCP 触发编译后，可在此实时追踪流水线进度与错误诊断。`
-                      : "通过 CLI 或 MCP 接入外部资料并触发编译后，可在此查看流水线阶段与历史记录。"
-                  }
+        {section === "exchange" ? (
+          <PageSettingBody className="max-w-[960px] gap-0 px-4 py-6 min-[860px]:px-6">
+            {p.children}
+            <KbOkfMigrationPanel
+              config={config}
+              kbId={kb.id}
+              canPreview={canUpdateKb}
+              onNavigateWiki={(path) => goWiki(path, false)}
+              onNotify={onNotify}
+            />
+            <KbPatternFederationPanel
+              config={config}
+              kbId={kb.id}
+              pages={pages}
+              kbs={p.kbs ?? []}
+              canPreviewPull={canUpdateKb}
+              onNotify={onNotify}
+            />
+          </PageSettingBody>
+        ) : (
+          <ScrollArea className="min-h-0 flex-1 bg-surface">
+            <div className="flex w-full flex-col">
+              {p.jobId && !jobsQuery.isPending && (
+                <div
+                  className={cn(
+                    C.ban,
+                    "border-accent-border bg-accent text-accent-foreground",
+                  )}
                 >
-                  <div className="flex w-full flex-col items-center gap-3">
-                    {cliHint(
+                  <span className="min-w-0 truncate">
+                    {selectedJob ? "任务详情" : "未找到关联任务"} · {p.jobId}
+                  </span>
+                  {b("返回全部任务", goJobs)}
+                </div>
+              )}
+              {pipelineCard}
+              {!p.jobId && historyPanel}
+              {section === "jobs" &&
+                !p.jobId &&
+                !jobs.length &&
+                (initialLoading ? (
+                  <PageLoading label="正在加载编译任务" />
+                ) : (
+                  <PageState
+                    className="min-h-72"
+                    icon={H.ic(L.Hammer, 21)}
+                    title="暂无编译任务记录"
+                    description={
                       sourceStats.ready
-                        ? `okfkb compile --kb ${kb.id} --wait`
-                        : `okfkb sync provision github --kb ${kb.id} --repo-url <repo> --wait`,
-                      sourceStats.ready
-                        ? "kb_compile"
-                        : "kb_sync_provision / kb_compile",
-                    )}
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      {canReadSync &&
-                        b(
-                          "查看同步连接",
-                          () => onNavigateSection("sync"),
+                        ? `已有 ${sourceStats.ready} 份就绪资料。通过 CLI 或 MCP 触发编译后，可在此实时追踪流水线进度与错误诊断。`
+                        : "通过 CLI 或 MCP 接入外部资料并触发编译后，可在此查看流水线阶段与历史记录。"
+                    }
+                  >
+                    <div className="flex w-full flex-col items-center gap-3">
+                      {cliHint(
+                        sourceStats.ready
+                          ? `okfkb compile --kb ${kb.id} --wait`
+                          : `okfkb sync provision github --kb ${kb.id} --repo-url <repo> --wait`,
+                        sourceStats.ready
+                          ? "kb_compile"
+                          : "kb_sync_provision / kb_compile",
+                      )}
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        {canReadSync &&
+                          b(
+                            "查看同步连接",
+                            () => onNavigateSection("sync"),
+                            "outline",
+                            "sm",
+                          )}
+                        {b(
+                          "查看原始资料",
+                          () => onNavigateSection("sources"),
                           "outline",
                           "sm",
                         )}
-                      {b(
-                        "查看原始资料",
-                        () => onNavigateSection("sources"),
-                        "outline",
-                        "sm",
-                      )}
+                      </div>
                     </div>
-                  </div>
-                </PageState>
-              ))}
-            {section === "review" && (
-              <>
-                <p className="m-0 border-b border-border bg-surface-subtle px-6 py-3 text-[13px] leading-5 text-text-secondary max-[860px]:px-4">
-                  核对文档差异后可应用或驳回提案。用「事实纠偏」查找过时表述，批量生成提案。
-                </p>
+                  </PageState>
+                ))}
+              {section === "review" && (
                 <KbProposalQueue
                   {...qBase}
                   canWritePages={canGovern}
@@ -2738,90 +2768,70 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                     );
                   }}
                 />
-              </>
-            )}
-            {section === "quality" && !!pages.length && (
-              <KbLintHealth
-                {...qBase}
-                refreshSignal={s.sig.lint}
-                pageTitleMap={titleMap}
-                onNavigateWiki={(path) => goWiki(path, false)}
-              />
-            )}
-            {section === "exchange" && (
-              <>
-                {p.children}
-                <KbOkfMigrationPanel
-                  config={config}
-                  kbId={kb.id}
-                  canPreview={canUpdateKb}
+              )}
+              {section === "quality" && !!pages.length && (
+                <KbLintHealth
+                  {...qBase}
+                  refreshSignal={s.sig.lint}
+                  pageTitleMap={titleMap}
                   onNavigateWiki={(path) => goWiki(path, false)}
-                  onNotify={onNotify}
                 />
-                <KbPatternFederationPanel
-                  config={config}
-                  kbId={kb.id}
-                  pages={pages}
-                  kbs={p.kbs ?? []}
-                  canPreviewPull={canUpdateKb}
-                  onNotify={onNotify}
+              )}
+              {section === "feedback" && (
+                <KbFeedbackQueue
+                  {...qBase}
+                  canGovern={canGovern}
+                  refreshSignal={s.sig.feedback}
+                  pageTitleMap={titleMap}
+                  highlightFeedbackId={p.highlightFeedbackId}
+                  onNavigateWiki={goWiki}
+                  onFeedbackUpdated={onBadgesChanged}
+                  onFaqCreated={() => onNavigateSection("faq")}
+                  onKbAccessDenied={onKbAccessDenied}
                 />
-              </>
-            )}
-            {section === "feedback" && (
-              <KbFeedbackQueue
-                {...qBase}
-                canGovern={canGovern}
-                refreshSignal={s.sig.feedback}
-                pageTitleMap={titleMap}
-                highlightFeedbackId={p.highlightFeedbackId}
-                onNavigateWiki={goWiki}
-                onFeedbackUpdated={onBadgesChanged}
-                onFaqCreated={() => onNavigateSection("faq")}
-                onKbAccessDenied={onKbAccessDenied}
-              />
-            )}
-            {section === "faq" && (
-              <KbFaqManager
-                {...qBase}
-                canWritePages={canGovern}
-                refreshSignal={s.sig.faq}
-                onNavigateWiki={(path) => goWiki(path, false)}
-                onKbAccessDenied={onKbAccessDenied}
-              />
-            )}
-            {section === "quality" && !pages.length && healthBody}
-            {section === "quality" && !!pages.length && (
-              <>
-                {issuesPanel}
-                <section className="flex flex-col">
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface px-6 py-3 max-[860px]:px-4">
-                    <div className="flex items-center gap-2.5">
-                      <h2 className="m-0 text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">
-                        文档核验
-                      </h2>
-                      <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
-                        {healthRows.length} 篇文档 ·{" "}
-                        {healthRows.reduce((sum, r) => sum + r.claimCount, 0)}{" "}
-                        条依据
-                      </span>
+              )}
+              {section === "faq" && (
+                <KbFaqManager
+                  {...qBase}
+                  canWritePages={canGovern}
+                  refreshSignal={s.sig.faq}
+                  onNavigateWiki={(path) => goWiki(path, false)}
+                  onKbAccessDenied={onKbAccessDenied}
+                />
+              )}
+              {section === "quality" && !pages.length && healthBody}
+              {section === "quality" && !!pages.length && (
+                <>
+                  {issuesPanel}
+                  <section className="flex flex-col">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle bg-surface px-4 py-3 min-[860px]:px-6">
+                      <div className="flex items-center gap-2.5">
+                        <h2 className="m-0 text-[15px] font-semibold tracking-normal text-foreground">
+                          文档核验
+                        </h2>
+                        <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
+                          {healthRows.length} 篇文档 ·{" "}
+                          {healthRows.reduce((sum, r) => sum + r.claimCount, 0)}{" "}
+                          条依据
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {sel(
+                          healthOpts,
+                          s.health,
+                          (health) => set({ health }),
+                          "按状态筛选文档",
+                          "h-7 w-[136px] bg-surface text-[12.5px]",
+                        )}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      {sel(
-                        healthOpts,
-                        s.health,
-                        (health) => set({ health }),
-                        "按状态筛选文档",
-                        "h-7 w-[136px] bg-surface text-[12.5px]",
-                      )}
-                    </div>
-                  </div>
-                  {healthBody}
-                </section>
-              </>
-            )}
-          </div>
-        </ScrollArea>
+                    {healthBody}
+                  </section>
+                </>
+              )}
+            </div>
+          </ScrollArea>
+        )}
 
         {section === "review" && (
           <KbFactSweepDialog
@@ -3019,7 +3029,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
         ) : (
           <Tbl.Table className="table-fixed">
             {tHeads([
-              ["资料名称", "pl-6 max-[640px]:pl-4"],
+              ["资料名称", "first:pl-4 min-[860px]:first:pl-6"],
               ["来源渠道", "w-[104px] whitespace-nowrap max-[760px]:hidden"],
               ["原文规模", "w-[108px] whitespace-nowrap max-[1130px]:hidden"],
               ["OKF 文档", "w-[100px] whitespace-nowrap max-[900px]:hidden"],
@@ -3027,7 +3037,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               ["最近更新", "w-[112px] whitespace-nowrap max-[760px]:hidden"],
               [
                 "操作",
-                "w-[56px] pr-6 text-right whitespace-nowrap max-[640px]:w-[48px] max-[640px]:pr-4",
+                "w-[56px] text-right whitespace-nowrap max-[640px]:w-[48px] last:pr-4 min-[860px]:last:pr-6",
               ],
             ])}
             <Tbl.TableBody>
@@ -3049,10 +3059,10 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                     className={cn(
                       "group h-[52px]",
                       C.row,
-                      "hover:bg-surface-subtle",
+                      "hover:bg-surface-hover",
                     )}
                   >
-                    <Td className="min-w-0 pl-6 max-[640px]:pl-4">
+                    <Td className="min-w-0 first:pl-4 min-[860px]:first:pl-6">
                       <div className="flex min-w-0 items-center gap-3">
                         <span
                           className={cn(
@@ -3065,7 +3075,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                           {fmt.label}
                         </span>
                         <div className="min-w-0">
-                          <div className="truncate text-[13.5px] font-medium text-foreground">
+                          <div className="truncate text-[13px] font-medium text-foreground">
                             {src.name}
                           </div>
                           {sub && sub !== src.name && (
@@ -3123,7 +3133,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                       {Md.formatRelativeTime(src.lastSyncedAt ?? src.updatedAt)}
                     </Td>
                     <Td
-                      className="pr-6 text-right text-muted-foreground max-[640px]:pr-4"
+                      className="text-right text-muted-foreground last:pr-4 min-[860px]:last:pr-6"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <Button
@@ -3142,9 +3152,9 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                 <Tbl.TableRow
                   key={file.path}
                   {...rowNav(() => set({ drawerRaw: file.path }))}
-                  className={cn(C.row, "h-[52px] hover:bg-surface-subtle")}
+                  className={cn(C.row, "h-[52px] hover:bg-surface-hover")}
                 >
-                  <Td className="min-w-0 pl-6 max-[640px]:pl-4">
+                  <Td className="min-w-0 first:pl-4 min-[860px]:first:pl-6">
                     <div className="flex min-w-0 items-center gap-3">
                       <span
                         className={cn(
@@ -3155,7 +3165,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                         MD
                       </span>
                       <div className="min-w-0">
-                        <div className="truncate text-[13.5px] font-medium text-foreground">
+                        <div className="truncate text-[13px] font-medium text-foreground">
                           {file.title}
                         </div>
                         <div className="truncate font-mono text-xs text-muted-foreground">
@@ -3178,7 +3188,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                     —
                   </Td>
                   <Td
-                    className="pr-6 text-right text-muted-foreground max-[640px]:pr-4"
+                    className="text-right text-muted-foreground last:pr-4 min-[860px]:last:pr-6"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <Button

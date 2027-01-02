@@ -30,7 +30,7 @@ export const Command = ({
   <UiCommand
     loop={loop}
     className={cn(
-      "flex h-full w-full flex-col overflow-hidden rounded-[10px] bg-surface text-foreground",
+      "flex h-full w-full flex-col overflow-hidden rounded-[12px] bg-surface text-foreground",
       className,
     )}
     {...props}
@@ -51,7 +51,7 @@ export const CommandInput = ({
     />
     <UiCommandInput
       className={cn(
-        "flex h-10 w-full rounded-[6px] bg-transparent py-3 text-sm text-foreground outline-hidden placeholder:text-[var(--text-placeholder)] disabled:cursor-not-allowed disabled:opacity-50",
+        "flex h-10 w-full rounded-[8px] bg-transparent py-3 text-sm text-foreground outline-hidden placeholder:text-[var(--text-placeholder)] disabled:cursor-not-allowed disabled:opacity-50",
         className,
       )}
       {...props}
@@ -129,7 +129,7 @@ export const CommandItem = ({
 }: P<typeof UiCommandItem>) => (
   <UiCommandItem
     className={cn(
-      "relative flex cursor-default items-center gap-2 rounded-[6px] px-2 py-1.5 text-sm text-foreground outline-hidden select-none data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-surface-hover data-highlighted:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
+      "relative flex cursor-default items-center gap-2 rounded-[8px] px-2 py-1.5 text-sm text-foreground outline-hidden select-none transition-colors duration-[120ms] ease-[var(--ease-out)] data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-surface-hover data-highlighted:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
       className,
     )}
     {...props}

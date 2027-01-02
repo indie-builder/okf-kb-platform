@@ -28,7 +28,7 @@ export const DialogBackdrop = ({
       "fixed inset-0 z-40 bg-[var(--overlay-scrim)]",
       instant
         ? "transition-none duration-0"
-        : "transition-opacity duration-[200ms] ease-[var(--ease-out)] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[150ms] motion-reduce:duration-[120ms]",
+        : "transition-opacity duration-[220ms] ease-[var(--ease-out)] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[160ms] motion-reduce:duration-[120ms]",
       className,
     )}
     {...props}
@@ -43,10 +43,10 @@ export const DialogContent = ({
   <UiDialogContent
     data-instant={instant ? "" : undefined}
     className={cn(
-      "fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto overscroll-contain rounded-[12px] border border-border bg-surface p-6 text-foreground shadow-[var(--shadow-popover)] outline-none max-[520px]:p-4",
+      "fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto overscroll-contain rounded-[14px] border border-border bg-surface p-6 text-foreground shadow-[var(--shadow-popover)] outline-none max-[520px]:p-4",
       instant
         ? "transition-none duration-0"
-        : "transition-[transform,scale,opacity] duration-[200ms] ease-[var(--ease-out)] data-starting-style:scale-[0.95] data-starting-style:opacity-0 data-ending-style:scale-[0.95] data-ending-style:opacity-0 data-ending-style:duration-[150ms] motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100",
+        : "transition-[transform,scale,opacity] duration-[220ms] ease-[var(--ease-out)] data-starting-style:scale-[0.96] data-starting-style:opacity-0 data-ending-style:scale-[0.96] data-ending-style:opacity-0 data-ending-style:duration-[160ms] motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100",
       className,
     )}
     {...props}
@@ -59,7 +59,7 @@ export const DialogTitle = ({
 }: P<typeof UiDialogTitle>) => (
   <UiDialogTitle
     className={cn(
-      "m-0 text-base font-semibold tracking-[-0.015em] text-foreground",
+      "m-0 text-base font-semibold tracking-normal text-foreground",
       className,
     )}
     {...props}

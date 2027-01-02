@@ -77,8 +77,9 @@ function PasswordInput({
   return (
     <InputGroup
       className={cn(
+        "h-10 rounded-[9px] px-3",
         invalid &&
-          "border-err-border focus-within:border-err-border focus-within:shadow-[inset_0_0_0_1px_#D92D20]",
+          "border-err-border focus-within:border-err-border focus-within:shadow-[inset_0_0_0_1px_var(--err)]",
       )}
     >
       <Input
@@ -96,7 +97,7 @@ function PasswordInput({
         type="button"
         variant="ghost"
         size="icon-sm"
-        className="-mr-1 size-6 text-muted-foreground hover:text-foreground"
+        className="-mr-1 size-7 rounded-[6px] text-muted-foreground hover:text-foreground"
         aria-label={visible ? "隐藏密码" : "显示密码"}
         onClick={() => setVisible((prev) => !prev)}
       >
@@ -126,20 +127,20 @@ function AuthCardShell({
   children,
 }: AuthCardShellProps) {
   return (
-    <div className="flex h-full w-full flex-col items-center justify-center-safe overflow-y-auto bg-surface-subtle bg-[radial-gradient(60%_40%_at_50%_0%,rgba(55,130,255,0.08),transparent_70%)] px-4 py-8 max-[520px]:bg-surface max-[520px]:bg-none max-[520px]:px-5">
-      <div className="w-full max-w-[432px] shrink-0 rounded-[12px] border border-border bg-surface p-9 shadow-[0_8px_28px_-10px_rgba(15,15,16,0.08)] max-[520px]:rounded-none max-[520px]:border-0 max-[520px]:p-0 max-[520px]:shadow-none">
-        <div className="mb-7 flex flex-col items-start gap-7">
+    <div className="flex h-full w-full flex-col items-center justify-center-safe overflow-y-auto bg-background bg-[radial-gradient(68%_46%_at_50%_0%,rgba(37,99,235,0.065),transparent_72%),radial-gradient(46%_34%_at_86%_96%,rgba(15,23,42,0.025),transparent_70%)] px-4 py-10 max-[520px]:bg-surface max-[520px]:bg-none max-[520px]:px-6 max-[520px]:py-8">
+      <div className="w-full max-w-[440px] shrink-0 rounded-[16px] bg-surface p-10 shadow-[var(--shadow-canvas)] max-[520px]:rounded-none max-[520px]:bg-transparent max-[520px]:p-0 max-[520px]:shadow-none">
+        <div className="mb-8 flex flex-col items-start gap-7">
           <div className="flex items-center gap-2.5">
-            <BrandEmblem size={32} />
-            <span className="text-[17px] font-semibold tracking-[-0.02em] text-foreground">
+            <BrandEmblem size={30} />
+            <span className="text-[16px] font-semibold tracking-[-0.02em] text-foreground">
               OKF-KB
             </span>
           </div>
           <div>
-            <h1 className="m-0 text-[20px] font-semibold tracking-[-0.025em] text-foreground">
+            <h1 className="m-0 text-[22px] font-semibold leading-snug tracking-normal text-foreground">
               {title}
             </h1>
-            <p className="m-0 mt-1.5 text-[13.5px] leading-relaxed text-muted-foreground">
+            <p className="m-0 mt-1.5 text-[13.5px] leading-[1.6] text-muted-foreground">
               {description}
             </p>
           </div>
@@ -148,7 +149,7 @@ function AuthCardShell({
         {error && (
           <div
             role="alert"
-            className="mb-4 flex items-start gap-2 rounded-[8px] border border-err-border bg-err-bg px-3.5 py-2.5 text-[13px] text-err"
+            className="mb-5 flex items-start gap-2.5 rounded-[10px] border border-err-border bg-err-bg px-3.5 py-2.5 text-[13px] leading-snug text-err"
           >
             <AlertCircle
               size={15}
@@ -162,7 +163,7 @@ function AuthCardShell({
         {children}
 
         {footer && (
-          <div className="mt-6 border-t border-border-subtle pt-4 text-center text-[13px] text-muted-foreground">
+          <div className="mt-7 border-t border-border-subtle pt-5 text-center text-[13px] text-muted-foreground">
             {footer}
           </div>
         )}
@@ -222,10 +223,11 @@ export function SetupView({ config, onSuccess }: SetupViewProps) {
       description="首次启动需创建平台管理员账号与默认工作区，完成后即可登录使用。"
       error={error}
     >
-      <form className="flex flex-col gap-3.5" onSubmit={handleSubmit}>
+      <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
         <Field name="setupName">
           <FieldLabel>管理员姓名</FieldLabel>
           <Input
+            className="h-10 rounded-[9px]"
             value={name}
             onValueChange={setName}
             placeholder="例如：平台管理员"
@@ -237,6 +239,7 @@ export function SetupView({ config, onSuccess }: SetupViewProps) {
         <Field name="setupEmail">
           <FieldLabel>管理员邮箱</FieldLabel>
           <Input
+            className="h-10 rounded-[9px]"
             type="email"
             value={email}
             onValueChange={setEmail}
@@ -287,6 +290,7 @@ export function SetupView({ config, onSuccess }: SetupViewProps) {
         <Field name="setupWorkspaceName">
           <FieldLabel>初始工作区名称（可选）</FieldLabel>
           <Input
+            className="h-10 rounded-[9px]"
             value={workspaceName}
             onValueChange={setWorkspaceName}
             placeholder="默认工作区"
@@ -295,7 +299,7 @@ export function SetupView({ config, onSuccess }: SetupViewProps) {
 
         <Button
           type="submit"
-          className="mt-1 h-10 w-full text-sm"
+          className="mt-1.5 h-10 w-full rounded-[9px] text-[13.5px]"
           disabled={submitting}
         >
           {submitting ? (
@@ -387,10 +391,11 @@ export function LoginView({
         )
       }
     >
-      <form className="flex flex-col gap-3.5" onSubmit={handleSubmit}>
+      <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
         <Field name="loginEmail">
           <FieldLabel>邮箱地址</FieldLabel>
           <Input
+            className="h-10 rounded-[9px]"
             type="email"
             value={email}
             onValueChange={setEmail}
@@ -413,7 +418,7 @@ export function LoginView({
 
         <Button
           type="submit"
-          className="mt-1 h-10 w-full text-sm"
+          className="mt-1.5 h-10 w-full rounded-[9px] text-[13.5px]"
           disabled={submitting}
         >
           {submitting ? (
@@ -515,10 +520,11 @@ export function RegisterView({
         </div>
       }
     >
-      <form className="flex flex-col gap-3.5" onSubmit={handleSubmit}>
+      <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
         <Field name="registerName">
           <FieldLabel>显示名称</FieldLabel>
           <Input
+            className="h-10 rounded-[9px]"
             value={name}
             onValueChange={setName}
             placeholder="例如：张工"
@@ -530,6 +536,7 @@ export function RegisterView({
         <Field name="registerEmail">
           <FieldLabel>邮箱地址</FieldLabel>
           <Input
+            className="h-10 rounded-[9px]"
             type="email"
             value={email}
             onValueChange={setEmail}
@@ -579,7 +586,7 @@ export function RegisterView({
 
         <Button
           type="submit"
-          className="mt-1 h-10 w-full text-sm"
+          className="mt-1.5 h-10 w-full rounded-[9px] text-[13.5px]"
           disabled={submitting}
         >
           {submitting ? (
@@ -715,22 +722,22 @@ export function InviteAcceptView({
         title="正在验证邀请链接"
         description="请稍候，正在核验您的工作区邀请信息..."
       >
-        <div className="flex flex-col gap-4">
-          <div className="divide-y divide-border-subtle border-y border-border-subtle">
-            <div className="flex items-center justify-between py-2.5">
+        <div className="flex flex-col gap-5">
+          <div className="divide-y divide-border-subtle rounded-[12px] bg-surface-subtle/70 px-4 py-0.5 ring-1 ring-inset ring-border-subtle">
+            <div className="flex items-center justify-between py-3">
               <Skeleton className="h-3.5 w-16" />
               <Skeleton className="h-3.5 w-36" />
             </div>
-            <div className="flex items-center justify-between py-2.5">
+            <div className="flex items-center justify-between py-3">
               <Skeleton className="h-3.5 w-16" />
-              <Skeleton className="h-5 w-14 rounded-full" />
+              <Skeleton className="h-5 w-14 rounded-[6px]" />
             </div>
-            <div className="flex items-center justify-between py-2.5">
+            <div className="flex items-center justify-between py-3">
               <Skeleton className="h-3.5 w-12" />
               <Skeleton className="h-3.5 w-24" />
             </div>
           </div>
-          <Skeleton className="h-9 w-full rounded-[8px]" />
+          <Skeleton className="h-10 w-full rounded-[9px]" />
         </div>
       </AuthCardShell>
     );
@@ -772,8 +779,8 @@ export function InviteAcceptView({
         </Button>
       }
     >
-      <div className="mb-5 divide-y divide-border-subtle border-y border-border-subtle text-[12.5px]">
-        <div className="flex items-center justify-between gap-2 py-2.5">
+      <div className="mb-6 divide-y divide-border-subtle rounded-[12px] bg-surface-subtle/70 px-4 py-0.5 text-[12.5px] ring-1 ring-inset ring-border-subtle">
+        <div className="flex items-center justify-between gap-2 py-3">
           <span className="shrink-0 text-muted-foreground">受邀邮箱</span>
           <span className="inline-flex min-w-0 items-center gap-1.5 font-mono font-medium text-foreground">
             <Mail
@@ -786,13 +793,13 @@ export function InviteAcceptView({
             </span>
           </span>
         </div>
-        <div className="flex items-center justify-between gap-2 py-2.5">
+        <div className="flex items-center justify-between gap-2 py-3">
           <span className="text-muted-foreground">授予角色</span>
           <Badge variant="secondary">
             {INVITATION_ROLE_LABELS[preview.role] ?? preview.role}
           </Badge>
         </div>
-        <div className="flex items-center justify-between gap-2 py-2.5">
+        <div className="flex items-center justify-between gap-2 py-3">
           <span className="text-muted-foreground">有效期</span>
           <span
             className={cn(
@@ -842,7 +849,7 @@ export function InviteAcceptView({
         )}
       </div>
 
-      <form className="flex flex-col gap-3.5" onSubmit={handleSubmit}>
+      <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
         {preview.userExists ? (
           authenticated && user ? (
             <p className="m-0 text-[12.5px] leading-relaxed text-muted-foreground">
@@ -865,6 +872,7 @@ export function InviteAcceptView({
             <Field name="inviteName">
               <FieldLabel>显示名称</FieldLabel>
               <Input
+                className="h-10 rounded-[9px]"
                 value={name}
                 onValueChange={setName}
                 placeholder="例如：李工"
@@ -915,7 +923,7 @@ export function InviteAcceptView({
 
         <Button
           type="submit"
-          className="mt-1 h-10 w-full text-sm"
+          className="mt-1.5 h-10 w-full rounded-[9px] text-[13.5px]"
           disabled={submitting || expiry.expired}
         >
           {submitting ? (
