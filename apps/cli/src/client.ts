@@ -6,6 +6,9 @@ import {
   extractTraceIdFromStandardHeaders,
   normalizeBaseUrl,
   serializePaginationQuery,
+  type HealthCheckStatus,
+  type HealthReadyResponse as SharedHealthReadyResponse,
+  type HealthResponse,
   type PaginationQueryInput,
 } from "@okf-kb/shared/client";
 import {
@@ -72,23 +75,8 @@ type CliRpcContext = {
 
 const enc = encodeURIComponent;
 
-export type HealthResponse = {
-  status: string;
-  runtime?: string;
-  storageMode?: "postgres";
-  version?: string;
-};
-export type HealthCheckStatus = S.HealthCheckStatus & {
-  backend?: string;
-  bucket?: string;
-  endpoint?: string;
-};
-export type HealthReadyResponse = {
-  status: "ok" | "degraded";
-  runtime?: string;
-  role?: "all" | "api" | "worker";
-  storageMode?: "postgres";
-  version?: string;
+export type { HealthCheckStatus, HealthResponse };
+export type HealthReadyResponse = Omit<SharedHealthReadyResponse, "checks"> & {
   checks: Record<"database" | "redis" | "docreader", HealthCheckStatus> & {
     objectStore?: HealthCheckStatus;
   };

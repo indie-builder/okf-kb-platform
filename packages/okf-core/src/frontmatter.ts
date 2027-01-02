@@ -1,3 +1,4 @@
+import { type FrontmatterIssue, isRawPath } from "@okf-kb/shared/markdown";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -34,7 +35,7 @@ const ISO_DT =
   /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|[+-](\d{2}):(\d{2}))$/u;
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/u;
 const FM_BLOCK =
-  /^\ufeff?---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/u;
+  /^\ufeff?---[ \t]*\r?\n(?:---[ \t]*(?:\r?\n|$)|([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$))/u;
 const BLOCK_SCALAR_HDR = /^[|>](?:[-+][1-9]?|[1-9][-+]*|[0-9]*)$/u;
 const HUMAN_ID_RE = /^[A-Za-z0-9._@-]+$/u;
 const CTRL_CHAR_RE =
@@ -60,7 +61,7 @@ const TS_DESC =
 const INDEX_FILE = "index.md";
 const RESERVED_BUNDLE = new Set([INDEX_FILE, "log.md"]);
 const EXCLUDED = new Set([INDEX_FILE, "log.md", "instructions.md"]);
-export const isRawPath = (p: string) => /^\/?raw\//iu.test(p);
+export { isRawPath };
 const hasInvalidConceptPath = (p: string): boolean => {
   if (!p || p.includes("\0") || p.startsWith("\\")) return true;
   const norm = p.replaceAll("\\", "/");
@@ -519,7 +520,7 @@ export const parseFrontmatterBlock = (
   }
 };
 type Derived = { title: string; type: string };
-export type FrontmatterIssue = { code: string; line?: number; message: string };
+export type { FrontmatterIssue };
 export type FrontmatterValidation =
   { valid: true } | { valid: false; issues: FrontmatterIssue[] };
 export type FrontmatterRepair = { changed: boolean; content: string };

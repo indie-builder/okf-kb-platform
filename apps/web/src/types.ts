@@ -1,4 +1,5 @@
 import type * as S from "@okf-kb/shared";
+import type { FrontmatterIssue } from "@okf-kb/shared/markdown";
 
 export type * from "@okf-kb/shared";
 export type {
@@ -12,6 +13,9 @@ export type {
   FactSweepInput,
   FactSweepPlannedEdit,
   FactSweepResponse,
+  HealthCheckStatus,
+  HealthReadyResponse,
+  HealthResponse,
   InvitationPreviewResponse,
   KbReindexResult,
   LoginResponse,
@@ -21,6 +25,12 @@ export type {
   SetupResponse,
   WorkspaceDetailResponse,
 } from "@okf-kb/shared/client";
+export type {
+  FrontmatterIssue,
+  WikiEdge,
+  WikiGraph,
+  WikiNode,
+} from "@okf-kb/shared/markdown";
 
 export type ListLedgersQuery = S.PaginationQuery & {
   taskKey?: string;
@@ -43,40 +53,6 @@ export interface KbProposalListResponse {
   items: S.KbProposal[];
   pagination?: PaginationMeta;
   openCount?: number;
-}
-
-export interface WikiNode {
-  id: string;
-  title: string;
-  type: string;
-  description: string;
-  tags: string[];
-  aliases?: string[];
-  trustTier?: S.OkfTrustTier;
-  isStale?: boolean;
-  body: string;
-  size: number;
-  links: string[];
-  backlinks: string[];
-}
-
-export interface WikiEdge {
-  source: string;
-  target: string;
-}
-
-export interface WikiGraph {
-  root: string;
-  generatedAt: string;
-  types: string[];
-  nodes: WikiNode[];
-  edges: WikiEdge[];
-}
-
-export interface FrontmatterIssue {
-  code: string;
-  line?: number;
-  message: string;
 }
 
 export interface OkfValidationResult {
@@ -137,37 +113,6 @@ export interface SourceChunkListResponse {
 export interface KbClaimsResponse {
   pages: Record<string, S.PageClaims> | KbClaimsPageEntry[];
   issues: S.GroundingIssue[];
-}
-
-export interface HealthResponse {
-  status: string;
-  runtime?: string;
-  storageMode?: "postgres";
-  version?: string;
-}
-
-export interface HealthCheckStatus {
-  ok: boolean;
-  configured?: boolean;
-  latencyMs?: number;
-  url?: string;
-  backend?: string;
-  bucket?: string;
-  detail?: string;
-}
-
-export interface HealthReadyResponse {
-  status: "ok" | "degraded";
-  runtime?: string;
-  role?: "all" | "api" | "worker";
-  storageMode?: "postgres";
-  version?: string;
-  checks?: {
-    database?: HealthCheckStatus;
-    redis?: HealthCheckStatus;
-    docreader?: HealthCheckStatus;
-    objectStore?: HealthCheckStatus;
-  };
 }
 
 export interface ApiConfig {

@@ -2,7 +2,31 @@ import type {
   InferContractRouterInputs,
   InferContractRouterOutputs,
 } from "@orpc/contract";
+import type { HealthCheckStatus, ServerRole, StorageMode } from "./common.js";
 import type { ClientContract } from "./contract/index.js";
+
+export type { HealthCheckStatus };
+
+export interface HealthResponse {
+  status: string;
+  runtime?: string;
+  storageMode?: StorageMode;
+  version?: string;
+}
+
+export interface HealthReadyResponse {
+  status: "ok" | "degraded";
+  runtime?: string;
+  role?: ServerRole;
+  storageMode?: StorageMode;
+  version?: string;
+  checks?: {
+    database?: HealthCheckStatus;
+    redis?: HealthCheckStatus;
+    docreader?: HealthCheckStatus;
+    objectStore?: HealthCheckStatus;
+  };
+}
 
 export type WireHeaderMap = Readonly<
   Record<string, string | readonly string[] | undefined>

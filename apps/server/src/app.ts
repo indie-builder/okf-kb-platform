@@ -1,3 +1,4 @@
+import type { HealthCheckStatus } from "@okf-kb/shared/client";
 import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -58,14 +59,6 @@ import {
 } from "./services/object-store.js";
 import { StorageManager } from "./services/storage-manager.js";
 import { SyncService } from "./services/sync-service.js";
-
-export interface HealthCheckStatus {
-  ok: boolean;
-  configured?: boolean;
-  latencyMs?: number;
-  url?: string;
-  detail?: string;
-}
 
 export interface ServerRuntime {
   app: Hono<{ Variables: AppVariables }>;

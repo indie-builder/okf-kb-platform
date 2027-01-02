@@ -9,6 +9,7 @@ const WORKSPACE_SRC_MAP: Record<string, string> = {
     "packages/shared/src/contract/index.ts",
   ),
   "@okf-kb/shared/okf": path.join(ROOT, "packages/shared/src/okf.ts"),
+  "@okf-kb/shared/markdown": path.join(ROOT, "packages/shared/src/markdown.ts"),
   "@okf-kb/okf-core": path.join(ROOT, "packages/okf-core/src/index.ts"),
   "@okf-kb/agent-runtime": path.join(
     ROOT,
@@ -2110,49 +2111,62 @@ async function checkClientRoutesSource() {
 
 async function checkSharedClientSource() {
   const errors: string[] = [];
-  const clientPath = "packages/shared/src/client.ts";
-  const clientFile = Bun.file(path.join(ROOT, clientPath));
-  if (!(await clientFile.exists())) {
-    errors.push(`missing ${clientPath}`);
-    return {
-      name: "shared-client-zero-runtime-imports",
-      detail: `${clientPath} missing`,
-      errors,
-    };
-  }
-  const src = await clientFile.text();
+  const targets = [
+    {
+      exportKey: "./client",
+      srcPath: "packages/shared/src/client.ts",
+      distImport: "./dist/client.js",
+      distTypes: "./dist/client.d.ts",
+    },
+    {
+      exportKey: "./markdown",
+      srcPath: "packages/shared/src/markdown.ts",
+      distImport: "./dist/markdown.js",
+      distTypes: "./dist/markdown.d.ts",
+    },
+  ] as const;
   const transpiler = new Bun.Transpiler({ loader: "ts" });
-  const runtimeImports = transpiler.scanImports(src);
-  for (const imp of runtimeImports) {
-    errors.push(
-      `${clientPath}: forbidden runtime import "${imp.path}" (${imp.kind}); only "import type" is allowed`,
-    );
-  }
-  const zodImportMatches = [
-    ...src.matchAll(
-      /(?:from|import|require\s*\()\s*["'](zod(?:\/[^"']*)?)["']/gu,
-    ),
-  ];
-  for (const match of zodImportMatches) {
-    errors.push(`${clientPath}: forbidden zod import "${match[1]}"`);
-  }
   const sharedPkg = (await Bun.file(
     path.join(ROOT, "packages/shared/package.json"),
   ).json()) as {
     exports?: Record<string, { types?: string; import?: string } | undefined>;
   };
-  const clientExport = sharedPkg.exports?.["./client"];
-  if (
-    clientExport?.import !== "./dist/client.js" ||
-    clientExport?.types !== "./dist/client.d.ts"
-  ) {
-    errors.push(
-      'packages/shared/package.json must export "./client" pointing to ./dist/client.{js,d.ts}',
-    );
+  let totalRuntimeImports = 0;
+  for (const target of targets) {
+    const file = Bun.file(path.join(ROOT, target.srcPath));
+    if (!(await file.exists())) {
+      errors.push(`missing ${target.srcPath}`);
+      continue;
+    }
+    const src = await file.text();
+    const runtimeImports = transpiler.scanImports(src);
+    totalRuntimeImports += runtimeImports.length;
+    for (const imp of runtimeImports) {
+      errors.push(
+        `${target.srcPath}: forbidden runtime import "${imp.path}" (${imp.kind}); only "import type" is allowed`,
+      );
+    }
+    const zodImportMatches = [
+      ...src.matchAll(
+        /(?:from|import|require\s*\()\s*["'](zod(?:\/[^"']*)?)["']/gu,
+      ),
+    ];
+    for (const match of zodImportMatches) {
+      errors.push(`${target.srcPath}: forbidden zod import "${match[1]}"`);
+    }
+    const pkgExport = sharedPkg.exports?.[target.exportKey];
+    if (
+      pkgExport?.import !== target.distImport ||
+      pkgExport?.types !== target.distTypes
+    ) {
+      errors.push(
+        `packages/shared/package.json must export "${target.exportKey}" pointing to ${target.distImport.replace(/\.js$/u, ".{js,d.ts}")}`,
+      );
+    }
   }
   return {
     name: "shared-client-zero-runtime-imports",
-    detail: `${clientPath} has ${runtimeImports.length} runtime imports, 0 zod imports, export verified`,
+    detail: `${targets.map((t) => t.srcPath).join(", ")} have ${totalRuntimeImports} runtime imports, 0 zod imports, exports verified`,
     errors,
   };
 }
@@ -2327,23 +2341,27 @@ async function checkClientRoutesArtifacts() {
     }
   }
 
-  const clientDistPath = "packages/shared/dist/client.js";
-  const clientDistFile = Bun.file(path.join(ROOT, clientDistPath));
-  if (!(await clientDistFile.exists())) {
-    errors.push(
-      `missing built artifact ${clientDistPath} (run bun run build first)`,
-    );
-  } else {
-    const clientDistSrc = await clientDistFile.text();
-    const clientDistImports = new Bun.Transpiler({ loader: "js" }).scanImports(
-      clientDistSrc,
-    );
-    for (const imp of clientDistImports) {
+  for (const distPath of [
+    "packages/shared/dist/client.js",
+    "packages/shared/dist/markdown.js",
+  ]) {
+    const distFile = Bun.file(path.join(ROOT, distPath));
+    if (!(await distFile.exists())) {
       errors.push(
-        `${clientDistPath}: forbidden runtime import "${imp.path}" (${imp.kind})`,
+        `missing built artifact ${distPath} (run bun run build first)`,
+      );
+      continue;
+    }
+    const distSrc = await distFile.text();
+    const distImports = new Bun.Transpiler({ loader: "js" }).scanImports(
+      distSrc,
+    );
+    for (const imp of distImports) {
+      errors.push(
+        `${distPath}: forbidden runtime import "${imp.path}" (${imp.kind})`,
       );
     }
-    parts.push(`${clientDistPath} (0 runtime imports)`);
+    parts.push(`${distPath} (0 runtime imports)`);
   }
 
   const indexHtmlFile = Bun.file(path.join(ROOT, "apps/web/dist/index.html"));
@@ -2977,6 +2995,7 @@ const DEAD_EXPORT_WORKSPACE_MAP: Readonly<Record<string, string | null>> = {
   "@okf-kb/shared": "packages/shared/src/index.ts",
   "@okf-kb/shared/okf": "packages/shared/src/okf.ts",
   "@okf-kb/shared/client": "packages/shared/src/client.ts",
+  "@okf-kb/shared/markdown": "packages/shared/src/markdown.ts",
   "@okf-kb/shared/contract": "packages/shared/src/contract/index.ts",
   "@okf-kb/shared/client-routes": null,
   "@okf-kb/okf-core": "packages/okf-core/src/index.ts",

@@ -1,3 +1,16 @@
+import {
+  isRawPath,
+  normalizeWikiPath,
+  stripFrontmatter,
+} from "@okf-kb/shared/markdown";
+
+export {
+  isRawPath,
+  normalizeWikiPath,
+  slugifyHeadingText as slugifyHeading,
+  stripFrontmatter,
+} from "@okf-kb/shared/markdown";
+
 const OKF_TYPES: Record<string, string> = {
   "orientation-guide": "导览指南",
   "attested computation": "可核验计算",
@@ -61,25 +74,6 @@ export function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${Number.parseInt(c.slice(0, 2), 16)}, ${Number.parseInt(c.slice(2, 4), 16)}, ${Number.parseInt(c.slice(4, 6), 16)}, ${alpha})`;
 }
 
-export function stripFrontmatter(md: string): string {
-  const norm = md.replace(/\r\n/g, "\n");
-  if (!norm.startsWith("---\n") && norm !== "---") return norm;
-  const end = norm.indexOf("\n---", 3);
-  if (end === -1) return norm;
-  const after = norm.indexOf("\n", end + 4);
-  return after === -1 ? "" : norm.slice(after + 1).replace(/^\n+/, "");
-}
-
-export const slugifyHeading = (text: string) =>
-  text
-    .toLowerCase()
-    .trim()
-    .replace(/[`*_~[\]()]/g, "")
-    .replace(/[^\p{L}\p{N}\s-]/gu, "")
-    .replace(/\s+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
-
 export const isSafeUrl = (href: string) => {
   const t = href.trim().toLowerCase();
   return Boolean(t && !/^(?:javascript|vbscript|data):/.test(t));
@@ -126,11 +120,6 @@ export function prepareMarkdownBody(
   );
   return out;
 }
-
-export const isRawPath = (path: string) => /^\/?raw\//i.test(path);
-
-export const normalizeWikiPath = (p: string) =>
-  p.replace(/^\/+/, "").replace(/\/+/g, "/");
 
 export function resolveRelativeWikiPath(
   currentPath: string,

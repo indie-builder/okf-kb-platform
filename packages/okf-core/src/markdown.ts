@@ -1,4 +1,12 @@
 import { type KbSearchTrust, publicationState } from "@okf-kb/shared";
+import {
+  type EpistemicRelation,
+  slugifyHeadingText,
+  stripFrontmatter as stripSharedFrontmatter,
+  type WikiEdge,
+  type WikiGraph,
+  type WikiNode,
+} from "@okf-kb/shared/markdown";
 import path from "node:path";
 import { marked, type Token, type Tokens } from "marked";
 import * as FM from "./frontmatter.js";
@@ -39,7 +47,7 @@ const ANCHOR_FILES = new Set([
 ]);
 const BOILER = /^(related (pages|reading|links)|see also|navigation)$/iu;
 const FM_PREFIX =
-  /^\ufeff?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/u;
+  /^\ufeff?---[ \t]*\r?\n(?:---[ \t]*(?:\r?\n|$)|[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$))/u;
 const RES_SWEEP = new Set(["index.md", "log.md", "INSTRUCTIONS.md"]);
 const HIST_DIRS = new Set([
   "raw",
@@ -73,7 +81,7 @@ const IGNORED_BODY_TOKEN_TYPES = new Set([
   "def",
   "checkbox",
 ]);
-export type EpistemicRelation = FmRel | "links_to";
+export type { EpistemicRelation, WikiEdge, WikiGraph, WikiNode };
 export const EPISTEMIC_EDGE_WEIGHTS: Record<EpistemicRelation, number> = {
   supersedes: 0.85,
   contradicts: 0.48,
@@ -102,24 +110,6 @@ export interface WikiMeta {
   status?: string;
   supersededBy?: string;
 }
-export interface WikiNode {
-  id: string;
-  title: string;
-  type: string;
-  description: string;
-  tags: string[];
-  aliases: string[];
-  trustTier: FM.OkfTrustTier;
-  isStale: boolean;
-  staleAfterMs?: number;
-  generatedAt?: string;
-  status?: string;
-  supersededBy?: string;
-  body: string;
-  size: number;
-  links: string[];
-  backlinks: string[];
-}
 export function meetsSearchTrust(node: WikiNode, trust: KbSearchTrust) {
   if (trust === "all") return true;
   return (
@@ -127,18 +117,6 @@ export function meetsSearchTrust(node: WikiNode, trust: KbSearchTrust) {
     publicationState(node) === "current" &&
     (trust === "current" || node.trustTier === "human-reviewed")
   );
-}
-export interface WikiEdge {
-  source: string;
-  target: string;
-  relation?: EpistemicRelation;
-}
-export interface WikiGraph {
-  root: string;
-  generatedAt: string;
-  types: string[];
-  nodes: WikiNode[];
-  edges: WikiEdge[];
 }
 export interface BuildGraphOptions {
   rootName?: string;
@@ -442,7 +420,7 @@ export async function buildGraphFromStorage(
   };
 }
 export const stripFrontmatter = (md: string): string =>
-  FM.splitFrontmatter(md).body.trim();
+  stripSharedFrontmatter(md).trim();
 export const normalizeSearchText = (t: string): string =>
   `${t} ${t
     .replace(/([\p{Ll}\d])([\p{Lu}])/gu, "$1 $2")
@@ -708,11 +686,7 @@ export function extractQueryTerms(q: string, max = 64): string[] {
   const keep = all.filter((t) => !STOP.has(t));
   return keep.length ? keep : all;
 }
-export const slugifyHeadingText = (t: string): string =>
-  t
-    .toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}_\s-]|\p{Variation_Selector}/gu, "")
-    .replace(/ /gu, "-");
+export { slugifyHeadingText };
 const inlineText = (ts: readonly Token[]): string =>
   ts
     .map((t) =>
