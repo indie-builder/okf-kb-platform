@@ -31,7 +31,7 @@ export const AvatarFallback = ({
 }: P<typeof UiAvatarFallback>) => (
   <UiAvatarFallback
     className={cn(
-      "flex size-full items-center justify-center rounded-full bg-secondary text-sm font-medium text-text-secondary group-data-[size=sm]/avatar:text-xs",
+      "flex size-full items-center justify-center rounded-full bg-surface-muted ring-1 ring-border-subtle text-sm font-medium text-text-secondary group-data-[size=sm]/avatar:text-xs",
       className,
     )}
     {...props}

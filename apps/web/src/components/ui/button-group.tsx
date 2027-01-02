@@ -4,7 +4,7 @@ import * as React from "react";
 import { cn } from "@/lib/utils";
 
 const buttonGroupVariants = cva(
-  "flex w-fit items-stretch has-[>[data-slot=button-group]]:gap-2 [&>*]:focus-visible:relative [&>*]:focus-visible:z-10 has-[select[aria-hidden=true]:last-child]:[&>[data-slot=select-trigger]:last-of-type]:rounded-r-[6px] [&>[data-slot=select-trigger]:not([class*='w-'])]:w-fit [&>input]:flex-1",
+  "flex w-fit items-stretch has-[>[data-slot=button-group]]:gap-2 [&>*]:focus-visible:relative [&>*]:focus-visible:z-10 has-[select[aria-hidden=true]:last-child]:[&>[data-slot=select-trigger]:last-of-type]:rounded-r-[8px] [&>[data-slot=select-trigger]:not([class*='w-'])]:w-fit [&>input]:flex-1",
   {
     variants: {
       orientation: {
@@ -46,7 +46,7 @@ export function ButtonGroupText({
       ...props,
       "data-slot": "button-group-text",
       className: cn(
-        "flex items-center gap-2 rounded-[6px] border border-border bg-secondary px-3 text-[13px] font-medium text-text-secondary [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4",
+        "flex items-center gap-2 rounded-[8px] border border-border bg-secondary px-3 text-[13px] font-medium text-text-secondary [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4",
         className,
       ),
       ...(useAsChild ? {} : { children }),

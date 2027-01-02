@@ -14,9 +14,9 @@ export function BrandEmblem({ size = 28 }: { size?: number }) {
 }
 
 const covers = {
-  docs: "text-[#1F5EDB]",
-  code: "text-[#0A7A3E]",
-  hybrid: "text-[#2B59A2]",
+  docs: "text-[var(--brand-blue)]",
+  code: "text-ok",
+  hybrid: "text-primary",
 };
 
 export function LibraryMark({
@@ -30,27 +30,29 @@ export function LibraryMark({
     <svg
       width={size}
       height={size}
-      viewBox="0 0 40 40"
+      viewBox="0 0 36 36"
       fill="none"
       aria-hidden
       className={cn("shrink-0", covers[mode])}
     >
-      <path
-        d="M9 3h21.5A3.5 3.5 0 0 1 34 6.5V35a2 2 0 0 1-2 2H9a5 5 0 0 1-5-5V8a5 5 0 0 1 5-5Z"
-        fill="currentColor"
+      <rect width="36" height="36" rx="9" fill="currentColor" />
+      <rect
+        x="0.5"
+        y="0.5"
+        width="35"
+        height="35"
+        rx="8.5"
+        stroke="white"
+        strokeOpacity="0.14"
       />
-      <path
-        d="M9 3h2v27H9a5 5 0 0 0-5 5V8a5 5 0 0 1 5-5Z"
-        fill="black"
-        opacity=".13"
-      />
-      <path d="M9 29h25v6H9a3 3 0 1 1 0-6Z" fill="white" fillOpacity=".95" />
-      <path
-        d="M10 32h22"
-        stroke="currentColor"
-        strokeOpacity=".32"
-        strokeWidth="1.25"
-        strokeLinecap="round"
+      <rect
+        x="6.5"
+        y="6.5"
+        width="3.25"
+        height="23"
+        rx="1.625"
+        fill="white"
+        fillOpacity="0.28"
       />
       <g
         stroke="white"
@@ -59,11 +61,15 @@ export function LibraryMark({
         strokeWidth="2"
       >
         {mode === "docs" ? (
-          <path d="M16 11h12m-12 5h12m-12 5h7" />
+          <path d="M14 12h13m-13 6h13m-13 6h7.5" />
         ) : mode === "code" ? (
-          <path d="m18 12-4 4 4 4m9-8 4 4-4 4m-3-10-3 12" />
+          <path d="m16.5 13-3.5 5 3.5 5m8.5-10 3.5 5-3.5 5m-3-11.5-2.5 13" />
         ) : (
-          <path d="m22 9-8 4.5 8 4.5 8-4.5L22 9Zm-8 10 8 4.5 8-4.5" />
+          <>
+            <path d="m21 10.5-7 4 7 4 7-4-7-4Z" />
+            <path d="m14 20 7 4 7-4" />
+            <circle cx="21" cy="24" r="1.2" fill="white" stroke="none" />
+          </>
         )}
       </g>
     </svg>

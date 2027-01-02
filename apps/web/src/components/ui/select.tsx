@@ -46,8 +46,8 @@ export const SelectTrigger = ({
 }) => (
   <UiSelectTrigger
     className={cn(
-      "inline-flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] border border-[var(--border-control)] bg-surface px-2.5 text-[13px] font-medium text-foreground outline-none transition-[border-color,background-color,box-shadow] duration-150 hover:border-[var(--border-hover)] focus-visible:border-primary focus-visible:shadow-[inset_0_0_0_1px_var(--ring)] data-open:border-primary data-open:shadow-[inset_0_0_0_1px_var(--ring)] disabled:cursor-not-allowed disabled:opacity-50 [&[data-open]_svg:last-child]:rotate-180",
-      tone === "sidebar" && "shadow-[0_1px_1px_rgba(20,21,23,0.03)]",
+      "inline-flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-[8px] border border-[var(--border-control)] bg-surface px-2.5 text-[13px] font-medium text-foreground outline-none transition-[transform,scale,border-color,background-color,box-shadow] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:border-[var(--border-hover)] focus-visible:border-[var(--ring)] focus-visible:shadow-[inset_0_0_0_1px_var(--ring)] data-open:border-[var(--ring)] data-open:shadow-[inset_0_0_0_1px_var(--ring)] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100 [&[data-open]_svg:last-child]:rotate-180",
+      tone === "sidebar" && "shadow-[0_1px_1px_rgba(15,23,42,0.03)]",
       className,
     )}
     {...props}
@@ -55,7 +55,7 @@ export const SelectTrigger = ({
     <span className="min-w-0 truncate">{children}</span>
     <ChevronDown
       size={14}
-      className="shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)]"
+      className="shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none"
       aria-hidden="true"
     />
   </UiSelectTrigger>
@@ -69,7 +69,7 @@ export const SelectContent = ({
   <UiSelectContent
     sideOffset={sideOffset}
     className={cn(
-      "z-50 max-h-[min(320px,var(--available-height))] min-w-(--anchor-width) overflow-y-auto overscroll-contain rounded-[10px] border border-border bg-surface p-1 text-foreground shadow-[var(--shadow-popover)] outline-none origin-(--transform-origin) transition-[transform,scale,opacity] duration-[160ms] ease-[var(--ease-out)] data-starting-style:scale-[0.96] data-starting-style:opacity-0 data-ending-style:scale-[0.96] data-ending-style:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100",
+      "z-50 max-h-[min(320px,var(--available-height))] min-w-(--anchor-width) overflow-y-auto overscroll-contain rounded-[12px] border border-border bg-surface p-1.5 text-foreground shadow-[var(--shadow-popover)] outline-none origin-(--transform-origin) transition-[transform,scale,opacity] duration-[160ms] ease-[var(--ease-out)] data-starting-style:scale-[0.96] data-starting-style:opacity-0 data-ending-style:scale-[0.96] data-ending-style:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100",
       className,
     )}
     {...props}
@@ -85,7 +85,7 @@ export const SelectItem = ({
 }) => (
   <UiSelectItem
     className={cn(
-      "relative flex cursor-pointer select-none items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-[13px] font-medium text-foreground outline-none transition-colors duration-100 data-highlighted:bg-surface-hover data-highlighted:text-foreground data-selected:bg-accent data-selected:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50",
+      "relative flex cursor-pointer select-none items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-[13px] font-medium text-foreground outline-none transition-colors duration-100 ease-[var(--ease-out)] data-highlighted:bg-surface-hover data-highlighted:text-foreground data-selected:bg-accent data-selected:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50",
       className,
     )}
     {...props}

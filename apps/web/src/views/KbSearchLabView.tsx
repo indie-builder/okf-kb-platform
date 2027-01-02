@@ -41,7 +41,6 @@ import {
   recoverKbCache,
 } from "@/lib/queries";
 import type { SearchOptions } from "@/lib/router";
-import { KnowledgeModeBar } from "@/components/KnowledgeModeBar";
 import { KnowledgeRequestButton } from "@/components/KnowledgeRequestButton";
 import { LibraryMark } from "@/components/BrandEmblem";
 import { cn } from "@/lib/utils";
@@ -209,12 +208,12 @@ const EvidenceChip = (p: {
       type="button"
       onClick={() => p.onOpen(p.resource)}
       title={p.tip ? `查看原文：${r.name}` : undefined}
-      className="inline-flex cursor-pointer items-center gap-1 rounded-[6px] border border-border bg-surface-subtle px-2 py-0.5 text-xs font-medium text-accent-foreground transition-colors hover:border-accent-border hover:bg-accent"
+      className="inline-flex cursor-pointer items-center gap-1 rounded-[6px] border border-border-subtle bg-surface-subtle px-2 py-0.5 text-xs font-medium text-accent-foreground transition-[background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] hover:border-accent-border hover:bg-accent"
     >
       {inner}
     </button>
   ) : (
-    <span className="inline-flex items-center gap-1 rounded-[6px] border border-border bg-surface-subtle px-2 py-0.5 text-xs text-text-secondary">
+    <span className="inline-flex items-center gap-1 rounded-[6px] border border-border-subtle bg-surface-subtle px-2 py-0.5 text-xs text-text-secondary">
       {inner}
     </span>
   );
@@ -829,7 +828,7 @@ export function KbSearchLabView({
 
   const resultsPane = (
     <div className="flex h-full min-h-0 flex-col bg-surface">
-      <div className="flex h-10 shrink-0 items-center justify-between border-b border-border bg-surface-subtle px-5 text-xs font-medium text-muted-foreground">
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-border-subtle bg-surface-subtle/40 px-5 text-xs font-medium text-muted-foreground">
         <span>搜索结果</span>
         <span className="flex items-center gap-1.5 font-mono tabular-nums">
           {search.total !== null && (
@@ -874,24 +873,32 @@ export function KbSearchLabView({
                 return (
                   <Button
                     key={key}
-                    data-search-hit-index={idx}
+                    type="button"
                     variant="ghost"
+                    data-search-hit-index={idx}
                     className={cn(
-                      "flex h-auto w-full flex-col items-stretch gap-1.5 rounded-none px-5 py-3.5 text-left whitespace-normal transition-colors duration-100 hover:bg-surface-subtle",
+                      "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 rounded-none px-5 py-3.5 text-left font-normal whitespace-normal text-foreground hover:bg-surface-subtle hover:text-foreground active:scale-100 focus-visible:outline-offset-[-2px]",
                       active &&
-                        "bg-accent shadow-[inset_0_0_0_1px_var(--accent-border)] hover:bg-accent",
+                        "bg-accent/70 shadow-[inset_2px_0_0_var(--brand-blue)] hover:bg-accent/80",
                     )}
                     aria-pressed={active}
                     onClick={() => selectHit(hit, true)}
                   >
                     <div className="min-w-0">
-                      <div
-                        className={cn(
-                          "truncate text-[13.5px] font-semibold",
-                          active ? "text-accent-foreground" : "text-foreground",
-                        )}
-                      >
-                        {hit.title}
+                      <div className="flex items-baseline justify-between gap-2">
+                        <div
+                          className={cn(
+                            "min-w-0 truncate text-[13.5px] font-semibold",
+                            active
+                              ? "text-accent-foreground"
+                              : "text-foreground",
+                          )}
+                        >
+                          {hit.title}
+                        </div>
+                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                          {hit.score.toFixed(2)}
+                        </span>
                       </div>
                       <div className="mt-0.5 truncate text-[12px] font-normal text-muted-foreground">
                         {hit.page.startsWith("faq/")
@@ -911,12 +918,19 @@ export function KbSearchLabView({
                       <div className="flex flex-wrap items-center gap-2 text-[12px]">
                         {trust && (
                           <span
-                            className={
+                            className={cn(
+                              "inline-flex items-center gap-1 font-medium",
                               trust[1] === "success"
                                 ? "text-ok"
-                                : "text-accent-foreground"
-                            }
+                                : "text-accent-foreground",
+                            )}
                           >
+                            {trust[1] === "success" && (
+                              <span
+                                aria-hidden
+                                className="size-1.5 rounded-full bg-ok-dot"
+                              />
+                            )}
                             {trust[0]}
                           </span>
                         )}
@@ -958,7 +972,7 @@ export function KbSearchLabView({
         </div>
       </ScrollArea>
       {search.results.length > 0 && (
-        <div className="hidden h-8 shrink-0 items-center justify-between min-[960px]:flex border-t border-border bg-surface-subtle px-5 text-xs text-muted-foreground">
+        <div className="hidden h-8 shrink-0 items-center justify-between border-t border-border-subtle bg-surface-subtle/40 px-5 text-xs text-muted-foreground min-[960px]:flex">
           <span>↑↓ 切换结果</span>
           {docPath && (
             <span>
@@ -971,14 +985,21 @@ export function KbSearchLabView({
   );
 
   const pData = preview.data;
+  const isFaq = selHit ? selHit.page.startsWith("faq/") : false;
   const previewPane = (
     <div className="flex h-full min-h-0 min-w-0 flex-col bg-surface">
       {selHit && (
         <>
-          <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border bg-surface-subtle px-6 max-[860px]:px-4">
-            <span className="min-w-0 truncate font-mono text-[12px] text-muted-foreground">
-              {selHit.page.startsWith("faq/") ? "标准问答" : selHit.page}
-            </span>
+          <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface-subtle/40 px-6 max-[860px]:px-4">
+            {isFaq ? (
+              <Badge variant="secondary" className="shrink-0">
+                标准问答
+              </Badge>
+            ) : (
+              <span className="min-w-0 truncate font-mono text-[12px] text-muted-foreground">
+                {selHit.page}
+              </span>
+            )}
             {originalId && (
               <Button
                 size="xs"
@@ -1027,9 +1048,9 @@ export function KbSearchLabView({
                 <div className="mx-auto flex max-w-[72ch] flex-col gap-6">
                   <div className="border-b border-border-subtle pb-4">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="m-0 text-lg font-bold tracking-[-0.02em] text-foreground">
+                      <h2 className="m-0 text-[18px] font-semibold tracking-normal text-foreground">
                         {pData.title ?? pData.page}
-                        {selHit.heading ? ` · ${selHit.heading}` : ""}
+                        {!isFaq && selHit.heading ? ` · ${selHit.heading}` : ""}
                       </h2>
                       {!selHit.untrusted && selHit.trustTier && (
                         <Badge variant={TRUST_META[selHit.trustTier][1]}>
@@ -1074,10 +1095,10 @@ export function KbSearchLabView({
                   <div className="flex flex-col gap-5">
                     {pData.sections.map((sec) => (
                       <div key={sec.section} className="flex flex-col gap-2">
-                        {!/^\s*#{1,3}\s+/.test(sec.content) && (
-                          <div className="text-[14px] font-semibold text-foreground">
+                        {!isFaq && !/^\s*#{1,3}\s+/.test(sec.content) && (
+                          <h3 className="m-0 text-[15px] font-semibold tracking-normal text-foreground">
                             {sec.heading ?? sec.section}
-                          </div>
+                          </h3>
                         )}
                         {selHit.untrusted || selHit.kind === "source_chunk" ? (
                           <p className="m-0 text-[14px] leading-relaxed break-words whitespace-pre-wrap text-foreground">
@@ -1104,13 +1125,13 @@ export function KbSearchLabView({
                         onOpenChange={(claimsOpen) =>
                           setPreview((p) => ({ ...p, claimsOpen }))
                         }
-                        className="rounded-[8px] border border-border bg-surface-subtle"
+                        className="rounded-[10px] border border-border-subtle bg-surface-subtle/50"
                       >
                         <Col.CollapsibleTrigger className="px-3 py-2 text-[12.5px] font-medium text-text-secondary">
                           <L.ChevronRight
                             size={13}
                             className={cn(
-                              "shrink-0 text-muted-foreground transition-transform duration-150",
+                              "shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none",
                               preview.claimsOpen && "rotate-90",
                             )}
                             aria-hidden
@@ -1180,7 +1201,6 @@ export function KbSearchLabView({
   if (searchDenied) {
     return (
       <P.PageShell>
-        <KnowledgeModeBar active="search" variant="strip" />
         <P.PageHeader
           icon={<L.Search size={16} />}
           title="全文检索"
@@ -1206,7 +1226,6 @@ export function KbSearchLabView({
 
   return (
     <P.PageShell>
-      <KnowledgeModeBar active="search" variant="strip" />
       <P.PageHeader
         icon={<L.Search size={16} />}
         title="全文检索"
@@ -1243,10 +1262,10 @@ export function KbSearchLabView({
         }
       />
 
-      <div className="@container/search shrink-0 border-b border-border bg-surface-subtle px-6 py-3 max-[860px]:px-4">
-        <div className="flex items-center gap-4 @max-[885px]/search:flex-col @max-[885px]/search:items-stretch @max-[885px]/search:gap-2">
+      <div className="@container/search shrink-0 border-b border-border-subtle bg-surface px-6 py-3.5 max-[860px]:px-4">
+        <div className="flex items-center gap-3 @max-[885px]/search:flex-col @max-[885px]/search:items-stretch @max-[885px]/search:gap-2.5">
           <form className="flex min-w-0 flex-1 gap-2" onSubmit={onSubmit}>
-            <InputGroup className="h-10 min-w-0 flex-1 bg-surface px-3">
+            <InputGroup className="h-10 min-w-0 flex-1 rounded-[10px] bg-surface px-3">
               <L.Search
                 size={16}
                 className="shrink-0 text-muted-foreground"
@@ -1284,7 +1303,7 @@ export function KbSearchLabView({
             </InputGroup>
             <Button
               type="submit"
-              className="h-10 px-4 text-sm"
+              className="h-10 rounded-[10px] px-4 text-sm"
               disabled={search.searching || !query.trim()}
             >
               {search.searching ? (
@@ -1392,7 +1411,7 @@ export function KbSearchLabView({
               <div className="flex items-center gap-3 border-b border-border-subtle pb-5">
                 <LibraryMark mode={kb.mode} size={40} />
                 <div className="min-w-0">
-                  <h2 className="m-0 truncate text-[18px] font-semibold tracking-[-0.02em] text-foreground">
+                  <h2 className="m-0 truncate text-[18px] font-semibold tracking-normal text-foreground">
                     {kb.name}
                   </h2>
                   <p className="m-0 mt-1 text-[13px] leading-relaxed text-muted-foreground">

@@ -17,7 +17,7 @@ export const Collapsible = ({
 }: P<typeof UiCollapsible>) => (
   <UiCollapsible
     className={cn(
-      "overflow-hidden rounded-[8px] border border-border bg-surface-subtle",
+      "overflow-hidden rounded-[10px] border border-border bg-surface-subtle",
       className,
     )}
     {...props}
@@ -30,7 +30,7 @@ export const CollapsibleTrigger = ({
 }: P<typeof UiCollapsibleTrigger>) => (
   <UiCollapsibleTrigger
     className={cn(
-      "flex w-full cursor-pointer select-none touch-manipulation items-center gap-1.5 bg-transparent px-2.5 py-1.5 text-left text-xs text-text-secondary outline-none transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
+      "flex w-full cursor-pointer select-none touch-manipulation items-center gap-1.5 bg-transparent px-2.5 py-1.5 text-left text-xs text-text-secondary outline-none transition-[background-color,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]",
       className,
     )}
     {...props}

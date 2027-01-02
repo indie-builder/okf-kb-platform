@@ -1,5 +1,12 @@
-import { AlertTriangle, Clock, GitCommitHorizontal, X } from "lucide-react";
-import { useMemo } from "react";
+import {
+  AlertTriangle,
+  Check,
+  Clock,
+  Copy,
+  GitCommitHorizontal,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import * as Drw from "@/components/ui/drawer";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -27,22 +34,35 @@ interface WikiHistoryDrawerProps {
 
 type DiffKind = "meta" | "hunk" | "add" | "del" | "context";
 
-const DIFF_CLS: Record<DiffKind, string> = {
-  meta: "bg-surface-subtle font-semibold text-muted-foreground",
-  hunk: "bg-accent font-semibold text-accent-foreground",
-  add: "bg-ok-bg text-ok",
-  del: "bg-err-bg text-err",
-  context: "text-foreground",
+const DIFF_CLS: Record<DiffKind, { row: string; gutter: string }> = {
+  meta: {
+    row: "bg-surface-subtle/80 font-medium text-muted-foreground",
+    gutter: "bg-surface-subtle text-muted-foreground/70",
+  },
+  hunk: {
+    row: "bg-accent/70 font-medium text-accent-foreground",
+    gutter: "bg-accent/90 text-accent-foreground/70",
+  },
+  add: {
+    row: "bg-ok-bg/75 text-ok shadow-[inset_2px_0_0_var(--ok-dot)]",
+    gutter: "bg-ok-bg text-ok/75",
+  },
+  del: {
+    row: "bg-err-bg/75 text-err shadow-[inset_2px_0_0_var(--err-dot)]",
+    gutter: "bg-err-bg text-err/75",
+  },
+  context: {
+    row: "text-foreground/90",
+    gutter: "text-muted-foreground/75",
+  },
 };
 
 const CLS = {
-  closeBtn:
-    "inline-flex size-8 cursor-pointer items-center justify-center rounded-[6px] border border-border bg-surface text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground",
   revBtn:
-    "h-auto min-w-0 flex-1 flex-col items-stretch gap-1 p-0 text-left whitespace-normal hover:bg-transparent",
+    "h-auto min-w-0 flex-1 flex-col items-stretch gap-1 p-0 text-left whitespace-normal hover:bg-transparent active:scale-100",
   gutter:
-    "w-10 shrink-0 select-none pr-2 text-right text-[11px] tabular-nums text-muted-foreground",
-  empty: "py-8 text-center text-[13px] text-muted-foreground",
+    "w-11 shrink-0 select-none pr-2.5 text-right text-[11px] tabular-nums",
+  empty: "py-10 text-center text-[13px] text-muted-foreground",
 };
 
 function parseDiff(unified: string) {
@@ -69,6 +89,32 @@ function parseDiff(unified: string) {
 }
 
 export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
+  const [copiedSha, setCopiedSha] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null)
+        window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
+
+  const copySha = async (sha: string) => {
+    try {
+      await navigator.clipboard.writeText(sha);
+      setCopiedSha(sha);
+      if (copyTimerRef.current !== null)
+        window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(
+        () => setCopiedSha((cur) => (cur === sha ? null : cur)),
+        1600,
+      );
+    } catch {
+      return;
+    }
+  };
+
   const options = useMemo(
     () =>
       p.revisions.map((r) => ({
@@ -114,19 +160,30 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
       无内容差异。
     </div>
   ) : (
-    <div className="py-2 font-mono text-[12px] leading-[1.6]">
+    <div className="py-2 font-mono text-[12px] leading-[1.65]">
       {lines.map((l, i) => (
         <div
           key={`${p.diff?.fromSha}-${p.diff?.toSha}-${i}`}
-          className={cn("flex min-w-max items-stretch", DIFF_CLS[l.kind])}
+          className={cn("flex min-w-max items-stretch", DIFF_CLS[l.kind].row)}
         >
           <span
             aria-hidden
-            className={`${CLS.gutter} border-r border-border-subtle`}
+            className={cn(
+              CLS.gutter,
+              "border-r border-border-subtle",
+              DIFF_CLS[l.kind].gutter,
+            )}
           >
             {l.oldLine ?? ""}
           </span>
-          <span aria-hidden className={`${CLS.gutter} border-r border-border`}>
+          <span
+            aria-hidden
+            className={cn(
+              CLS.gutter,
+              "border-r border-border",
+              DIFF_CLS[l.kind].gutter,
+            )}
+          >
             {l.newLine ?? ""}
           </span>
           <span className="flex-1 whitespace-pre px-3">{l.text || " "}</span>
@@ -139,28 +196,41 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
     <Drw.Drawer side="right" open={p.open} onOpenChange={p.onOpenChange}>
       <Drw.DrawerBackdrop />
       <Drw.DrawerContent initialFocus="content">
-        <div className="flex items-center justify-between gap-3 border-b border-border bg-surface px-5 py-3.5">
+        <div className="flex items-center justify-between gap-3 border-b border-border-subtle bg-surface px-6 py-3.5">
           <div className="min-w-0 flex-1">
-            <Drw.DrawerTitle>Git 版本历史与 Diff</Drw.DrawerTitle>
-            <Drw.DrawerDescription
-              className="truncate font-mono text-[12px]"
-              title={p.pagePath}
-            >
-              {p.pagePath}
+            <Drw.DrawerTitle className="tracking-normal">
+              Git 版本历史与 Diff
+            </Drw.DrawerTitle>
+            <Drw.DrawerDescription className="mt-1 flex min-w-0 items-center">
+              <span
+                className="inline-flex max-w-full items-center truncate rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-[11.5px] text-text-secondary ring-1 ring-inset ring-border-subtle"
+                title={p.pagePath}
+              >
+                {p.pagePath}
+              </span>
             </Drw.DrawerDescription>
           </div>
           <Drw.DrawerClose
-            aria-label="关闭 Git 历史抽屉"
-            className={CLS.closeBtn}
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="关闭 Git 历史抽屉"
+                className="text-muted-foreground hover:text-foreground"
+              />
+            }
           >
             <X size={16} aria-hidden />
           </Drw.DrawerClose>
         </div>
 
-        <div className="grid min-h-0 flex-1 grid-cols-[272px_1fr] bg-surface max-[860px]:grid-cols-1">
-          <div className="flex min-h-0 flex-col border-r border-border bg-surface-subtle max-[860px]:max-h-[220px] max-[860px]:border-r-0 max-[860px]:border-b">
-            <div className="border-b border-border px-3.5 py-2.5 text-[12px] font-semibold tabular-nums text-text-secondary">
-              提交记录 ({p.revisions.length})
+        <div className="grid min-h-0 flex-1 grid-cols-[280px_1fr] bg-surface max-[860px]:grid-cols-1">
+          <div className="flex min-h-0 flex-col border-r border-border-subtle bg-surface-subtle/60 max-[860px]:max-h-[220px] max-[860px]:border-r-0 max-[860px]:border-b">
+            <div className="flex items-center justify-between border-b border-border-subtle px-4 py-2.5 text-[12px] font-semibold text-text-secondary">
+              <span>提交记录</span>
+              <span className="rounded-[6px] bg-surface-muted px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-text-secondary">
+                {p.revisions.length}
+              </span>
             </div>
             {p.loadingHistory ? (
               <div className="flex flex-col gap-3 p-3.5">
@@ -205,12 +275,14 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
                     {p.revisions.map((rev, i) => {
                       const parent =
                         rev.parentSha ?? p.revisions[i + 1]?.sha ?? rev.sha;
+                      const copied = copiedSha === rev.sha;
                       return (
                         <li
                           key={rev.sha}
                           className={cn(
-                            "group relative flex items-start gap-1 px-3 py-2.5 transition-colors hover:bg-surface-hover/70",
-                            rev.sha === p.toSha && "bg-accent hover:bg-accent",
+                            "group relative flex items-start gap-1.5 px-3.5 py-3 transition-[background-color] duration-[140ms] ease-[var(--ease-out)] hover:bg-surface-hover/65",
+                            rev.sha === p.toSha &&
+                              "bg-accent/70 shadow-[inset_3px_0_0_var(--brand-blue)] hover:bg-accent/80",
                           )}
                         >
                           <Button
@@ -222,7 +294,7 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
                             }}
                           >
                             <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                              <span className="inline-flex items-center gap-1 font-mono font-semibold text-accent-foreground">
+                              <span className="inline-flex items-center gap-1 font-mono font-semibold tabular-nums text-accent-foreground">
                                 <GitCommitHorizontal size={12} aria-hidden />
                                 {rev.sha.slice(0, 8)}
                               </span>
@@ -244,6 +316,25 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
                               {rev.authorName}
                             </div>
                           </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`复制提交 SHA ${rev.sha.slice(0, 8)}`}
+                            className={cn(
+                              "mt-0.5 size-6 shrink-0 rounded-[6px] text-muted-foreground hover:text-foreground",
+                              copied
+                                ? "opacity-100 text-ok"
+                                : "okf-hover-reveal",
+                            )}
+                            onClick={() => void copySha(rev.sha)}
+                          >
+                            {copied ? (
+                              <Check size={12} aria-hidden />
+                            ) : (
+                              <Copy size={12} aria-hidden />
+                            )}
+                          </Button>
                         </li>
                       );
                     })}
@@ -254,7 +345,7 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
           </div>
 
           <div className="flex min-h-0 flex-col bg-surface">
-            <div className="flex flex-wrap items-center gap-2.5 border-b border-border bg-surface-subtle px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-2.5 border-b border-border-subtle bg-surface-subtle/60 px-5 py-2.5">
               {pickers.map(([label, val, onSel]) => (
                 <div key={label} className="flex min-w-0 items-center gap-1.5">
                   <Sel.Select
@@ -279,9 +370,13 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
                 </div>
               ))}
               {p.diff && (
-                <span className="ml-auto inline-flex gap-2 font-mono text-xs font-semibold tabular-nums">
-                  <span className="text-ok">+{p.diff.additions}</span>
-                  <span className="text-err">-{p.diff.deletions}</span>
+                <span className="ml-auto inline-flex gap-1.5 font-mono text-xs font-semibold tabular-nums">
+                  <span className="rounded-[5px] bg-ok-bg px-1.5 py-0.5 text-ok">
+                    +{p.diff.additions}
+                  </span>
+                  <span className="rounded-[5px] bg-err-bg px-1.5 py-0.5 text-err">
+                    -{p.diff.deletions}
+                  </span>
                 </span>
               )}
             </div>

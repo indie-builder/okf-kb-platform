@@ -498,89 +498,123 @@ export function KnowledgeRequestsView(p: {
   const renderRequestBody = (
     r: T.KnowledgeRequest,
     options?: { inlineSelected?: boolean },
-  ) => (
-    <>
-      <div className="min-w-0 flex-1">
-        <div className="mb-1.5 flex flex-wrap items-center gap-2.5 text-xs">
-          {options?.inlineSelected && (
-            <Badge variant="accent">已定位工单</Badge>
-          )}
-          {r.answer ? (
-            <span className="inline-flex items-center gap-1 rounded-[5px] border border-ok-border bg-ok-bg px-1.5 py-0.5 text-[11.5px] font-medium text-ok">
-              <CheckCircle2 size={12} aria-hidden />
-              已回复
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 rounded-[5px] border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[11.5px] font-medium text-warn">
-              <Clock3 size={12} aria-hidden />
-              待回复
-            </span>
-          )}
-          <time
-            dateTime={r.createdAt}
-            title={new Date(r.createdAt).toLocaleString()}
-            className="tabular-nums text-muted-foreground"
-          >
-            {formatRelativeTime(r.createdAt)} 提交
-          </time>
-          {options?.inlineSelected && (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              className="h-6 px-1.5 text-[11.5px] text-muted-foreground hover:text-foreground"
-              onClick={handleClearSelection}
+  ) => {
+    const tailMatch = /\s*((?:\[(?:scope|scenario):\s*[^\]]+\]\s*)+)$/u.exec(
+      r.question,
+    );
+    const metaTags =
+      tailMatch && r.question.slice(0, tailMatch.index).trim() && tailMatch[1]
+        ? [
+            ...tailMatch[1].matchAll(/\[(scope|scenario):\s*([^\]]+)\]/gu),
+          ].flatMap((m) => {
+            const key = m[1];
+            const value = m[2]?.trim();
+            return key && value ? [{ key, value }] : [];
+          })
+        : [];
+    const questionTitle =
+      metaTags.length > 0 && tailMatch
+        ? r.question.slice(0, tailMatch.index).trimEnd()
+        : r.question;
+
+    return (
+      <>
+        <div className="min-w-0 flex-1">
+          <div className="mb-1.5 flex flex-wrap items-center gap-2.5 text-xs">
+            {options?.inlineSelected && (
+              <Badge variant="accent">已定位工单</Badge>
+            )}
+            {r.answer ? (
+              <span className="inline-flex items-center gap-1 rounded-[6px] border border-ok-border bg-ok-bg px-1.5 py-0.5 text-[11.5px] font-medium text-ok">
+                <CheckCircle2 size={12} aria-hidden />
+                已回复
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-[6px] border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[11.5px] font-medium text-warn">
+                <Clock3 size={12} aria-hidden />
+                待回复
+              </span>
+            )}
+            <time
+              dateTime={r.createdAt}
+              title={new Date(r.createdAt).toLocaleString()}
+              className="tabular-nums text-muted-foreground"
             >
-              <X size={12} aria-hidden />
-              <span>清除定位</span>
-            </Button>
-          )}
-        </div>
-        <h2 className="text-[14.5px] font-semibold leading-snug tracking-[-0.01em] whitespace-pre-wrap wrap-anywhere text-foreground">
-          {r.question}
-        </h2>
-        {r.answer && (
-          <div className="mt-2.5 rounded-[8px] border border-border-subtle bg-surface-subtle px-3.5 py-2.5">
-            <p className="mb-1 text-xs tabular-nums text-muted-foreground">
-              维护者回复 · {formatRelativeTime(r.updatedAt)}
-            </p>
-            <p className="text-[13.5px] leading-6 whitespace-pre-wrap wrap-anywhere text-text-secondary">
-              {r.answer}
-            </p>
-            {r.sourcePage && (
+              {formatRelativeTime(r.createdAt)} 提交
+            </time>
+            {options?.inlineSelected && (
               <Button
                 type="button"
-                size="sm"
-                variant="link"
-                className="mt-1 h-auto max-w-full px-0 text-left whitespace-normal wrap-anywhere"
-                onClick={() => p.onOpenPage(r.sourcePage!)}
+                size="xs"
+                variant="ghost"
+                className="h-6 px-1.5 text-[11.5px] text-muted-foreground hover:text-foreground"
+                onClick={handleClearSelection}
               >
-                {r.sourcePage.split("/").at(-1)?.replace(/\.md$/iu, "")}
-                <ArrowUpRight size={14} aria-hidden />
+                <X size={12} aria-hidden />
+                <span>清除定位</span>
               </Button>
             )}
           </div>
+          <h2 className="text-[15px] font-semibold leading-snug tracking-normal whitespace-pre-wrap wrap-anywhere text-foreground">
+            {questionTitle}
+          </h2>
+          {metaTags.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              {metaTags.map((tag, idx) => (
+                <span
+                  key={`${tag.key}:${tag.value}:${idx}`}
+                  title={`${tag.key}: ${tag.value}`}
+                  className="inline-flex max-w-full items-center gap-1 rounded-[6px] border border-border-subtle bg-surface-subtle px-2 py-0.5 text-xs text-muted-foreground"
+                >
+                  <span className="shrink-0 font-medium">{tag.key}:</span>
+                  <span className="truncate font-mono">{tag.value}</span>
+                </span>
+              ))}
+            </div>
+          )}
+          {r.answer && (
+            <div className="mt-2.5 rounded-[10px] border border-border-subtle bg-surface-subtle/60 px-3.5 py-2.5">
+              <p className="mb-1 text-xs tabular-nums text-muted-foreground">
+                维护者回复 · {formatRelativeTime(r.updatedAt)}
+              </p>
+              <p className="text-[13.5px] leading-6 whitespace-pre-wrap wrap-anywhere text-text-secondary">
+                {r.answer}
+              </p>
+              {r.sourcePage && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="link"
+                  className="mt-1 h-auto max-w-full px-0 text-left whitespace-normal wrap-anywhere"
+                  onClick={() => p.onOpenPage(r.sourcePage!)}
+                >
+                  {r.sourcePage.split("/").at(-1)?.replace(/\.md$/iu, "")}
+                  <ArrowUpRight size={14} aria-hidden />
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+        {effectiveCanReply && !r.answer && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="shrink-0"
+            disabled={accessDenied || !effectiveCanReply}
+            onClick={() => {
+              if (accessDenied || !effectiveCanReply) return;
+              select("");
+              setItem(r);
+            }}
+          >
+            <Reply size={14} aria-hidden />
+            回复
+          </Button>
         )}
-      </div>
-      {effectiveCanReply && !r.answer && (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="shrink-0"
-          disabled={accessDenied || !effectiveCanReply}
-          onClick={() => {
-            if (accessDenied || !effectiveCanReply) return;
-            select("");
-            setItem(r);
-          }}
-        >
-          <Reply size={14} aria-hidden />
-          回复
-        </Button>
-      )}
-    </>
-  );
+      </>
+    );
+  };
 
   const pinnedRequest =
     pinnedEnabled && !pinnedTerminalError ? (pinnedQuery.data ?? null) : null;
@@ -638,9 +672,9 @@ export function KnowledgeRequestsView(p: {
       {pinnedRequest && (
         <section
           aria-label="已定位知识工单"
-          className="rounded-[10px] border border-accent-border bg-accent/70 p-4"
+          className="rounded-[10px] border border-accent-border bg-accent/60 p-4 shadow-[inset_2px_0_0_var(--brand-blue)]"
         >
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-accent-border pb-2.5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-accent-border/80 pb-2.5">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <Badge variant="accent">已定位知识工单</Badge>
               <span
@@ -941,9 +975,9 @@ export function KnowledgeRequestsView(p: {
                     key={r.id}
                     ref={isSelected ? selectedArticleRef : undefined}
                     className={cn(
-                      "flex items-start gap-4 py-4 transition-colors duration-150",
+                      "flex items-start gap-4 py-4 transition-colors duration-[160ms] ease-[var(--ease-out)]",
                       isSelected
-                        ? "-mx-3 my-1.5 rounded-[8px] border border-accent-border bg-accent/75 px-3.5 py-3.5"
+                        ? "-mx-3 my-1.5 rounded-[10px] border border-accent-border bg-accent/55 px-3.5 py-3.5 shadow-[inset_2px_0_0_var(--brand-blue)]"
                         : !nextIsSelected &&
                             "border-b border-border-subtle last:border-b-0",
                     )}
@@ -1069,7 +1103,7 @@ export function KnowledgeRequestsView(p: {
             )
           }
         >
-          <p className="max-h-32 overflow-auto rounded-[8px] border border-border-subtle bg-surface-subtle px-3 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground">
+          <p className="max-h-32 overflow-auto rounded-[10px] border border-border-subtle bg-surface-subtle/60 px-3 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground">
             {item.question}
           </p>
           <div className="flex flex-col gap-1.5 text-[13px] font-medium text-foreground">

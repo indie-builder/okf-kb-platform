@@ -49,7 +49,8 @@ function summarizeTrajectory(
   return segs.join(" · ");
 }
 
-const PULSE = "size-1.5 shrink-0 animate-pulse rounded-full bg-primary";
+const PULSE =
+  "size-1.5 shrink-0 animate-pulse rounded-full bg-[var(--brand-blue)]";
 const UACT =
   "size-6 text-muted-foreground hover:bg-surface-hover hover:text-foreground";
 const AACT =
@@ -293,9 +294,9 @@ export function QaMessageItem(p: {
                         key={`${h.kbId}:${h.page}:${i}`}
                         onClick={open}
                         disabled={!open}
-                        className="group min-w-0 enabled:cursor-pointer"
+                        className="group min-w-0 transition-transform duration-[160ms] ease-[var(--ease-out)] enabled:cursor-pointer enabled:active:scale-[0.97] motion-reduce:enabled:active:scale-100"
                       >
-                        <COT.ChainOfThoughtSearchResult className="max-w-full border-border bg-surface-subtle text-text-secondary group-enabled:group-hover:border-accent-border group-enabled:group-hover:bg-accent group-enabled:group-hover:text-accent-foreground">
+                        <COT.ChainOfThoughtSearchResult className="max-w-full border-border-subtle bg-surface-subtle text-text-secondary group-enabled:group-hover:border-accent-border group-enabled:group-hover:bg-accent group-enabled:group-hover:text-accent-foreground">
                           <span className="max-w-[160px] truncate">
                             {h.title || h.page}
                           </span>
@@ -309,15 +310,15 @@ export function QaMessageItem(p: {
                 </COT.ChainOfThoughtSearchResults>
               )}
               <TL.Tool className="group/raw mb-0 rounded-none border-0 bg-transparent">
-                <CollapsibleTrigger className="inline-flex cursor-pointer items-center gap-1 rounded-[6px] py-0.5 text-xs font-normal text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:text-foreground">
+                <CollapsibleTrigger className="inline-flex cursor-pointer items-center gap-1 rounded-[6px] py-0.5 text-xs font-normal text-muted-foreground outline-none transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-foreground focus-visible:text-foreground">
                   查看原始返回
                   <I.ChevronDown
                     size={11}
-                    className="transition-transform group-data-[open]/raw:rotate-180"
+                    className="transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none group-data-[open]/raw:rotate-180"
                     aria-hidden
                   />
                 </CollapsibleTrigger>
-                <TL.ToolContent className="mt-1.5 space-y-2.5 rounded-[8px] border border-border bg-surface-subtle p-3">
+                <TL.ToolContent className="mt-1.5 space-y-2.5 rounded-[10px] border border-border-subtle bg-surface-subtle/60 p-3">
                   <TL.ToolInput input={part.input} />
                   <TL.ToolOutput
                     output={

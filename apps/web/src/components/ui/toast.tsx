@@ -27,8 +27,8 @@ export function Toaster() {
       className="fixed left-1/2 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-60 flex w-[calc(100vw-2rem)] max-w-sm -translate-x-1/2 flex-col gap-2 outline-none"
     >
       {() => (
-        <Toast className="flex items-start justify-between gap-3 rounded-[9px] border border-border bg-surface px-4 py-3 text-[13px] font-medium text-foreground shadow-[var(--shadow-popover)] transition-[transform,translate,opacity] duration-[220ms] ease-[var(--ease-out)] data-starting-style:translate-y-2 data-starting-style:opacity-0 data-ending-style:translate-y-2 data-ending-style:opacity-0 data-ending-style:duration-[180ms] motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-y-0">
-          <div className="flex min-w-0 items-start gap-2">
+        <Toast className="flex items-start justify-between gap-3 rounded-[12px] border border-border bg-surface px-4 py-3 text-[13px] font-medium text-foreground shadow-[var(--shadow-popover)] transition-[transform,translate,opacity] duration-[240ms] [transition-timing-function:ease] data-[type=error]:duration-[400ms] data-[type=warning]:duration-[400ms] data-starting-style:translate-y-2 data-starting-style:opacity-0 data-ending-style:translate-y-2 data-ending-style:opacity-0 data-ending-style:duration-[180ms] data-[type=error]:data-ending-style:duration-[240ms] data-[type=warning]:data-ending-style:duration-[240ms] motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-y-0">
+          <div className="flex min-w-0 items-start gap-2.5">
             <CheckCircle2
               size={15}
               data-show="success"
@@ -60,7 +60,7 @@ export function Toaster() {
           </div>
           <ToastClose
             aria-label="关闭提示"
-            className="-my-1 -mr-1.5 inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground outline-none transition-colors duration-100 hover:bg-surface-hover hover:text-foreground focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]"
+            className="-my-1 -mr-1.5 inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground outline-none transition-[transform,scale,background-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:bg-surface-hover hover:text-foreground focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]"
           >
             <X size={13} aria-hidden="true" />
           </ToastClose>

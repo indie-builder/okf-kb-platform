@@ -195,7 +195,7 @@ const decodeHash = (raw: string) => {
 };
 
 const DOC_CLS =
-  "inline-flex items-center rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 align-baseline text-[12px] font-medium";
+  "inline-flex items-center rounded-[6px] border border-border bg-surface-subtle px-1.5 py-0.5 align-baseline text-[12px] font-medium tabular-nums";
 
 export function MarkdownView({
   markdown,
@@ -327,12 +327,12 @@ export function MarkdownView({
             ? `${info.name} · ${info.detail}`
             : info.name;
           const style =
-            "mx-0.5 align-super text-xs font-semibold text-accent-foreground hover:underline";
+            "mx-0.5 inline-flex items-center rounded-[4px] bg-accent px-1 py-px align-super text-[11px] font-semibold leading-none tabular-nums text-accent-foreground ring-1 ring-inset ring-accent-border transition-[background-color,color] duration-[140ms] ease-[var(--ease-out)] hover:bg-accent-border/45";
           if (info.sourceId && onOpenSource)
             return (
               <button
                 type="button"
-                className={style}
+                className={`${style} cursor-pointer`}
                 title={label}
                 aria-label={`查看原文 ${label}`}
                 onClick={() => onOpenSource(source.resource)}
@@ -360,7 +360,7 @@ export function MarkdownView({
             <button
               type="button"
               onClick={() => onOpenSource(safe)}
-              className={`${DOC_CLS} cursor-pointer border-accent-border bg-accent text-accent-foreground transition-colors hover:bg-accent`}
+              className={`${DOC_CLS} cursor-pointer border-accent-border bg-accent text-accent-foreground transition-[background-color,border-color,color] duration-[140ms] ease-[var(--ease-out)] hover:border-[var(--brand-blue)]/50 hover:bg-accent-border/45 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring`}
             >
               {label}
             </button>

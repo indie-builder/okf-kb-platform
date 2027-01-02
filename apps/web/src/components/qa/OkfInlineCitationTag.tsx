@@ -27,13 +27,13 @@ type MenuSpec =
   | undefined;
 const S = {
   close:
-    "inline-flex size-7 cursor-pointer items-center justify-center rounded-[7px] border border-border bg-surface text-muted-foreground hover:bg-surface-hover hover:text-foreground",
-  tag: "relative -top-[0.12em] mx-[2px] inline-flex h-[18px] min-w-[18px] cursor-pointer items-center justify-center rounded-full border-0 px-1 font-mono text-xs font-semibold tabular-nums leading-none transition-[background-color,color,box-shadow]",
-  card: "w-[312px] rounded-[10px] border border-border bg-surface p-3.5 shadow-[0_0_0_1px_rgba(15,15,16,0.05),0_14px_32px_-8px_rgba(15,15,16,0.16)]",
-  link: "flex w-full cursor-pointer items-center justify-between border-t border-border-subtle pt-2 text-left text-xs font-medium text-accent-foreground transition-colors hover:text-accent-foreground",
-  md: "text-[15px] leading-[1.75] text-foreground [&_h2]:font-semibold [&_h2]:tracking-[-0.015em] [&_h3]:font-semibold [&_h3]:tracking-[-0.015em]",
-  pill: "inline-flex items-center gap-1.5 rounded-[7px] border border-border bg-surface-subtle px-2.5 py-1 text-xs text-foreground transition-colors hover:border-accent-border hover:bg-accent hover:text-accent-foreground",
-  trig: "group/src inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-2.5 py-1 text-[12px] font-medium text-text-secondary outline-none transition-[background-color,border-color,color] hover:border-border-strong hover:bg-surface-hover hover:text-foreground",
+    "inline-flex size-7 cursor-pointer items-center justify-center rounded-[7px] border border-border bg-surface text-muted-foreground transition-[transform,scale,background-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:bg-surface-hover hover:text-foreground",
+  tag: "relative -top-[0.12em] mx-[2px] inline-flex h-[18px] min-w-[18px] cursor-pointer items-center justify-center rounded-full border border-transparent px-1 font-mono text-xs font-semibold tabular-nums leading-none transition-[transform,scale,background-color,color,border-color,box-shadow] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.95] motion-reduce:active:scale-100",
+  card: "w-[316px] rounded-[12px] border border-border bg-surface p-3.5 shadow-[var(--shadow-popover)]",
+  link: "flex w-full cursor-pointer items-center justify-between border-t border-border-subtle pt-2 text-left text-xs font-medium text-accent-foreground transition-colors duration-[140ms] ease-[var(--ease-out)] hover:text-[var(--brand-blue-hover)]",
+  md: "text-[15px] leading-[1.76] text-foreground [&_h2]:font-semibold [&_h2]:tracking-normal [&_h3]:font-semibold [&_h3]:tracking-normal",
+  pill: "inline-flex items-center gap-1.5 rounded-[8px] border border-border-subtle bg-surface-subtle/80 px-2.5 py-1 text-xs text-foreground transition-[transform,scale,background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:border-accent-border hover:bg-accent hover:text-accent-foreground",
+  trig: "group/src inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-2.5 py-1 text-[12px] font-medium text-text-secondary outline-none transition-[transform,scale,background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:border-border-strong hover:bg-surface-hover hover:text-foreground",
   inspOn:
     "border-accent-border bg-accent text-accent-foreground hover:bg-accent hover:text-accent-foreground",
   inspOff:
@@ -186,7 +186,7 @@ export const inspToggle = (
     {count > 0 && (
       <>
         <span
-          className={open ? "text-[#92BAFF]" : "text-border-strong"}
+          className={open ? "text-accent-foreground/60" : "text-border-strong"}
           aria-hidden
         >
           ·
@@ -254,7 +254,7 @@ export const confirmDlg = (
 
 export const UserMsg = (p: { text: string; body?: N; children?: N }) => (
   <M.Message from="user" className="max-w-[76%]">
-    <M.MessageContent className="rounded-[14px] border border-border-subtle bg-surface-subtle px-4 py-2.5 text-foreground">
+    <M.MessageContent className="rounded-[16px] bg-surface-muted px-4 py-2.5 text-foreground">
       {p.body ?? (
         <p className="m-0 whitespace-pre-wrap text-[14.5px] leading-[1.6]">
           {p.text}
@@ -286,8 +286,8 @@ export function OkfInlineCitationTag(p: {
   const cls = cn(
     S.tag,
     on
-      ? "bg-primary text-white"
-      : "bg-accent text-accent-foreground shadow-[inset_0_0_0_1px_var(--accent-border)] hover:bg-primary hover:text-white hover:shadow-none",
+      ? "border-[var(--brand-blue)] bg-[var(--brand-blue)] text-primary-foreground"
+      : "border-accent-border bg-accent text-accent-foreground hover:border-[var(--brand-blue-hover)] hover:bg-[var(--brand-blue-hover)] hover:text-primary-foreground",
   );
   const click = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -411,7 +411,7 @@ export function CitationMarkdown(p: {
               href={href}
               target="_blank"
               rel="noreferrer"
-              className="text-accent-foreground hover:text-accent-foreground hover:underline"
+              className="text-accent-foreground transition-colors duration-[140ms] ease-[var(--ease-out)] hover:text-[var(--brand-blue-hover)] hover:underline"
               {...rest}
             >
               {children}
@@ -495,7 +495,7 @@ export function CitationPills(p: {
         </span>
         <I.ChevronDown
           size={12}
-          className="text-muted-foreground transition-transform group-data-[open]/src:rotate-180"
+          className="text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none group-data-[open]/src:rotate-180"
           aria-hidden
         />
       </SR.SourcesTrigger>

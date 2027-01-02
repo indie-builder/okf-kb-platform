@@ -89,12 +89,12 @@ export default function MarkdownRenderer(props: StreamdownProps) {
       {needsMath && mathError && !activeMath && (
         <div
           role="status"
-          className="mb-2 flex items-center justify-between gap-2 rounded-[6px] border border-warn-border bg-warn-bg px-2.5 py-1.5 text-xs text-warn"
+          className="mb-2 flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
         >
           <span>数学公式加载失败</span>
           <button
             type="button"
-            className="cursor-pointer font-medium underline underline-offset-2"
+            className="cursor-pointer font-medium underline underline-offset-2 transition-opacity duration-[140ms] ease-[var(--ease-out)] hover:opacity-80"
             onClick={() => {
               setMathError(false);
               setMathAttempt((n) => n + 1);

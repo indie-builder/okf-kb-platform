@@ -84,7 +84,7 @@ export const ChainOfThoughtHeader = memo(
       <Collapsible onOpenChange={setIsOpen} open={isOpen}>
         <CollapsibleTrigger
           className={cn(
-            "flex w-full items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground",
+            "flex w-full cursor-pointer items-center gap-2 text-sm text-muted-foreground transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-foreground",
             className,
           )}
           {...props}
@@ -95,7 +95,7 @@ export const ChainOfThoughtHeader = memo(
           </span>
           <ChevronDownIcon
             className={cn(
-              "size-4 transition-transform duration-[160ms] ease-[var(--ease-out)]",
+              "size-4 transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none",
               isOpen ? "rotate-180" : "rotate-0",
             )}
           />
@@ -128,7 +128,7 @@ export const ChainOfThoughtStep = memo(
   }) => (
     <div
       className={cn(
-        "flex gap-2 text-sm transition-[opacity,transform] duration-[160ms] ease-[var(--ease-out)]",
+        "flex gap-2 text-sm transition-[opacity,transform] duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-opacity motion-reduce:duration-[120ms]",
         STEP_STYLES[status],
         className,
       )}
@@ -136,7 +136,7 @@ export const ChainOfThoughtStep = memo(
     >
       <div className="relative mt-0.5">
         <Icon className="size-4" />
-        <div className="absolute top-7 bottom-0 left-1/2 -mx-px w-px bg-surface-hover" />
+        <div className="absolute top-7 bottom-0 left-1/2 -mx-px w-px bg-border" />
       </div>
       <div className="flex-1 space-y-2 overflow-hidden">
         <div>{label}</div>
@@ -162,7 +162,7 @@ export const ChainOfThoughtSearchResult = memo(
   ({ className, ...props }: ComponentProps<typeof Badge>) => (
     <Badge
       className={cn(
-        "gap-1 border-border bg-surface-subtle px-2 py-0.5 text-xs font-normal text-text-secondary",
+        "gap-1 rounded-[6px] border-border-subtle bg-surface-subtle/80 px-2 py-0.5 text-xs font-normal text-text-secondary transition-[background-color,border-color,color] duration-[140ms] ease-[var(--ease-out)]",
         className,
       )}
       variant="secondary"

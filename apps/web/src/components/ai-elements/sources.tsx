@@ -32,7 +32,7 @@ export const SourcesTrigger = ({
 }) => (
   <CollapsibleTrigger
     className={cn(
-      "flex items-center gap-2 text-text-secondary transition-colors hover:text-foreground",
+      "group/sources flex cursor-pointer items-center gap-2 text-text-secondary transition-[transform,scale,color,background-color,border-color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100 hover:text-foreground",
       className,
     )}
     {...props}
@@ -40,7 +40,7 @@ export const SourcesTrigger = ({
     {children ?? (
       <>
         <p className="font-medium">Used {count} sources</p>
-        <ChevronDownIcon className="h-4 w-4" />
+        <ChevronDownIcon className="h-4 w-4 transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none group-data-[open]/sources:rotate-180" />
       </>
     )}
   </CollapsibleTrigger>
@@ -70,7 +70,7 @@ export const Source = ({
 }: ComponentProps<"a">) => (
   <a
     className={cn(
-      "flex items-center gap-2 text-accent-foreground hover:text-accent-foreground",
+      "flex items-center gap-2 text-accent-foreground transition-[color,background-color,border-color] duration-[140ms] ease-[var(--ease-out)] hover:text-[var(--brand-blue-hover)]",
       className,
     )}
     href={href}

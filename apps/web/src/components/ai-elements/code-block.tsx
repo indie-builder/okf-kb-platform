@@ -32,11 +32,11 @@ interface TokenizedCode {
 const CodeBlockContext = createContext({ code: "" });
 
 const LINE_NUM_CLS =
-  "block before:content-[counter(line)] before:inline-block before:[counter-increment:line] before:w-8 before:mr-4 before:text-right before:text-muted-foreground before:font-mono before:select-none";
+  "block before:content-[counter(line)] before:inline-block before:[counter-increment:line] before:w-8 before:mr-4 before:text-right before:text-muted-foreground before:font-mono before:tabular-nums before:select-none";
 
 const rawTokens = (code: string): TokenizedCode => ({
   bg: "transparent",
-  fg: "#0F0F10",
+  fg: "var(--foreground)",
   tokens: code
     .split("\n")
     .map((line) =>
@@ -103,7 +103,7 @@ export const CodeBlockHeader = ({
 }: HTMLAttributes<HTMLDivElement>) => (
   <div
     className={cn(
-      "flex items-center justify-between border-b border-border bg-surface-subtle px-3 py-2 text-xs text-muted-foreground",
+      "flex items-center justify-between border-b border-border-subtle bg-surface-subtle/80 px-3 py-2 text-xs text-muted-foreground",
       className,
     )}
     {...p}
@@ -167,7 +167,7 @@ export const CodeBlock = ({
               language,
               tokenized: {
                 bg: "transparent",
-                fg: result.fg?.split(";")[0]?.trim() || "#0F0F10",
+                fg: result.fg?.split(";")[0]?.trim() || "var(--foreground)",
                 tokens: result.tokens,
               },
             },
@@ -192,7 +192,7 @@ export const CodeBlock = ({
     <CodeBlockContext.Provider value={useMemo(() => ({ code }), [code])}>
       <div
         className={cn(
-          "group relative w-full overflow-hidden rounded-[8px] border border-border bg-surface-subtle text-foreground",
+          "group relative w-full overflow-hidden rounded-[10px] border border-border-subtle bg-surface-subtle/60 text-foreground",
           className,
         )}
         data-language={language}

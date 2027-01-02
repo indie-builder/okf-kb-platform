@@ -74,15 +74,19 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
       toggle={[
         expanded,
         () => setExpanded((v) => !v),
-        result?.warnings.length ? "bg-warn-dot" : "bg-primary",
+        result
+          ? result.warnings.length
+            ? "bg-warn-dot"
+            : "bg-ok-dot"
+          : "bg-[var(--brand-blue)]",
         <ChevronRight
           size={14}
-          className={`shrink-0 text-muted-foreground transition-transform duration-150 ${expanded ? "rotate-90" : ""}`}
+          className={`shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none ${expanded ? "rotate-90" : ""}`}
         />,
       ]}
     >
       {expanded && (
-        <div className="flex flex-col gap-4 border-t border-border bg-surface px-4 py-4 md:px-6">
+        <div className="flex flex-col gap-4 border-t border-border-subtle bg-surface px-4 py-4 min-[860px]:px-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <label className="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
               <Checkbox
@@ -151,7 +155,7 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                 {copiedCmd ? "已复制" : "复制命令"}
               </Button>
             </div>
-            <code className="overflow-x-auto whitespace-nowrap rounded-[6px] border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-foreground select-all">
+            <code className="overflow-x-auto whitespace-nowrap rounded-[7px] border border-border-subtle bg-surface px-2.5 py-1.5 font-mono text-xs text-foreground select-all">
               {cliCmd}
             </code>
           </div>
@@ -179,7 +183,7 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                       key={pg}
                       type="button"
                       onClick={() => p.onNavigateWiki(pg)}
-                      className="cursor-pointer rounded-[5px] border border-border bg-surface px-2 py-0.5 font-mono text-xs text-accent-foreground transition-colors duration-150 hover:border-accent-border hover:bg-accent"
+                      className="cursor-pointer rounded-[6px] border border-border-subtle bg-surface px-2 py-0.5 font-mono text-xs text-accent-foreground transition-[transform,scale,background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] hover:border-accent-border hover:bg-accent motion-reduce:active:scale-100"
                     >
                       {pg}
                     </button>
@@ -192,7 +196,7 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
               )}
 
               {result.warnings.length > 0 && (
-                <div className="flex flex-col gap-1 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-warn">
+                <div className="flex flex-col gap-1 rounded-[10px] border border-warn-border bg-warn-bg/85 px-3 py-2 text-warn">
                   <div className="flex items-center gap-1.5 font-medium tabular-nums">
                     <AlertTriangle
                       size={12}

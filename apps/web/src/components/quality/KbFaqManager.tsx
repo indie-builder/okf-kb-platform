@@ -227,7 +227,7 @@ export function KbFaqManager(p: KbFaqManagerProps) {
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`text-sm font-semibold wrap-anywhere ${faq.enabled ? "text-foreground" : "text-muted-foreground"}`}
+              className={`text-[13.5px] font-semibold tracking-normal wrap-anywhere ${faq.enabled ? "text-foreground" : "text-muted-foreground"}`}
             >
               {faq.question}
             </span>
@@ -278,7 +278,7 @@ export function KbFaqManager(p: KbFaqManagerProps) {
     <Button
       variant="outline"
       size="sm"
-      className="h-8 bg-surface text-xs"
+      className="h-8 text-xs"
       onClick={() => setEditor("new")}
     >
       <Plus size={13} />

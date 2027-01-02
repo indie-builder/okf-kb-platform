@@ -220,12 +220,12 @@ export function QaShareView(p: {
                     );
                   })}
                 </C.ConversationContent>
-                <C.ConversationScrollButton className="bottom-3 size-8 border-border bg-surface/95 text-text-secondary shadow-[0_2px_8px_-2px_rgba(15,15,16,0.08)] backdrop-blur-xs hover:border-border-strong hover:bg-surface-subtle hover:text-foreground" />
+                <C.ConversationScrollButton className="bottom-3 size-8 border-border bg-surface/95 text-text-secondary shadow-[var(--shadow-popover)] backdrop-blur-xs hover:border-border-strong hover:bg-surface hover:text-foreground" />
               </C.Conversation>
             )}
           </div>
           {desktop && inspOpen && (
-            <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-border bg-surface-subtle">
+            <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-border-subtle bg-surface-subtle/60">
               {inspector}
             </aside>
           )}

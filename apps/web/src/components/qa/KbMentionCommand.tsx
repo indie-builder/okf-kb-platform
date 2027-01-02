@@ -5,7 +5,7 @@ import type * as T from "@/types";
 import { KbModeIcon } from "./OkfInlineCitationTag";
 
 const WRAP =
-  "absolute right-0 bottom-full left-0 z-30 mb-2 overflow-hidden rounded-[10px] border border-border bg-surface shadow-[0_0_0_1px_rgba(15,15,16,0.04),0_12px_32px_-8px_rgba(15,15,16,0.14)]";
+  "absolute right-0 bottom-full left-0 z-30 mb-2 overflow-hidden rounded-[12px] border border-border bg-surface shadow-[var(--shadow-popover)]";
 const KB_HEADING = "知识库（选择后定向范围并插入提及）";
 const PAGE_HEADING = "当前知识库页面（插入路径线索）";
 

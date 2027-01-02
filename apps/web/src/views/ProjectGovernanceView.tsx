@@ -170,7 +170,7 @@ const DEFAULT_KEY = {
 };
 
 const ROW_CLS =
-  "group border-border-subtle hover:bg-surface-subtle @max-[920px]:block @max-[920px]:px-4 @max-[920px]:py-3";
+  "group border-border-subtle transition-[background-color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover @max-[920px]:block @max-[920px]:px-4 @max-[920px]:py-3";
 const MONO_N = "font-mono text-[12px] tabular-nums";
 const MONO_M = `${MONO_N} text-muted-foreground`;
 const MONO_XS = "font-mono text-xs tabular-nums";
@@ -180,37 +180,53 @@ const DAY_MS = 86_400_000;
 
 const COLS = {
   mem: [
-    ["成员", "min-w-[180px] pl-6", "pl-6"],
+    ["成员", "min-w-[180px]"],
     ["邮箱", "min-w-[200px]", "font-mono text-[12px] text-muted-foreground"],
     ["工作区角色", "w-[168px]"],
     ["加入时间", "w-[120px]", MONO_M],
-    ["操作", "w-[68px] pr-6 text-right", "pr-6"],
+    ["操作", "w-[68px] text-right"],
   ] as Col[],
   inv: [
-    [
-      "邀请邮箱",
-      "",
-      "min-w-[200px] pl-6 font-mono text-[12.5px] text-foreground",
-    ],
+    ["邀请邮箱", "", "min-w-[200px] font-mono text-[12.5px] text-foreground"],
     ["角色", "", "w-[116px]"],
     ["有效期", "", `w-[176px] ${MONO_N}`],
     ["邀请时间", "", `w-[120px] ${MONO_M}`],
-    ["操作", "", "w-[68px] pr-6"],
+    ["操作", "", "w-[68px]"],
   ] as Col[],
   key: [
-    ["密钥名称", "min-w-[170px] pl-6", "pl-6"],
+    ["密钥名称", "min-w-[170px]"],
     ["角色", "w-[104px]"],
     ["操作权限", "min-w-[190px]"],
     ["知识库范围", "w-[112px]", `${MONO_N} text-text-secondary`],
     ["最近使用", "w-[108px]", MONO_M],
     ["有效期", "w-[144px]", MONO_N],
-    ["操作", "w-[64px] pr-6 text-right", "pr-6"],
+    ["操作", "w-[64px] text-right"],
   ] as Col[],
 };
 
 const tr = (key: string, ...cells: ReactNode[]): RowData => ({ key, cells });
-const roleVar = (r: T.RbacRole) =>
-  r === "owner" ? ("accent" as const) : ("secondary" as const);
+const ROLE_DOT = {
+  owner: "bg-[var(--brand-blue)]",
+  admin: "bg-foreground/75",
+  editor: "bg-[var(--border-hover)]",
+  viewer: "bg-[var(--border-control)]",
+} as const;
+const roleBadge = (r: T.RbacRole) => (
+  <Badge
+    variant={r === "owner" ? "accent" : r === "admin" ? "outline" : "secondary"}
+    className={cn(
+      "gap-1.5",
+      r === "admin" && "border-border-strong bg-surface-subtle text-foreground",
+      r === "viewer" && "text-muted-foreground",
+    )}
+  >
+    <span
+      className={cn("size-1.5 shrink-0 rounded-full", ROLE_DOT[r])}
+      aria-hidden
+    />
+    {RL[r] ?? r}
+  </Badge>
+);
 const errMsg = (e: unknown, fb: string) =>
   e instanceof Error ? e.message : fb;
 const toggleArr = <V,>(a: V[], v: V, on: boolean) =>
@@ -251,7 +267,21 @@ function expirySpan(iso?: string) {
   const rem = t - Date.now();
   const tone = rem <= 0 ? "expired" : rem <= 7 * DAY_MS ? "soon" : "muted";
   return (
-    <span className={EXP_CLS[tone]}>
+    <span
+      className={cn(
+        "inline-flex items-center gap-1.5 tabular-nums",
+        EXP_CLS[tone],
+      )}
+    >
+      {tone !== "muted" && (
+        <span
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            tone === "expired" ? "bg-err-dot" : "bg-warn-dot",
+          )}
+          aria-hidden
+        />
+      )}
       {tone === "expired"
         ? `已过期 (${d})`
         : tone === "soon"
@@ -339,12 +369,18 @@ function DataTable(p: {
           <Tbl.TableHeader className="@max-[920px]:sr-only">
             <Tbl.TableRow
               className={cn(
-                "bg-surface-subtle hover:bg-surface-subtle",
-                !p.loading && "border-b border-border",
+                "bg-surface-subtle/60 hover:bg-surface-subtle/60",
+                !p.loading && "border-b border-border-subtle",
               )}
             >
               {p.cols.map(([l, hc]) => (
-                <Tbl.TableHead key={l} className={hc}>
+                <Tbl.TableHead
+                  key={l}
+                  className={cn(
+                    hc,
+                    "first:pl-4 min-[860px]:first:pl-6 last:pr-4 min-[860px]:last:pr-6",
+                  )}
+                >
                   {l}
                 </Tbl.TableHead>
               ))}
@@ -361,9 +397,8 @@ function DataTable(p: {
                 <Tbl.TableCell
                   key={p.cols[i][0]}
                   className={cn(
-                    p.loading
-                      ? cn(i === 0 && "pl-6", i === p.cols.length - 1 && "pr-6")
-                      : p.cols[i][2],
+                    p.loading ? undefined : p.cols[i][2],
+                    "@min-[920px]:first:pl-6 @min-[920px]:last:pr-6",
                     "@max-[920px]:grid @max-[920px]:w-full @max-[920px]:min-w-0 @max-[920px]:max-w-none @max-[920px]:grid-cols-[5rem_minmax(0,1fr)] @max-[920px]:items-center @max-[920px]:gap-3 @max-[920px]:whitespace-normal @max-[920px]:px-0 @max-[920px]:py-1",
                     node === false && "@max-[920px]:hidden",
                   )}
@@ -402,7 +437,7 @@ function ScopesCell({ scopes }: { scopes: T.ApiKeyScope[] }) {
             <button
               type="button"
               aria-label={`查看全部 ${scopes.length} 项权限范围`}
-              className="inline-flex cursor-pointer items-center rounded-[5px] border border-border bg-surface-subtle px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-text-secondary outline-none hover:bg-surface-hover focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)]"
+              className="inline-flex cursor-pointer items-center rounded-[6px] border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-text-secondary outline-none transition-[transform,scale,background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] hover:border-border-strong hover:bg-surface-hover hover:text-foreground active:scale-[0.97] focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] motion-reduce:active:scale-100"
             >
               +{scopes.length - 3}
             </button>
@@ -443,10 +478,10 @@ function SubView(p: {
       <>
         <PS.PageHeader icon={iconNode} title={p.title} />
         <div className="flex flex-1 flex-col items-center justify-center gap-2.5 bg-surface px-6 py-16 text-center">
-          <span className="flex size-10 items-center justify-center rounded-[10px] border border-border bg-surface-subtle text-muted-foreground">
+          <span className="flex size-11 items-center justify-center rounded-[12px] border border-border-subtle bg-surface-subtle text-muted-foreground shadow-[var(--shadow-pill)]">
             {ic(L.ShieldAlert, 20)}
           </span>
-          <h2 className="m-0 text-[15px] font-semibold text-foreground">
+          <h2 className="m-0 text-[15.5px] font-semibold tracking-normal text-foreground">
             无权访问「{p.title}」
           </h2>
           <p className="m-0 max-w-sm text-[13px] text-muted-foreground">
@@ -480,7 +515,7 @@ const refreshBanner = (
   <div
     role="alert"
     className={cn(
-      "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-6 py-2 text-[12.5px] text-warn",
+      "mx-6 mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[10px] border border-warn-border/80 bg-warn-bg/75 px-3.5 py-2 text-[12.5px] text-warn max-[860px]:mx-4",
       className,
     )}
   >
@@ -593,7 +628,7 @@ function UsageRows(p: {
         refreshBanner(
           `用量统计刷新失败，当前保留上次内容（${p.warning}）`,
           p.onRetry,
-          "mb-2 rounded-[8px] border px-3",
+          "mx-0 mt-0 mb-2 max-[860px]:mx-0 px-3",
         )}
       <Row
         label="调用与 Token 消耗"
@@ -622,13 +657,21 @@ function UsageRows(p: {
               <span className="font-mono tabular-nums text-foreground">
                 {fmtTok(u.totalTokens)} / {fmtTok(u.monthlyQuotaTokens)} tokens
               </span>
-              {u.quotaExceeded && (
-                <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-err">
+              {u.quotaExceeded ? (
+                <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-err-border bg-err-bg px-2 py-0.5 text-[12px] font-medium text-err">
                   <span
                     className="size-1.5 rounded-full bg-err-dot"
                     aria-hidden
                   />
                   已超额
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-ok-border bg-ok-bg px-2 py-0.5 text-[12px] font-medium text-ok">
+                  <span
+                    className="size-1.5 rounded-full bg-ok-dot"
+                    aria-hidden
+                  />
+                  正常
                 </span>
               )}
             </>
@@ -664,7 +707,7 @@ function AuditFooter(p: {
 }) {
   const { page, size, total, loading, set, totalPages } = p;
   return (
-    <div className="flex h-[48px] shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border bg-surface-subtle px-6 max-[860px]:h-auto max-[860px]:px-4 max-[860px]:py-2">
+    <div className="flex h-[48px] shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border-subtle bg-surface-subtle/60 px-6 max-[860px]:h-auto max-[860px]:px-4 max-[860px]:py-2">
       <div className="flex items-center gap-3">
         <span className={MONO_M}>
           第 {page} / {totalPages} 页 · 共 {total} 条
@@ -803,7 +846,7 @@ function KeyFields(p: {
           </Button>
         </div>
         {preset && (
-          <div className="rounded-[8px] border border-border bg-surface-subtle px-3 py-2.5 text-[13px] leading-5 text-text-secondary">
+          <div className="rounded-[10px] border border-border-subtle bg-surface-subtle/70 px-3.5 py-2.5 text-[13px] leading-5 text-text-secondary">
             <p className="mb-1 font-medium text-foreground">
               {RL[s.keyRole]}
               <span className="ml-2 font-mono text-xs text-muted-foreground">
@@ -920,7 +963,7 @@ function KeyFields(p: {
               {available(s.keyRole).map((sc) => (
                 <label
                   key={sc}
-                  className="flex cursor-pointer items-start gap-2 rounded-[7px] px-1.5 py-2 hover:bg-surface-subtle"
+                  className="flex cursor-pointer items-start gap-2 rounded-[7px] px-1.5 py-2 transition-[background-color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover"
                 >
                   <Checkbox
                     className="mt-0.5"
@@ -967,11 +1010,11 @@ function KeyFields(p: {
         )}
         {s.keyLimited ? (
           <>
-            <div className="max-h-40 overflow-y-auto rounded-[8px] border border-border p-1">
+            <div className="max-h-40 overflow-y-auto rounded-[10px] border border-border-subtle bg-surface-subtle/40 p-1">
               {kbs.map((k) => (
                 <label
                   key={k.id}
-                  className="flex min-h-9 cursor-pointer items-center gap-2 rounded-[6px] px-2 py-1 text-[13px] hover:bg-surface-subtle"
+                  className="flex min-h-9 cursor-pointer items-center gap-2 rounded-[6px] px-2 py-1 text-[13px] transition-[background-color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover"
                 >
                   <Checkbox
                     checked={s.keyKbIds.includes(k.id)}
@@ -1970,6 +2013,7 @@ export function ProjectGovernanceView({
   );
   const banner = (
     id: string,
+    tone: "ok" | "accent",
     lead: string,
     code: string,
     copyTxt: string,
@@ -1978,13 +2022,28 @@ export function ProjectGovernanceView({
   ) => (
     <div
       data-agent-hidden
-      className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-ok-border bg-ok-bg px-6 py-3 text-[13px] text-ok"
+      className={cn(
+        "mx-6 mt-4 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-[10px] border px-4 py-3 text-[13px] max-[860px]:mx-4",
+        tone === "ok"
+          ? "border-ok-border bg-ok-bg/85 text-ok"
+          : "border-accent-border bg-accent/80 text-accent-foreground",
+      )}
     >
-      <div className="min-w-0 flex-1 break-all">
-        <strong>{lead}</strong>{" "}
-        <code className="rounded-[5px] border border-ok-border bg-surface px-1.5 py-0.5 font-mono text-xs text-foreground">
-          {code}
-        </code>
+      <div className="flex min-w-0 flex-1 items-start gap-2.5 break-all">
+        <span className="mt-0.5 shrink-0">
+          {ic(tone === "ok" ? L.KeyRound : L.Link2, 14)}
+        </span>
+        <div className="min-w-0 flex-1">
+          <strong className="font-semibold">{lead}</strong>{" "}
+          <code
+            className={cn(
+              "rounded-[6px] border bg-surface px-2 py-0.5 font-mono text-xs text-foreground shadow-[0_1px_1px_rgba(15,23,42,0.03)]",
+              tone === "ok" ? "border-ok-border/80" : "border-accent-border/80",
+            )}
+          >
+            {code}
+          </code>
+        </div>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         <Button
@@ -2082,17 +2141,15 @@ export function ProjectGovernanceView({
           >
             {m.email}
           </span>,
-          canEdit ? (
-            sel(
-              memberRoles,
-              m.role,
-              (r) => onRoleChange(m, r),
-              `修改 ${m.email} 的角色`,
-              "h-8 w-[140px] border-transparent bg-transparent hover:border-border hover:bg-surface focus-visible:border-primary",
-            )
-          ) : (
-            <Badge variant={roleVar(m.role)}>{RL[m.role] ?? m.role}</Badge>
-          ),
+          canEdit
+            ? sel(
+                memberRoles,
+                m.role,
+                (r) => onRoleChange(m, r),
+                `修改 ${m.email} 的角色`,
+                "h-8 w-[140px] border-transparent bg-transparent hover:border-border-strong hover:bg-surface focus-visible:border-[var(--ring)]",
+              )
+            : roleBadge(m.role),
           formatRelativeTime(m.createdAt),
           (canEdit || canXfer) &&
             rowMenu(
@@ -2137,6 +2194,7 @@ export function ProjectGovernanceView({
             s.createdInv &&
             banner(
               "invite-link",
+              "accent",
               `邀请链接已生成（仅展示一次，受邀人 ${s.createdInv.email} · ${RL[s.createdInv.role]}）：`,
               s.createdInv.url,
               "复制邀请链接",
@@ -2159,8 +2217,8 @@ export function ProjectGovernanceView({
               }
             />
             {effectiveCanManageMembers && invites.length > 0 && (
-              <div className="border-t border-border">
-                <div className="flex items-center justify-between border-b border-border-subtle bg-surface-subtle px-6 py-2.5">
+              <div className="border-t border-border-subtle">
+                <div className="flex items-center justify-between border-b border-border-subtle bg-surface-subtle/60 px-4 py-2.5 min-[860px]:px-6">
                   <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold tabular-nums text-text-secondary">
                     {ic(L.Mail, 13, "text-muted-foreground")}待接受邀请 (
                     {invites.length})
@@ -2181,9 +2239,7 @@ export function ProjectGovernanceView({
                       >
                         {it.email}
                       </span>,
-                      <Badge variant="secondary">
-                        {RL[it.role] ?? it.role}
-                      </Badge>,
+                      roleBadge(it.role),
                       expirySpan(it.expiresAt),
                       formatRelativeTime(it.createdAt),
                       rowMenu(`更多邀请操作 ${it.email}`, [
@@ -2238,7 +2294,7 @@ export function ProjectGovernanceView({
               {k.prefix}...
             </div>
           </>,
-          <Badge variant={roleVar(k.role)}>{RL[k.role] ?? k.role}</Badge>,
+          roleBadge(k.role),
           <ScopesCell scopes={k.scopes ?? []} />,
           k.allowedKbIds == null
             ? "全部知识库"
@@ -2273,8 +2329,13 @@ export function ProjectGovernanceView({
               ) : (
                 kbs.length > 0 && (
                   <Menu.DropdownMenu>
-                    <Menu.DropdownMenuTrigger className="h-8 w-auto shrink-0 gap-1.5 whitespace-nowrap rounded-[6px] border border-border bg-surface px-2.5 text-[13px] text-foreground hover:border-border-strong hover:bg-surface-subtle">
-                      MCP 与 CLI {ic(L.ChevronDown)}
+                    <Menu.DropdownMenuTrigger className="h-8 w-auto shrink-0 gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--border-control)] bg-surface px-2.5 text-[13px] font-medium text-foreground shadow-[0_1px_1px_rgba(15,23,42,0.03)] hover:border-[var(--border-hover)] hover:bg-surface-subtle [&[data-open]_svg:last-child]:rotate-180">
+                      MCP 与 CLI{" "}
+                      <L.ChevronDown
+                        size={13}
+                        className="text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none"
+                        aria-hidden
+                      />
                     </Menu.DropdownMenuTrigger>
                     <Menu.DropdownMenuContent>
                       {kbs.map((kb) => (
@@ -2314,6 +2375,7 @@ export function ProjectGovernanceView({
           {s.secret &&
             banner(
               "secret",
+              "ok",
               "新密钥明文（仅展示一次，请立即保存）：",
               s.secret,
               "复制密钥",
@@ -2483,7 +2545,7 @@ export function ProjectGovernanceView({
             </PS.PageState>
           ) : (
             <ScrollArea className="@container min-h-0 flex-1 bg-surface">
-              <div className="grid grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,1fr)_130px_16px] items-center gap-6 border-b border-border bg-surface-subtle px-7 py-2.5 text-xs font-medium text-muted-foreground @max-[800px]:hidden">
+              <div className="grid grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,1fr)_130px_16px] items-center gap-6 border-b border-border-subtle bg-surface-subtle/60 px-4 py-2.5 text-xs font-medium text-muted-foreground min-[860px]:px-6 @max-[800px]:hidden">
                 <span>操作</span>
                 <span>操作人</span>
                 <span>对象</span>
@@ -2492,13 +2554,14 @@ export function ProjectGovernanceView({
               <div className="divide-y divide-border-subtle">
                 {auditLogs.map((l) => (
                   <Button
+                    type="button"
                     variant="ghost"
                     key={l.id}
-                    className="grid h-auto w-full grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,1fr)_130px_16px] items-center gap-x-6 gap-y-1 rounded-none px-7 py-3 text-left font-normal hover:bg-surface-subtle @max-[800px]:grid-cols-[minmax(0,1fr)_auto] @max-[800px]:gap-x-2 @max-[800px]:px-4"
+                    className="group grid h-auto w-full grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,1fr)_130px_16px] items-center justify-normal gap-x-6 gap-y-1 rounded-none px-4 py-3 text-left font-normal whitespace-normal text-foreground hover:bg-surface-hover hover:text-foreground active:scale-100 focus-visible:outline-offset-[-2px] min-[860px]:px-6 @max-[800px]:grid-cols-[minmax(0,1fr)_auto] @max-[800px]:gap-x-2"
                     onClick={() => set({ auditEntry: l })}
                   >
                     <span
-                      className="min-w-0 truncate text-sm font-semibold text-foreground"
+                      className="min-w-0 truncate text-[13.5px] font-medium text-foreground"
                       title={auditLabel(l.action)}
                     >
                       {auditLabel(l.action)}
@@ -2519,7 +2582,7 @@ export function ProjectGovernanceView({
                         {targets[l.resourceType] ?? l.resourceType}
                       </span>
                       <span
-                        className="truncate text-xs text-muted-foreground"
+                        className="truncate font-mono text-xs text-muted-foreground"
                         title={resource(l) ?? undefined}
                       >
                         {resource(l)}
@@ -2528,13 +2591,13 @@ export function ProjectGovernanceView({
                     <time
                       dateTime={l.createdAt}
                       title={new Date(l.createdAt).toLocaleString()}
-                      className="text-[13px] tabular-nums text-muted-foreground @max-[800px]:col-start-2 @max-[800px]:row-start-1"
+                      className="font-mono text-[12px] tabular-nums text-muted-foreground @max-[800px]:col-start-2 @max-[800px]:row-start-1"
                     >
                       {formatRelativeTime(l.createdAt)}
                     </time>
                     <L.ChevronRight
                       size={15}
-                      className="text-muted-foreground @max-[800px]:hidden"
+                      className="text-muted-foreground transition-[transform,translate,color] duration-[160ms] ease-[var(--ease-out)] group-hover:translate-x-0.5 group-hover:text-foreground motion-reduce:transition-none @max-[800px]:hidden"
                       aria-hidden
                     />
                   </Button>
@@ -2591,7 +2654,13 @@ export function ProjectGovernanceView({
                           key={label}
                         >
                           <dt className="text-muted-foreground">{label}</dt>
-                          <dd className="wrap-anywhere text-foreground">
+                          <dd
+                            className={cn(
+                              "wrap-anywhere text-foreground",
+                              label.endsWith("ID") &&
+                                "font-mono text-[12px] tabular-nums",
+                            )}
+                          >
                             {value}
                           </dd>
                           {label.endsWith("ID") && (
@@ -2684,7 +2753,7 @@ export function ProjectGovernanceView({
                 label="工作区 Slug"
                 description="工作区唯一标识，删除工作区时需输入该标识进行二次校验。"
               >
-                <code className="font-mono text-[13px] text-foreground">
+                <code className="rounded-[6px] border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-[12.5px] text-foreground">
                   {workspace?.slug ?? "-"}
                 </code>
               </Row>
@@ -2738,22 +2807,24 @@ export function ProjectGovernanceView({
               title="危险操作"
               description="以下操作仅工作区所有者可执行，删除后数据不可恢复。"
             >
-              <Row
-                label="删除当前工作区"
-                description={`永久删除「${workspace.name}」及其下属全部知识库、文档、原始资料、成员与 API 密钥。`}
-                className="[&>div:first-child>div:first-child]:text-err"
-              >
-                <div className="flex justify-end">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="border-err-border text-err hover:border-[#F97066] hover:bg-err-bg hover:text-err"
-                    onClick={() => set({ delSlug: "", modal: "del" })}
-                  >
-                    {ic(L.Trash2)}删除工作区
-                  </Button>
-                </div>
-              </Row>
+              <div className="mt-2 rounded-[10px] border border-err-border/70 bg-err-bg/60 px-4">
+                <Row
+                  label="删除当前工作区"
+                  description={`永久删除「${workspace.name}」及其下属全部知识库、文档、原始资料、成员与 API 密钥。`}
+                  className="border-b-0 [&>div:first-child>div:first-child]:text-err"
+                >
+                  <div className="flex justify-end">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="border-err-border bg-surface text-err hover:border-[var(--destructive)] hover:bg-err-bg hover:text-err"
+                      onClick={() => set({ delSlug: "", modal: "del" })}
+                    >
+                      {ic(L.Trash2)}删除工作区
+                    </Button>
+                  </div>
+                </Row>
+              </div>
             </Section>
           )}
         </PS.PageSettingBody>

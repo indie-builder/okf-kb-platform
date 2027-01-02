@@ -39,9 +39,9 @@ const WARNING_META: Record<OkfLintWarningCode, [string, string, string]> = {
 };
 const WARNING_ORDER = Object.keys(WARNING_META) as OkfLintWarningCode[];
 const SUB_HDR =
-  "flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle px-4 py-2 text-xs md:px-6";
+  "flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-4 py-2 text-xs min-[860px]:px-6";
 const SUB_ROW =
-  "flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs transition-colors duration-150 hover:bg-surface-subtle md:px-6";
+  "flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs transition-colors duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover min-[860px]:px-6";
 
 interface KbLintHealthProps {
   config: ApiConfig;
@@ -161,7 +161,7 @@ export function KbLintHealth(p: KbLintHealthProps) {
                   key={r}
                   type="button"
                   onClick={() => p.onNavigateWiki(r)}
-                  className="cursor-pointer font-mono text-xs text-text-secondary transition-colors duration-150 hover:text-accent-foreground hover:underline"
+                  className="cursor-pointer font-mono text-xs text-text-secondary transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-accent-foreground hover:underline"
                 >
                   {titleOf(r)}
                   {i < refs.length - 1 ? "、" : ""}
@@ -196,14 +196,14 @@ export function KbLintHealth(p: KbLintHealthProps) {
   const chev = (
     <ChevronRight
       size={14}
-      className={`shrink-0 text-muted-foreground transition-transform duration-150 ${expanded ? "rotate-90" : ""}`}
+      className={`shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none ${expanded ? "rotate-90" : ""}`}
     />
   );
 
   if (lintQuery.isError && (!report || terminalError)) {
     return (
       <PageState
-        className="border-b border-border py-6"
+        className="border-b border-border-subtle py-6"
         title="加载规范体检结果失败"
         retry={() => void lintQuery.refetch()}
       />
@@ -214,7 +214,7 @@ export function KbLintHealth(p: KbLintHealthProps) {
     lintQuery.isError && report && !terminalError ? (
       <div
         role="alert"
-        className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn md:px-6"
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn min-[860px]:px-6"
       >
         <span
           className="min-w-0 truncate"
@@ -257,7 +257,7 @@ export function KbLintHealth(p: KbLintHealthProps) {
         ]}
       >
         {expanded && (
-          <div className="divide-y divide-border border-t border-border">
+          <div className="divide-y divide-border-subtle border-t border-border-subtle">
             {groups.map(([key, hdr, count, rows]) => (
               <div key={key} className="bg-surface">
                 <div className={SUB_HDR}>

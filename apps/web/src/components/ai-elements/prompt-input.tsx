@@ -63,7 +63,7 @@ export const PromptInput = ({
       onSubmit={handleSubmit}
       {...props}
     >
-      <InputGroup className="overflow-hidden rounded-[10px] border-[var(--border-control)] bg-surface shadow-[0_2px_8px_-2px_rgba(15,15,16,0.06)]">
+      <InputGroup className="overflow-hidden rounded-[14px] bg-surface shadow-[var(--shadow-card)] transition-[border-color,box-shadow] duration-[160ms] ease-[var(--ease-out)] focus-within:border-[var(--ring)] focus-within:shadow-[0_0_0_3px_rgba(37,99,235,0.10)] has-[[data-slot=input-group-control]:focus]:border-[var(--ring)] has-[[data-slot=input-group-control]:focus]:shadow-[0_0_0_3px_rgba(37,99,235,0.10)] has-[[data-input-group-control]:focus]:border-[var(--ring)] has-[[data-input-group-control]:focus]:shadow-[0_0_0_3px_rgba(37,99,235,0.10)]">
         {children}
       </InputGroup>
     </form>
@@ -178,7 +178,9 @@ export const PromptInputButton = ({
       <TooltipTrigger render={button} />
       <TooltipContent side={side}>
         {content}
-        {shortcut && <span className="ml-2 text-white/75">{shortcut}</span>}
+        {shortcut && (
+          <span className="ml-2 text-primary-foreground/75">{shortcut}</span>
+        )}
       </TooltipContent>
     </Tooltip>
   );

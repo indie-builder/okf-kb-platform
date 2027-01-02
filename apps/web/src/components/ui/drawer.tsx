@@ -49,7 +49,7 @@ export const DrawerTitle = ({
 }: P<typeof UiDrawerTitle>) => (
   <UiDrawerTitle
     className={cn(
-      "m-0 text-base font-semibold tracking-[-0.015em] text-foreground",
+      "m-0 text-base font-semibold tracking-normal text-foreground",
       className,
     )}
     {...props}

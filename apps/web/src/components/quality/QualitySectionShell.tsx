@@ -58,9 +58,9 @@ type Ctx = {
 export type FieldSpec = readonly [string, string, string, string?];
 
 export const CLS = {
-  bar: "flex min-h-[44px] flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-4 py-2 md:px-6",
-  row: "flex flex-wrap items-start justify-between gap-3 max-[760px]:flex-col max-[760px]:items-stretch max-[760px]:[&>*]:max-w-full px-4 py-3 transition-colors duration-150 hover:bg-surface-subtle md:px-6",
-  box: "rounded-[8px] border border-border bg-surface-subtle",
+  bar: "flex min-h-[46px] flex-wrap items-center justify-between gap-2.5 border-b border-border-subtle bg-[color-mix(in_srgb,var(--surface-subtle)_55%,var(--background))] px-4 py-2.5 text-[13px] transition-colors duration-[160ms] ease-[var(--ease-out)] min-[860px]:px-6",
+  row: "flex flex-wrap items-start justify-between gap-3 max-[760px]:flex-col max-[760px]:items-stretch max-[760px]:[&>*]:max-w-full px-4 py-3.5 transition-colors duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover min-[860px]:px-6",
+  box: "rounded-[10px] border border-border-subtle bg-surface-subtle/60",
   mono: "font-mono text-xs tabular-nums",
 };
 
@@ -177,7 +177,7 @@ export function useQueue<
   const failure =
     enabled && !q.isFetching && q.isError && (!data || terminalError) ? (
       <PageState
-        className="border-b border-border py-6"
+        className="border-b border-border-subtle py-6"
         title={"无法加载" + name}
         retry={() => void q.refetch()}
       >
@@ -198,7 +198,7 @@ export function useQueue<
     q.isError && Boolean(data) && !terminalError ? (
       <div
         role="alert"
-        className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn md:px-6"
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn min-[860px]:px-6"
       >
         <span
           className="min-w-0 truncate"
@@ -297,7 +297,7 @@ export function useQueue<
   const toolbar = (filter?: N, action?: N, onRefresh?: () => void) => (
     <>
       <PageToolbar
-        className="sticky top-0 z-[1]"
+        className="sticky top-0 z-10"
         left={
           <>
             {filter}
@@ -362,7 +362,7 @@ export const pageLink = (t: string, onClick: () => void, cls = "") => (
   <button
     type="button"
     onClick={onClick}
-    className={`inline-flex max-w-full cursor-pointer items-center gap-1.5 font-medium text-foreground transition-colors duration-150 hover:text-accent-foreground ${cls}`}
+    className={`inline-flex max-w-full cursor-pointer items-center gap-1.5 font-medium text-foreground transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-accent-foreground ${cls}`}
   >
     <FileText
       size={13}
@@ -505,7 +505,7 @@ export function QualitySectionShell(p: {
     );
   const hdr = (
     <>
-      <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">
+      <h2 className="text-[15px] font-semibold tracking-normal text-foreground">
         {p.title}
       </h2>
       {p.summary && (
@@ -515,14 +515,14 @@ export function QualitySectionShell(p: {
   );
   const t = p.toggle;
   const bar =
-    "flex min-h-[42px] w-full items-center justify-between gap-3 bg-surface-subtle px-4 py-2 transition-colors duration-150 md:px-6";
+    "flex min-h-[46px] w-full items-center justify-between gap-3 bg-surface-subtle/50 px-4 py-2.5 transition-colors duration-[160ms] ease-[var(--ease-out)] min-[860px]:px-6";
   return (
-    <section className="flex flex-col border-b border-border bg-surface">
+    <section className="flex flex-col border-b border-border-subtle bg-surface">
       <button
         type="button"
         aria-expanded={t[0]}
         onClick={t[1]}
-        className={`${bar} cursor-pointer text-left hover:bg-surface-subtle`}
+        className={`${bar} cursor-pointer text-left hover:bg-surface-hover`}
       >
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {t[3]}
@@ -680,10 +680,10 @@ export const Confirm = (p: {
 );
 
 const DCLS = {
-  m: "bg-surface-subtle font-semibold text-muted-foreground",
-  h: "bg-accent font-semibold text-accent-foreground",
-  a: "bg-ok-bg text-ok",
-  d: "bg-err-bg text-err",
+  m: "bg-surface-subtle/80 font-semibold text-muted-foreground",
+  h: "bg-accent/70 font-semibold text-accent-foreground",
+  a: "bg-ok-bg/80 text-ok",
+  d: "bg-err-bg/80 text-err",
   c: "text-foreground",
 } as const;
 export type DiffLine = readonly [keyof typeof DCLS, string, string, string];
@@ -723,7 +723,7 @@ export const DiffView = (p: {
 }) =>
   !p.lines.length ? (
     p.empty ? (
-      <div className="px-4 py-4 text-xs text-muted-foreground md:px-6">
+      <div className="px-4 py-4 text-xs text-muted-foreground min-[860px]:px-6">
         {p.empty}
       </div>
     ) : null
@@ -738,9 +738,11 @@ export const DiffView = (p: {
             <>
               <span
                 aria-hidden="true"
-                className="w-20 shrink-0 select-none border-r border-border-subtle px-2 text-right text-xs tabular-nums text-muted-foreground"
+                className="w-20 shrink-0 select-none border-r border-border-subtle px-2 py-[1px] text-right text-[11px] leading-[1.65] tabular-nums text-muted-foreground"
               >{`${o.padStart(3)} ${n.padStart(3)}`}</span>
-              <span className="flex-1 whitespace-pre px-3">{text || " "}</span>
+              <span className="flex-1 whitespace-pre px-3 py-[1px] leading-[1.65]">
+                {text || " "}
+              </span>
             </>
           ) : (
             text || " "

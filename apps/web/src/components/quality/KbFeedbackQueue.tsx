@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ExternalLink,
   Flag,
+  MessageSquare,
   RotateCcw,
 } from "lucide-react";
 import {
@@ -70,7 +71,7 @@ const CONV_F: Q.FieldSpec[] = [
   ["src", "关联 OKF 文档路径（可选）", "例如：architecture/auth.md", "mono"],
 ];
 const DOC_CLS =
-  "rounded-[5px] border border-border bg-surface px-2 py-0.5 text-xs text-accent-foreground transition-colors duration-150 hover:border-accent-border hover:bg-accent";
+  "rounded-[6px] border border-border-subtle bg-surface px-2 py-0.5 text-xs text-accent-foreground transition-[transform,scale,background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] hover:border-accent-border hover:bg-accent motion-reduce:active:scale-100";
 
 interface KbFeedbackQueueProps {
   config: ApiConfig;
@@ -328,7 +329,7 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
       : null;
     const hi =
       p.highlightFeedbackId === item.id
-        ? "bg-accent text-foreground shadow-[inset_0_0_0_1px_var(--accent-border)] hover:bg-accent"
+        ? "bg-accent/55 text-foreground shadow-[inset_2px_0_0_var(--brand-blue),inset_0_0_0_1px_var(--accent-border)] hover:bg-accent/70"
         : "";
     const st = (s: ChatGovernanceStatus) => () => setStatus(item, s);
     const navDoc = () => doc && p.onNavigateWiki(doc, true);
@@ -362,7 +363,7 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
             {(item.tags.length > 0 ? item.tags : [null]).map((t) => (
               <span
                 key={t ?? "d"}
-                className={`inline-flex rounded-[5px] border border-border bg-surface-subtle px-2 py-0.5 text-xs ${t ? "font-medium text-text-secondary" : "text-muted-foreground"}`}
+                className={`inline-flex rounded-[6px] border border-border-subtle bg-surface-subtle/70 px-2 py-0.5 text-xs ${t ? "font-medium text-text-secondary" : "text-muted-foreground"}`}
               >
                 {t ? (TAGS[t] ?? t) : "回答有误"}
               </span>
@@ -381,7 +382,7 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
             {item.comment || "用户未填写额外备注"}
           </p>
           {activeOriginal?.id === item.id && (
-            <div className="mt-1 max-h-64 overflow-auto rounded-[8px] border border-border bg-surface-subtle p-3 text-[13px] leading-relaxed wrap-anywhere">
+            <div className="mt-1 max-h-64 overflow-auto rounded-[10px] border border-border-subtle bg-surface-subtle/60 p-3 text-[13px] leading-relaxed wrap-anywhere">
               <h3 className="mb-2 font-semibold whitespace-pre-wrap text-foreground">
                 {activeOriginal.question || "原提问不可用"}
               </h3>
@@ -443,7 +444,7 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
       )}
       {accessBlocked ? (
         <PageState
-          className="min-h-64 border-b border-border py-6"
+          className="min-h-64 border-b border-border-subtle py-6"
           title={isUnauthorized ? "无法加载问答反馈" : "无权访问问答反馈"}
           description={
             isUnauthorized
@@ -451,6 +452,28 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
               : "当前账号缺少 page:write 权限或权限已被收回，已清除本地问答反馈缓存。"
           }
           retry={() => queue.refresh()}
+        />
+      ) : !queue.failure &&
+        !queue.loading &&
+        !queue.query &&
+        queue.data?.pagination?.total === 0 ? (
+        <PageState
+          className="min-h-72"
+          icon={<MessageSquare size={20} aria-hidden />}
+          title={
+            filter === "pending"
+              ? "暂无待处理反馈"
+              : filter === "resolved"
+                ? "暂无已解决反馈"
+                : "暂无问答反馈"
+          }
+          description={
+            <span className="text-[13px]">
+              {filter === "pending"
+                ? "用户在 AI 对话中点踩或标记回答有误的反馈会汇总到这里，便于复核来源与沉淀标准问答。"
+                : "当前筛选状态下暂无用户反馈记录。"}
+            </span>
+          }
         />
       ) : (
         queue.state || (

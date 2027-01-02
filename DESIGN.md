@@ -1,231 +1,135 @@
 ---
 name: OKF-KB Platform Design System
-description: "纯浅色 Linear 风格 + PayerMax 品牌配色（#3782FF / #00C352 / #0F0F10），下钻式二级左侧栏、@ui-sdk/react 与 Tailwind CSS v4。"
+description: "Alabaster Studio & Obsidian Ink — 双平面单侧栏 AI 知识工作台、Emil Kowalski Design Engineering 工艺、@ui-sdk/react 与 Tailwind CSS v4。"
 colors:
-  brand-blue: "#3782FF"
-  primary: "#256FE8"
-  primary-hover: "#1B5FD6"
-  primary-active: "#174EB5"
-  brand-blue-ink: "#1D63DF"
-  brand-blue-soft: "#EEF4FF"
-  brand-blue-border: "#C9DDFE"
-  verified-emerald: "#00C352"
-  verified-emerald-ink: "#007A33"
-  verified-emerald-soft: "#ECFDF3"
-  verified-emerald-border: "#A7F3C4"
+  shell: "#F4F5F7"
+  canvas: "#FFFFFF"
+  surface-subtle: "#F8F9FB"
+  surface-muted: "#EFF1F5"
+  surface-hover: "rgba(15, 23, 42, 0.045)"
+  surface-active: "rgba(15, 23, 42, 0.08)"
+  action-primary: "#111214"
+  action-primary-hover: "#23262B"
+  action-primary-active: "#090A0B"
+  action-primary-fg: "#FFFFFF"
+  accent-cobalt: "#2563EB"
+  accent-cobalt-hover: "#1D4ED8"
+  accent-cobalt-ink: "#1D4ED8"
+  accent-cobalt-soft: "#EFF6FF"
+  accent-cobalt-border: "#BFDBFE"
+  verified-emerald: "#10B981"
+  verified-emerald-ink: "#047857"
+  verified-emerald-soft: "#ECFDF5"
+  verified-emerald-border: "#A7F3D0"
   warning-amber: "#F59E0B"
-  warning-amber-ink: "#9A4A00"
-  warning-amber-soft: "#FFF7E6"
-  warning-amber-border: "#FCD99B"
-  critical-red: "#D92D20"
-  critical-red-ink: "#B42318"
-  critical-red-soft: "#FEF3F2"
-  critical-red-border: "#FECDCA"
+  warning-amber-ink: "#B45309"
+  warning-amber-soft: "#FFFBEB"
+  warning-amber-border: "#FDE68A"
+  critical-red: "#EF4444"
+  critical-red-ink: "#B91C1C"
+  critical-red-soft: "#FEF2F2"
+  critical-red-border: "#FECACA"
   graph-replacement: "#4F46E5"
   graph-conflict: "#DC2626"
   graph-support: "#0D9488"
-  sidebar: "#F7F8FA"
-  sidebar-elevated: "#FFFFFF"
-  sidebar-hover: "#ECEEF2"
-  sidebar-active: "#EEF4FF"
-  sidebar-active-border: "#C9DDFE"
-  sidebar-border: "#E4E6EB"
-  sidebar-border-strong: "#D3D7DF"
-  canvas-white: "#FFFFFF"
-  surface-subtle: "#FAFBFD"
-  surface-muted: "#F7F8FA"
-  surface-secondary: "#F2F4F7"
-  surface-hover: "#ECEEF2"
-  surface-active: "#E4E7EE"
-  hairline-border: "#ECEEF2"
-  divider-border: "#E4E6EB"
-  border-strong: "#C8CDD8"
+  border-subtle: "rgba(15, 23, 42, 0.055)"
+  border: "rgba(15, 23, 42, 0.085)"
+  border-strong: "rgba(15, 23, 42, 0.14)"
   border-control: "#858C9A"
-  border-hover: "#6C7382"
-  ink-primary: "#0F0F10"
-  ink-secondary: "#474B54"
-  ink-muted: "#5C626E"
-  ink-placeholder: "#666B76"
-  ink-on-primary: "#FFFFFF"
-typography:
-  doc-title:
-    fontFamily: "-apple-system, BlinkMacSystemFont, PingFang SC, Hiragino Sans GB, Microsoft YaHei, Source Han Sans SC, Helvetica Neue, Arial, sans-serif"
-    fontSize: "1.75rem"
-    fontWeight: 700
-    lineHeight: 1.2
-    letterSpacing: "-0.025em"
-  section-heading:
-    fontFamily: "-apple-system, BlinkMacSystemFont, PingFang SC, Hiragino Sans GB, Microsoft YaHei, Source Han Sans SC, Helvetica Neue, Arial, sans-serif"
-    fontSize: "1.25rem"
-    fontWeight: 700
-    lineHeight: 1.3
-    letterSpacing: "-0.02em"
-  page-title:
-    fontFamily: "-apple-system, BlinkMacSystemFont, PingFang SC, Hiragino Sans GB, Microsoft YaHei, Source Han Sans SC, Helvetica Neue, Arial, sans-serif"
-    fontSize: "0.9375rem"
-    fontWeight: 600
-    lineHeight: 1.35
-    letterSpacing: "-0.015em"
-  section-title:
-    fontFamily: "-apple-system, BlinkMacSystemFont, PingFang SC, Hiragino Sans GB, Microsoft YaHei, Source Han Sans SC, Helvetica Neue, Arial, sans-serif"
-    fontSize: "0.9375rem"
-    fontWeight: 600
-    lineHeight: 1.4
-    letterSpacing: "-0.015em"
-  card-title:
-    fontFamily: "-apple-system, BlinkMacSystemFont, PingFang SC, Hiragino Sans GB, Microsoft YaHei, Source Han Sans SC, Helvetica Neue, Arial, sans-serif"
-    fontSize: "0.9375rem"
-    fontWeight: 600
-    lineHeight: 1.35
-    letterSpacing: "-0.01em"
-  body-read:
-    fontFamily: "-apple-system, BlinkMacSystemFont, PingFang SC, Hiragino Sans GB, Microsoft YaHei, Source Han Sans SC, Helvetica Neue, Arial, sans-serif"
-    fontSize: "0.9375rem"
-    fontWeight: 400
-    lineHeight: 1.72
-  body-operate:
-    fontFamily: "-apple-system, BlinkMacSystemFont, PingFang SC, Hiragino Sans GB, Microsoft YaHei, Source Han Sans SC, Helvetica Neue, Arial, sans-serif"
-    fontSize: "0.875rem"
-    fontWeight: 400
-    lineHeight: 1.5
-  ui-control:
-    fontFamily: "-apple-system, BlinkMacSystemFont, PingFang SC, Hiragino Sans GB, Microsoft YaHei, Source Han Sans SC, Helvetica Neue, Arial, sans-serif"
-    fontSize: "0.8125rem"
-    fontWeight: 500
-    lineHeight: 1.4
-  mono-data:
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, monospace"
-    fontSize: "0.75rem"
-    fontWeight: 500
-    lineHeight: 1.5
-    fontFeature: "tnum"
+  border-hover: "#666D7C"
+  ink-primary: "#111214"
+  ink-secondary: "#434852"
+  ink-muted: "#5E6472"
+  ink-subtle: "#707786"
+  ink-placeholder: "#767D8C"
+motion:
+  ease-out: "cubic-bezier(0.23, 1, 0.32, 1)"
+  ease-in-out: "cubic-bezier(0.77, 0, 0.175, 1)"
+  ease-drawer: "cubic-bezier(0.32, 0.72, 0, 1)"
+  press-duration: "160ms"
+  tooltip-duration: "125ms"
+  popover-duration: "160ms"
+  modal-enter: "220ms"
+  modal-exit: "160ms"
+  drawer-enter: "260ms"
+  drawer-exit: "200ms"
+  toast-frequent: "240ms ease"
+  toast-occasional: "400ms ease"
 rounded:
-  badge: "5px"
-  control: "6px"
-  overlay: "10px"
-  card: "10px"
-spacing:
-  xs: "4px"
-  sm: "8px"
-  md: "12px"
-  lg: "16px"
-  xl: "20px"
-  2xl: "28px"
-components:
-  button-primary:
-    backgroundColor: "{colors.primary}"
-    textColor: "{colors.ink-on-primary}"
-    typography: "{typography.ui-control}"
-    rounded: "{rounded.control}"
-    padding: "8px 14px"
-    height: "36px"
-  button-primary-hover:
-    backgroundColor: "{colors.primary-hover}"
-  button-primary-active:
-    backgroundColor: "{colors.primary-active}"
-  button-outline:
-    backgroundColor: "{colors.canvas-white}"
-    borderColor: "{colors.border-control}"
-    textColor: "{colors.ink-primary}"
-    typography: "{typography.ui-control}"
-    rounded: "{rounded.control}"
-    padding: "6px 10px"
-    height: "32px"
-  card-primary:
-    backgroundColor: "{colors.canvas-white}"
-    borderColor: "{colors.divider-border}"
-    textColor: "{colors.ink-primary}"
-    rounded: "{rounded.card}"
-    padding: "20px"
-  input-default:
-    backgroundColor: "{colors.canvas-white}"
-    borderColor: "{colors.border-control}"
-    textColor: "{colors.ink-primary}"
-    placeholderColor: "{colors.ink-placeholder}"
-    typography: "{typography.ui-control}"
-    rounded: "{rounded.control}"
-    padding: "6px 12px"
-    height: "32px"
-  badge-verified:
-    backgroundColor: "{colors.verified-emerald-soft}"
-    borderColor: "{colors.verified-emerald-border}"
-    textColor: "{colors.verified-emerald-ink}"
-    rounded: "{rounded.badge}"
-    padding: "2px 8px"
+  badge: "6px"
+  control: "8px"
+  overlay: "12px"
+  canvas: "14px"
 ---
 
-# OKF-KB 设计规范
+# OKF-KB 设计规范（双平面单侧栏 AI 知识工作台）
 
-## 使用场景
+## 核心信息架构（双平面 · 单侧栏）
 
-OKF-KB 以工作区组织团队和权限，以知识库组织同步、编译、阅读和复核。外围接入、建库、资料上传、编译触发与 OKF/场景/评测集编纂优先通过 CLI 与 MCP 完成；Web 控制台保持轻量，聚焦只读文档与业务场景阅读、原文证据抽屉、同步/资料/编译遥测、治理审批（提案、自查、核验台账、知识需求、反馈、FAQ、人工核验）与快速评测/定向复跑。用户先看到所在团队、外围自动同步引导、可查阅的内容和有权处理的工作。MCP 与 CLI 是工作区和单库的常用入口，问答与阅读、检索并列。
+OKF-KB Web 控制台以 **Alabaster Studio & Obsidian Ink** 为视觉语言，遵循第一性原理将高频阅读推理与低频运维治理划分为两个清晰平面，彻底消除「双层左侧栏 + 多排横条子导航」的后台堆叠感：
 
-操作页面使用可扫读的行、表格和任务记录。阅读页面保留安静的正文区，目录、原文和证据按需展开。系统状态通过文字、图标和颜色共同表达。品牌蓝用于可操作内容与键盘焦点，绿色用于成功或健康状态，琥珀色和红色分别提示需要关注或已失败的操作。
+1. **单一浮起画布（One Elevated Canvas）**：整个应用坐落在冷雪花石膏外壳（`#F4F5F7`）中，桌面端右侧以 `8px` 槽位托起一块带发丝环与柔和环境投影的纯白圆角主画布（`#FFFFFF`，`rounded-[14px]`）。画布内部保持扁平通透，用留白、排版层级与半透明发丝线组织信息，避免卡片套卡片。
+2. **唯一 264px 上下文侧栏（Single Context-First Sidebar）**：
+   - `App.tsx` 独占唯一左侧栏（桌面展开 `264px` / 收起 `60px` 图标栏；移动端 `< 860px` 为雪花石膏抽屉 `Sheet`）。`WikiView` 与 `ScenariosView` 不再渲染重复的桌面左侧目录栏，彻底取消 `KnowledgeModeBar` 嵌套切换条与主画布顶部冗余横排二级导航栏。
+   - **单一套权限过滤导航模型**同时驱动展开态 `264px` 侧栏、收起态 `60px` 锚定 `Popover` 菜单与移动端 `Sheet`：
+     - **知识平面（上半区，仅当真实库存在且 `canKbRead && !shellKbAccessDenied` 时启用）**：内置轻量筛选框，基于两套权威缓存查询（`kbScenariosQuery` 业务场景 + `kbPagesQuery` OKF 文档，树构建逻辑抽离至零 Zod 的 `apps/web/src/lib/kb-tree.ts` 供目录与 Wiki 上下篇共享），直接展示：
+       - **业务场景**：按业务域分组（每个业务域同时提供展开/收起按钮与直达导航链接，保留草稿域发布、无效场景恢复与复核标识）。
+       - **OKF 文档**：单个 `@ui-sdk/react/tree`（`mode="none"` + 真实链接，避免大库注册数百节点撑爆 WebMCP 100 节点快照上限），点击叶子通过显式 `goKb(kbId, "wiki", { page })` 跳转并保留未保存离开拦截。
+       - **知识快捷入口**：标准问答（`/faq`）、全文检索（`/search`）、知识图谱（`/graph`）。
+     - **运维与可信治理平面（下半区，WAI-ARIA Disclosure 折叠分组）**：保留完整有效权限映射（不因 `viewer` 隐藏合法只读入口，仅靠渐进式折叠降噪），在短屏下支持独立滚动：
+       - **可信治理**（按授权项聚合待处理徽标，进入子路由时自动展开）：修订提案（`page:write`）、文档质量（`page:write || compile:run`）、知识需求、用户反馈（`page:write`），并内含语义化 `<nav aria-label="评测与验证">` 承载自查与漂移（`kb:read`）、评测与基准（`kb:read`）、核验台账。
+       - **来源与接入**（进入子路由时自动展开）：同步连接（`sync:read`）、原始资料（`kb:read`）、编译任务（`kb:read`）、知识包管理（`page:write || kb:update`）、MCP 与 CLI、知识库设置（`kb:update`）。
+     - **收起态 `60px` 完整可达性**：点击/Enter/Space 任一分组图标（知识目录、可信治理、来源与接入、工作区管理）打开锚定 `Popover` 列出全部授权子项，绝不在选中具体目标前擅自跳转，`Escape` 关闭并恢复焦点，保障 AI 抽屉自动折叠侧栏时所有子视图同样一步可达。
+3. **工作区首页（Ask, Find & Resume 知识指挥台）**：
+   - 取消首页顶部 45% 的巨型 CLI 代码横幅，让知识本身成为首屏主角：简洁工作区顶栏 + 右上角紧凑「接入新来源（CLI / MCP）」折叠开关（仅在授权加载成功且知识库列表为空时自动展开；非空时折叠指令但保留进行中/失败接入遥测提示）→ 居中统一「搜索文档或问 AI」入口（回车打开命中、点击「问 AI」移交当前输入至 AI 抽屉、`⌘K` 打开快速查找）→ 紧凑继续阅读与待办条 → 知识库空间网格。
+4. **编辑级阅读纸面 + 嵌入式本地迷你图谱（`LocalMiniGraph`）**：
+   - `WikiView` 取消重复的「OKF 文档」大页头，改用 44px 极简顶部上下文微栏（保留 `@container/navigation`、移动端菜单入口、面包屑、历史/核验/侧栏开关），让文档 `<h1>` 直出页面顶部。
+   - `ScenariosView` 保留顶部 `@container/navigation` 及 `全量自查`/`变更影响`/`任务评测`/`核验台账` 动作条（保障 E2E 与 WebMCP），正文直接由场景 `<h1>` 领衔；当容器 `@container/scenes` 宽度 `< 780px` 且无显式 URL 选中时，始终在主区域渲染业务域与场景索引列表，彻底杜绝窄屏空白。
+   - `LocalMiniGraph` 为纯展示型可访问 SVG 组件（最多展示 8 个去重一跳邻接节点 + `+N` 计数，独立按钮名 `打开完整业务图谱` / `打开知识图谱` 避免与 `变更影响` 撞名）：
+     - `WikiView` 右侧检查器直接复用既有 `kbPageLinksQuery`（0 新增请求）；
+     - `ScenariosView` 在宽屏轻侧栏/窄屏内联折叠区通过带根一跳查询（`rootId: scenario:<kbId>:<path>`, `depth: 1`, `direction: both`, `includeWorkspace: false`）渲染业务邻接图，并在场景变更后同步失效业务图谱缓存。
+5. **外壳托管底部上下文提问胶囊（`FloatingAskDock`）**：
+   - 作为主画布 flex 列底部托管槽位呈现（视觉呈居中磨砂悬浮胶囊，不与任何视图内部滚动条、分页器或页脚重叠）；在 `GraphView`、工作区首页、全屏 `/chat`、`/ask`、沉浸阅读、仅同步凭据或 AI 抽屉已打开时自动隐藏；移动端 `390px` 渲染紧凑唤起按钮避免双输入框争抢软键盘。
+   - 单一草稿交接（经 `openAskDrawer` 预填并聚焦，不与 `askDraft` 双写竞争），完整复用 Gate 2 的抽屉状态机与焦点恢复。
 
-## 色彩与层级
+## 色彩、对比度与排版
 
-- 界面采用纯浅色 Linear 视觉层级：左侧栏使用冷灰白（Alabaster）`#F7F8FA`，主内容画布使用纯白 `#FFFFFF`，工具栏与表头等次级表面使用 `#FAFBFD`，区块之间以 1px 细边线分隔（主分隔线 `#E4E6EB`，列表与内部分隔线 `#ECEEF2`）。侧栏导航悬停底色 `#ECEEF2`，当前选中项使用 `#EEF4FF` 底色、1px `#C9DDFE` 内描边、`#1D63DF` 图标与 `#0F0F10` 文字。
-- 品牌与语义色延续 PayerMax 配色体系：品牌钴蓝 `#3782FF` 用于键盘焦点环与强调态，主操作按钮使用 `#256FE8`（悬停 `#1B5FD6`、按下 `#174EB5`），链接与激活态文字使用 `#1D63DF`；翡翠绿 `#00C352`（状态点）配 `#007A33` 文字与 `#ECFDF3` 底色表示就绪、健康或已核验；琥珀色（`#F59E0B` / `#9A4A00` / `#FFF7E6`）和红色（`#D92D20` / `#B42318` / `#FEF3F2`）分别表达待处理与异常状态，并始终配合文字或图标显示。
-- 文字层级以曜石黑 `#0F0F10` 为主，次级正文用 `#474B54`，辅助说明与元数据用 `#5C626E`，占位符用 `#666B76`。输入框、选择器、复选框、开关与描边按钮等交互控件边框统一使用 `border-control`（`#858C9A`，悬停 `#6C7382` / `#5C626E`），在 `#FFFFFF` 上对比度 3.38:1、在 `#F7F8FA` 上对比度 3.18:1，全浅色表面均满足 WCAG 1.4.11 非文本对比度 >= 3:1 要求；数量徽标使用等宽数字，待处理项使用琥珀色徽标。
-- 提交失败时在操作旁保留原因、输入及重试入口；权限不足、尚无内容、找不到记录与临时不可用分别提供对应的下一步。
-- 全局固定为纯浅色模式（`:root` 与 `html` 声明 `color-scheme: light`，Tailwind `dark` 变体限定 `[data-theme="dark"]` 以隔离操作系统深色偏好）。唯一例外是知识图谱（`GraphView`）提供局部画布明暗切换（`#FAFBFD` / `#0F0F10`），图谱节点与关系配色独立于应用外框。
+- **动作与语义严格解耦**：主操作曜石黑 `#111214`（悬停 `#23262B`、按下 `#090A0B`）；焦点环、Wiki 链接、行内证据引用与 AI 入口采用钴蓝 `#2563EB` / `#1D4ED8` / `#EFF6FF` / `#BFDBFE`；已核验与健康探针采用翡翠绿 `#10B981` / `#047857` / `#ECFDF5`。
+- **控件非文本对比度**：交互控件边框统一 `#858C9A`（悬停 `#666D7C`），在纯白 `#FFFFFF`（3.38:1）与雪花石膏 `#F4F5F7`（3.10:1）上均满足 WCAG 1.4.11 >= 3:1。
+- **图谱局部画布独立配色**：`GraphView` 保留独立浅/深画布切换与替代（`#4F46E5`）、冲突（`#DC2626`）、增强（`#0D9488`）语义色。
+- **锁定排版字阶（全局严格统一）**：零外部 CDN 字体，系统优质中西文字体栈；中文标题统一 `tracking-normal`（仅纯拉丁徽标与等宽 KPI 指标使用微收字距），所有计数、表格与时间统一 `tabular-nums`：
+  - **编辑级文档 / 场景主标题 `<h1>`**：`26px–28px`（窄屏 `24px`），`font-semibold`
+  - **标准工作台页头 `<h1>` & 主从详情实体主标题**：`18px`（窄屏 `17px`），`font-semibold`
+  - **区块 / 分节 / 空状态标题 `<h2>`**：全站统一锁定 **`15px`**（`font-semibold`），严禁出现 `13.5px` / `14.5px` / `15.5px` 等零散中间字阶
+  - **正文与表格**：阅读正文 `15.5px`（行高 `1.76`），操作正文 `14px`，控件/导航/表格 `13px`，元数据/徽标/时间戳 `12px`
 
-## 字体与字号
+## 六大统一页面原型（Page Archetypes）
 
-界面与正文跟随 `styles.css` 的系统字体栈，优先使用系统中西文字体，不依赖下载字体。文件路径、代码、版本号、时间和请求 ID 使用系统等宽字体，数值列使用等宽数字。
+全站 26 个页面必须严格归属以下 6 种原型之一，共享同一页头、工具栏、边距与空状态语法：
 
-- 文章标题 28px，窄屏 24px。阅读正文 15px，行高 1.72。
-- `PageHeader` 页头标题与设置分节标题为 15px（`font-semibold`，字距 `-0.015em`），内容区标题（Markdown `h1`/`h2`）为 18–20px，侧栏切换器标题 13.5px，操作正文 14px。
-- 控件、侧栏导航与表格以 13px 为主，辅助信息、徽标与时间戳为 11.5–12px。状态文字与色点并列。
-- 图谱以靛色（`#4F46E5`）、红色（`#DC2626`）和青色（`#0D9488`）分别表示替代、冲突和增强（印证/扩展/补充）关系，筛选与详情同时显示文字。
+| 原型                      | 覆盖页面                                                                                                                                                   | 统一结构与几何规范                                                                                                                                                                                                    |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A. 知识指挥台**         | `/kbs`                                                                                                                                                     | `55px PageHeader` + 居中「搜问合一」Omni-Bar + 单行继续阅读/待办条 + 全宽 `LibraryMark` 知识库网格 + 折叠式「接入新来源」面板                                                                                         |
+| **B. 编辑级阅读室**       | `/wiki`, `/scenarios`                                                                                                                                      | `44px` 极简上下文微栏（Wiki）或紧凑 `55px PageHeader`（Scenarios）+ `26–28px` `<h1>` + `68ch–780px` 稳定正文列 + 右侧 `LocalMiniGraph`/大纲/依据 + 底部 `FloatingAskDock`                                             |
+| **C. 主从检视台**         | `/search`, `/audits`, `/evals`, `/ledgers`                                                                                                                 | `55px PageHeader` + 紧贴 `PageToolbar`（`bg-surface-subtle/50`）+ `bg-surface-subtle/40` 左侧列表轨（钴蓝左竖线选中态）+ 扁平发丝分隔右详情区（`18px` 实体标题、`15px` 分节标题）                                     |
+| **D. 运维队列与表格**     | `/tasks`, `/governance/{members,api-keys,audit}`, `/platform/users`, `/review`, `/quality`, `/requests`, `/feedback`, `/faq`, `/sources`, `/jobs`, `/sync` | `55px PageHeader` + 紧贴 `PageToolbar` + 统一 `bg-surface-subtle/60` 表头与 `px-4 min-[860px]:px-6` 首尾列对齐 + 统一 `PageState` 空态（`44px` 图标瓷片 + `15px` 标题 + `13px` 引导 + 居中 `max-w-[600px]` CLI 卡片） |
+| **E. 设置与开发者工作室** | `/governance/settings`, `/kbs/:kb/settings`, `/account`, `/system`, `/integrations`, `/exchange`                                                           | `55px PageHeader` + 居中 `PageSettingBody`（`max-w-[898px]`–`1180px`）+ `15px` `PageSettingSection` + 发丝分隔 `PageSettingRow` + 轻绯红危险操作区                                                                    |
+| **F. 直操画布与全屏对话** | `/graph`, `/chat`, `/ask`                                                                                                                                  | `55px PageHeader` + 全幅画布或居中对话流 + 磨砂浮层 HUD/输入舱；不叠加底部 `FloatingAskDock`                                                                                                                          |
 
-## 页面布局
+## 布局预算与 Emil 动效规范
 
-### 工作区与知识库
+- **停靠 AI 抽屉宽度预算（264px 侧栏 + 8px 右槽位 + 388px 抽屉 + 780px 最小阅读画布）**：
+  - `< 1236px`：AI 抽屉始终以右侧浮层 `Sheet` 打开；
+  - `1236px–1439px`：打开 AI 抽屉时通过瞬态 `askAutoCollapsed` 自动折叠侧栏至 `60px`（绝不覆盖 `localStorage` 中的 `userSidebarCollapsed` 偏好），并在 `200ms` 退场完成后恢复；
+  - `>= 1440px`：保持 `264px` 展开侧栏并停靠 AI 抽屉。
+- **Emil 频率闸门与硬规则**（零 `transition: all`、零 `ease-in`、零 `scale(0)`）：
+  - `⌘K` 快速查找、`⌘I` 唤起 AI、命令面板键盘上下键（`[data-slot="command"][data-modality="keyboard"]`）：**0ms 瞬响**。
+  - 紧凑控件按压反馈：`active:scale-[0.97]`（`160ms var(--ease-out)`，显式声明 `scale` 过渡属性）；全宽侧栏行、树行、表格行仅用底色反馈不缩放。
+  - 浮层与抽屉：`Tooltip` `125ms`（`data-instant:duration-0`）、`Popover`/`Menu`/`Select` `160ms`（`origin-(--transform-origin)`）、`Dialog` `220ms/160ms`、指针触发停靠抽屉与 `Sheet`/`Drawer` 仅动画 `transform` + `opacity`（`260ms/200ms var(--ease-drawer)`，绝不动画 `width`）、原生 `TabsIndicator` `180ms var(--ease-in-out)`、`Toast` 常规 `240ms ease` / 异常 `400ms ease`。
+  - 所有动效均附 `@media (prefers-reduced-motion: reduce)`（收敛为 `120ms ease` 纯透明度过渡并禁用旋转/位移动效），所有悬停抬升与显现均置于 `@media (hover: hover) and (pointer: fine)`。
 
-- 左侧栏采用 Linear 风格下钻式二级面板（共 5 个面板状态），同一时刻只展示当前上下文层级，切换时提供轻量的横向入场动效（150ms `ease-out`，在 `prefers-reduced-motion` 下关闭）：
-  - **工作区主菜单**：顶部展示工作区切换器（标出当前团队与成员角色）与 `快速查找`（`⌘ K` / `Ctrl K`）；主导航含 `工作台`（知识库列表与工作区待办，带待处理数徽标）和 `跨库问答`；分隔线下为 `MCP 与 CLI`、下钻入口 `工作区管理`（带右箭头），以及按权限展示的 `系统监控` 与 `平台用户`。
-  - **工作区管理**：顶部显示 `← 返回工作区` 返回栏与当前工作区名称，按权限列出 `成员与权限`、`API 密钥`、`审计日志`、`工作区设置`。
-  - **知识库主菜单**：顶部显示 `← 返回工作区知识库列表` 返回栏、知识库切换器（带 `LibraryMark` 与库类型）及 `快速查找`；主导航含 `业务场景`、`Wiki`、`图谱`，以及两个带右箭头的下钻入口 `接入与编译`（编译运行时显示状态指示）与 `治理`（汇总待处理数徽标）；分隔线下为紧凑工具区 `库内问答`、`全文检索`、`MCP 与 CLI` 及按权限展示的 `知识库设置`。
-  - **接入与编译**：顶部显示 `← <知识库名>` 下钻返回栏与运行中编译徽标，以只读遥测与预览为主，按权限列出 `同步连接`、`原始资料`、`编译任务`、`知识包管理`（接入配置、上传、编译触发与导入引导至 CLI / MCP）。
-  - **治理**：顶部显示 `← <知识库名>` 下钻返回栏与待处理总数徽标，按权限列出 `修订提案`、`自查与漂移`、`评测与基准`、`核验台账`、`知识需求`、`用户反馈`、`标准问答`、`文档质量`。
-- 桌面端（`>= 860px`）左侧栏展开宽 224px，可收起为 64px 图标栏；收起态完整保留同一 5 面板下钻结构（`← 返回`、切换器、快速查找、主/次图标项、待处理圆点提示与 Tooltip）。移动端（`< 860px`）通过左滑抽屉（`Sheet`）复用同一展开态面板，沉浸阅读时隐藏外框。
-- 首页工作台以「外围自动同步接入」CLI/MCP 引导（支持 GitHub 与 `web-crawl` 等连接器及近期接入进度）、知识库列表、跨库搜索和工作区待办为主，可按文档库、代码库、混合库筛选。点击正文命中进入指定库和章节，返回后可继续阅读，个人需求进度跟随对应库显示。导航与操作按钮均由有效权限决定。
-- 账号与会话菜单及服务连接状态入口（`ConnectionPopover`）固定在侧栏底部。路由清单和旧链接兼容方式见 [PRODUCT.md](PRODUCT.md)。
+## 架构守卫与可访问性 / WebMCP 契约
 
-### 内容区
-
-- `PageShell` 填满可用高度。`PageHeader` 为单行顶栏（桌面最小高度 52px，手机最小高度 48px），不再承载冗余的水平二级导航条，仅保留标题、可选图标/计数/元数据与一组页面操作。`PageToolbar` 最小高度 46px（`#FAFBFD` 底色配 1px `#ECEEF2` 底边线），承载搜索、筛选和批量动作，窄屏允许换行并保留主要操作。
-- 资料列表展示来源、规模、关联 OKF、状态和更新时间。原文抽屉默认显示保存的文本，另有段落检索。脚注定位到引用行。知识包中的原始 Markdown 保持只读。
-- 同步连接、编译任务、文档质量、修订提案、知识需求、用户反馈与标准问答通过左侧栏下钻面板分别呈现。工作区待办直接进入对应处理页面。空状态提供与角色和当前数据匹配的下一步。
-- OKF 阅读使用目录、正文、依据三栏。正文宽度上限 74ch。按导航以外的可用宽度布局。低于 1080px 时，目录和正文优先显示，依据通过抽屉打开。低于 780px 时，目录也可从页头打开。检索和图谱按「选中结果 → 查看依据 → 打开正文」组织。问答先展示所选范围与可用内容。
-- 设置和接入使用居中的双列行，窄屏变成单列。接入范围、客户端、工具集和授权方式分别选择。示例隐藏密钥，连通性结果标明使用的身份。试查使用真实检索接口。签发时先选用途再选库，查看角色和有效范围后生成。成员、密钥和审计列表在窄容器内逐条列出字段和值。
-- 样式与交互优先使用 `apps/web/src/components/ui` 现有组件。页面间距以 4px 为基准，常用控件间隔 8px，段落间距 16–24px，区域用 1px 细分隔线和留白区分。
-
-## 图形与控件
-
-- `apps/web/public/okf-kb.svg` 的分支标志用于浏览器标签、工作区和登录页。`LibraryMark` 在知识库网格、列表和切换器中复用。文档库为蓝色正文线（`#256FE8`），代码库为翡翠绿尖括号（`#009A48`），混合库为靛紫色叠页（`#5E6AD2`）。图形旁显示名称和类型。
-- 图标使用 `lucide-react`，默认描边 1.65。徽标圆角 5px，按钮（含默认尺寸）、输入框与导航项圆角统一为 6px，卡片与浮层圆角 10px（弹窗 12px）。库条目采用 1px 细边线，指针经过时略微加强轮廓。弹窗、菜单、抽屉使用浮层阴影。
-- 首屏保留一个明确的主操作。先呈现当前范围与状态，再提供后续操作。删除、移交、覆盖和撤销凭据要显示具体对象及后果。
-
-### 组件与交互
-
-- `apps/web/src/styles.css` 首行导入 `@ui-sdk/core/layer.css`，随后导入 Tailwind，并将 `dark` 变体限定为 `[data-theme="dark"]`。`components/ui` 复用 `@ui-sdk/react` 的组件入口，使用 `data-*` 状态样式和 `render` 插槽。下拉菜单与选择器默认不锁住主页面，确认框才需要阻止背景交互。
-- 输入组由最外层绘制焦点和边框。选项名只写值，范围解释放在控件附近。错误保留用户输入并让用户在原处重试。确认删除、移交或吊销时写明对象、影响和可恢复性。
-- 列表以内容和状态为主，行内保留常用动作，次要操作放到更多菜单。卡片模式默认在列表模式之前。查询、筛选和分页在同一工具区，明确当前数量和范围。没有命中与加载失败分别提供调整范围和重试入口。
-- 同步连接、原始资料与编译任务在 Web 端呈现只读遥测状态、同步范围摘要、运行日志抽屉与 CLI/MCP 接入示例（不内嵌连接配置向导、文件上传表单或手动编译表单），便于集中排查异常并由 CLI/MCP 执行变更。
-- 评测与基准在 Web 端聚焦「快速评测与已保存评测集」操作条、四层路由历史与交付基准三臂 7 阶段轨迹及受影响任务定向复跑；自定义用例与 JSON 评测集维护通过 CLI/MCP 完成。
-- 业务场景与 OKF 文档在 Web 端保持专注阅读器、历史只读对比、原文证据弹窗与人工核验确认，不内嵌浏览器端文档/场景编辑器；旧版 `edit=1` 场景链接自动规范化为阅读器 URL。
-- 站内问答沿用 `@ai-sdk/react` 的 `useChat` 与 `components/ai-elements`，优先展示当前库范围和可追溯的回答。长来源路径放在证据面板里，原文引用可以回到对应文档。
-
-### 图谱和触控
-
-- 图谱使用 Canvas 2D。力导向布局趋稳后停止逐帧更新。标签按可用空间避让其他标签和节点，点标题与点节点使用同一详情。窄屏用类型选择器和列表抽屉，保留不依赖画布操作的查询路径。
-- 手机的页签、菜单、按钮和筛选项有独立触控区域。开关与复选框保留紧凑外观，并扩大触控区域。控件名称来自可见标签或 `aria-label`。键盘焦点始终可辨认。尊重 `prefers-reduced-motion`。
-- 状态过渡只作用于颜色、透明度、边框、阴影和位移等实际变化的属性。避免大面积渐变、装饰数字、嵌套卡片和遮挡阅读的悬浮提示。
-
-### 权限与隐私
-
-- 导航依据当前工作区有效权限生成，深链接由服务端授权。操作按钮与输入使用同一套角色和权限定义。只读成员可以提交知识需求，不能发布回复。
-- `apps/web/src/lib/agent.ts` 注册浏览器交互工具。凭据输入使用 `data-agent-secret`，一次性密钥使用 `data-agent-hidden`。高影响操作通过 `AlertDialog` 二次确认，确认按钮的 `data-agent-confirm` 描述真实后果。
-- 账号维度的本机偏好与服务端数据分开。继续阅读只保留本次打开的上一份文档，不建立长期阅读记录。知识需求只在用户明确提交后写入。
+- `apps/web/src/styles.css` 第 1 行必须为 `@import "@ui-sdk/core/layer.css";`；零 Radix；首屏零 Zod；零死导出（`zero-dead-exports`）。
+- 仅同步凭据（`canSyncRead && !canKbRead`）不得触发文档、场景、图谱或库内问答请求；权限撤销后必须同时阻断请求与缓存渲染。
+- WebMCP 可发现性：操作/治理/工具导航项通过 `@ui-sdk/react` 原语（如 `Button render={<a href />}` 或 `TooltipTrigger`）注册真实链接，保留 `aria-current="page"`、`切换当前知识库`、`返回工作区知识库列表`、`nav[aria-label="评测与验证"]`、`data-agent-confirm`、`data-agent-secret` 与 `data-agent-hidden`。

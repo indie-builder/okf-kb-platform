@@ -40,7 +40,7 @@ export const ConversationScrollButton = ({
   return (
     <Button
       className={cn(
-        "absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full border-border bg-surface text-text-secondary shadow-[0_2px_8px_-2px_rgba(15,15,16,0.08)] hover:border-border-strong hover:bg-surface-subtle hover:text-foreground",
+        "absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border-border bg-surface/95 text-text-secondary shadow-[var(--shadow-popover)] backdrop-blur-xs hover:border-border-strong hover:bg-surface hover:text-foreground",
         className,
       )}
       onClick={() => scrollToBottom()}

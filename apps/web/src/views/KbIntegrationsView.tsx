@@ -279,11 +279,11 @@ const Snippet = (p: {
   <CB.CodeBlock
     code={p.code}
     language={p.lang}
-    className="rounded-[10px] border-border bg-surface-subtle [&_pre]:whitespace-pre-wrap [&_pre]:[overflow-wrap:anywhere] [&_pre_code]:text-[13px]"
+    className="rounded-[10px] border border-border-subtle bg-surface-subtle/60 [&_pre]:whitespace-pre-wrap [&_pre]:[overflow-wrap:anywhere] [&_pre_code]:text-[12.5px] [&_pre_code]:leading-relaxed"
   >
-    <CB.CodeBlockHeader className="border-border-subtle bg-surface-subtle">
+    <CB.CodeBlockHeader className="border-border-subtle bg-surface-subtle/80 px-3.5 py-2">
       <CB.CodeBlockTitle>
-        <CB.CodeBlockFilename className="text-[12px] text-text-secondary">
+        <CB.CodeBlockFilename className="font-mono text-[12px] text-text-secondary">
           {p.file}
         </CB.CodeBlockFilename>
       </CB.CodeBlockTitle>
@@ -348,7 +348,7 @@ function ScenarioCommands(p: {
   if (p.kbAccessDenied || accessDenied) {
     return (
       <P.PageState
-        className="border-b border-border py-6"
+        className="border-b border-border-subtle py-6"
         title="没有访问权限"
         description="当前账号没有查看此知识库业务场景的权限，请联系工作区管理员或重试。"
         retry={p.onRetryAccess}
@@ -364,7 +364,7 @@ function ScenarioCommands(p: {
   if (scenariosQuery.isError && (!catalog || terminalError))
     return (
       <P.PageState
-        className="border-b border-border py-6"
+        className="border-b border-border-subtle py-6"
         title="场景目录加载失败"
         retry={retry}
       />
@@ -567,20 +567,46 @@ function McpCheck({
       setRunning(false);
     }
   };
+  const probeDot = testing
+    ? "bg-warn-dot"
+    : probe
+      ? probe.ok
+        ? "bg-ok-dot"
+        : "bg-err-dot"
+      : hasKey
+        ? "bg-[var(--border-control)]"
+        : "bg-warn-dot";
   return (
-    <aside className="flex min-w-0 flex-col gap-5 border-t border-border pt-5 @min-[840px]/access:border-t-0 @min-[840px]/access:border-l @min-[840px]/access:pt-0 @min-[840px]/access:pl-6">
+    <aside className="flex min-w-0 flex-col gap-5 rounded-[12px] border border-border-subtle bg-surface-subtle/50 p-5 @min-[840px]/access:sticky @min-[840px]/access:top-5 @min-[840px]/access:self-start">
       <section className="flex flex-col gap-3">
-        <h2 className="flex items-center gap-2 text-[15px] font-semibold tracking-[-0.015em] text-foreground">
-          <L.Cable size={16} className="text-muted-foreground" aria-hidden />
-          验证连接
-        </h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-[15px] font-semibold tracking-normal text-foreground">
+            <L.Cable size={15} className="text-muted-foreground" aria-hidden />
+            验证连接
+          </h2>
+          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-muted-foreground">
+            <span
+              className={cn("size-2 shrink-0 rounded-full", probeDot)}
+              aria-hidden
+            />
+            {testing
+              ? "探测中"
+              : probe
+                ? probe.ok
+                  ? "已连通"
+                  : "异常"
+                : hasKey
+                  ? "待测试"
+                  : "会话"}
+          </span>
+        </div>
         <p className="text-[13px] leading-relaxed text-text-secondary">
           {hasKey ? "使用已配置的 API 密钥" : "使用当前登录会话"}
           测试此端点。本地客户端仍需配置授权。
         </p>
-        <div className="rounded-[8px] border border-border bg-surface-subtle px-3 py-2.5">
+        <div className="rounded-[8px] border border-border-subtle bg-surface px-3 py-2.5">
           <div className="mb-1 flex items-center justify-between gap-2">
-            <span className="text-[12.5px] font-medium text-text-secondary">
+            <span className="text-[12px] font-medium text-text-secondary">
               MCP 端点
             </span>
             <Button
@@ -601,6 +627,7 @@ function McpCheck({
         <Button
           variant="outline"
           size="sm"
+          className="bg-surface"
           disabled={testing}
           onClick={() => void testEndpoint()}
         >
@@ -615,10 +642,10 @@ function McpCheck({
           <div
             role="status"
             className={cn(
-              "flex items-start gap-2 rounded-[8px] border px-3 py-2.5 text-[13px] leading-relaxed wrap-anywhere",
+              "flex items-start gap-2 rounded-[10px] border px-3 py-2.5 text-[13px] leading-relaxed wrap-anywhere",
               probe.ok
-                ? "border-ok-border bg-ok-bg text-ok"
-                : "border-err-border bg-err-bg text-err",
+                ? "border-ok-border bg-ok-bg/85 text-ok"
+                : "border-err-border bg-err-bg/85 text-err",
             )}
           >
             {probe.ok ? (
@@ -645,9 +672,9 @@ function McpCheck({
           </div>
         )}
       </section>
-      <section className="flex min-w-0 flex-col gap-3 border-t border-border pt-5">
+      <section className="flex min-w-0 flex-col gap-3 border-t border-border-subtle pt-5">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-foreground">
+          <h2 className="text-[14px] font-semibold tracking-normal text-foreground">
             试查知识库
           </h2>
           <SearchTrustPicker
@@ -662,7 +689,7 @@ function McpCheck({
         </div>
         <p className="text-[13px] leading-relaxed text-text-secondary">
           调用{" "}
-          <code className="rounded-[5px] border border-border bg-surface-subtle px-1 py-0.5 font-mono text-xs text-foreground">
+          <code className="rounded-[5px] border border-border-subtle bg-surface px-1 py-0.5 font-mono text-xs text-foreground">
             kb_search
           </code>
           ，核对智能体能查到的文档。
@@ -699,7 +726,7 @@ function McpCheck({
         {failure && (
           <p
             role="alert"
-            className="rounded-[8px] border border-err-border bg-err-bg px-3 py-2 text-[13px] leading-5 wrap-anywhere text-err"
+            className="rounded-[10px] border border-err-border bg-err-bg/85 px-3 py-2 text-[13px] leading-5 wrap-anywhere text-err"
           >
             {failure}
           </p>
@@ -720,17 +747,22 @@ function McpCheck({
               return (
                 <div
                   key={[r.kbId, r.page, r.section].join("/")}
-                  className="py-2"
+                  className="py-2.5"
                 >
-                  <div className="truncate text-xs text-muted-foreground">
-                    {r.kbName ?? kb?.name} ·{" "}
-                    {faq ? "标准问答" : r.heading || "文档"}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="min-w-0 truncate text-xs text-muted-foreground">
+                      {r.kbName ?? kb?.name} ·{" "}
+                      {faq ? "标准问答" : r.heading || "文档"}
+                    </span>
+                    <span className="shrink-0 rounded-[5px] border border-accent-border/70 bg-accent px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-accent-foreground">
+                      {r.score.toFixed(2)}
+                    </span>
                   </div>
                   {path ? (
                     <Button
                       size="sm"
                       variant="link"
-                      className="h-auto max-w-full justify-start px-0 py-0.5 text-left whitespace-normal"
+                      className="h-auto max-w-full justify-start px-0 py-0.5 text-left whitespace-normal text-accent-foreground"
                       onClick={() =>
                         onOpenPage(r.kbId, path, faq ? undefined : r.section)
                       }
@@ -1112,7 +1144,7 @@ export function KbIntegrationsView({
 
   const credentialHint = !hasKey &&
     (st.tab !== "cli" || st.cli === "login") && (
-      <div className="flex min-h-[36px] flex-wrap items-center justify-between gap-3 rounded-[8px] border border-border bg-surface-subtle px-3 py-1.5 text-[12px] text-text-secondary">
+      <div className="flex min-h-[38px] flex-wrap items-center justify-between gap-3 rounded-[10px] border border-warn-border/80 bg-warn-bg/65 px-3.5 py-2 text-[12px] text-warn">
         <div className="flex min-w-0 flex-1 basis-[220px] items-center gap-2">
           <L.AlertTriangle
             size={13}
@@ -1129,7 +1161,7 @@ export function KbIntegrationsView({
           <button
             type="button"
             onClick={onOpenApiKeys}
-            className="shrink-0 cursor-pointer font-medium text-accent-foreground hover:underline"
+            className="shrink-0 cursor-pointer font-medium text-accent-foreground transition-[transform,scale,opacity] duration-[160ms] ease-[var(--ease-out)] hover:underline active:scale-[0.97] motion-reduce:active:scale-100"
           >
             去签发密钥
           </button>
@@ -1163,6 +1195,7 @@ export function KbIntegrationsView({
         }
       />
       <P.PageToolbar
+        className="border-border-subtle bg-surface-subtle/40"
         left={
           <div className="flex flex-wrap items-center gap-2.5 text-[12px]">
             <span className="text-[13px] font-medium text-foreground">
@@ -1190,14 +1223,14 @@ export function KbIntegrationsView({
               </Sel.SelectContent>
             </Sel.Select>
             <span
-              className="h-3.5 w-px bg-surface-active max-[640px]:hidden"
+              className="h-3.5 w-px bg-border-strong max-[640px]:hidden"
               aria-hidden
             />
             <div className="flex items-center gap-1.5">
               <span className="text-muted-foreground">
                 {single ? "知识库 ID" : "工作区 ID"}
               </span>
-              <code className="rounded-[5px] border border-border bg-surface px-1.5 py-0.5 font-mono text-xs text-foreground">
+              <code className="rounded-[6px] border border-border-subtle bg-surface px-2 py-0.5 font-mono text-xs text-foreground">
                 {single ? kbId : wsId}
               </code>
               <Button
@@ -1246,7 +1279,7 @@ export function KbIntegrationsView({
               (v === "mcp" || v === "cli" || v === "rest") && set({ tab: v })
             }
           >
-            <div className="h-10 border-b border-border">
+            <div className="h-10 border-b border-border-subtle">
               <TUI.TabsList variant="underline" className="gap-1">
                 {OPTS.tabs.map(([v, txt]) => (
                   <TUI.TabsTab key={v} variant="underline" value={v}>
@@ -1257,11 +1290,11 @@ export function KbIntegrationsView({
             </div>
             <TUI.TabsPanel
               value="mcp"
-              className="grid min-w-0 grid-cols-1 gap-7 pt-6 @min-[840px]/access:grid-cols-[minmax(0,1fr)_minmax(290px,33%)]"
+              className="grid min-w-0 grid-cols-1 gap-7 pt-6 @min-[840px]/access:grid-cols-[minmax(0,1fr)_minmax(300px,34%)]"
             >
               <div className="flex min-w-0 flex-col gap-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-foreground">
+                  <h2 className="text-[15px] font-semibold tracking-normal text-foreground">
                     配置本地客户端
                   </h2>
                   <Picker
@@ -1291,7 +1324,7 @@ export function KbIntegrationsView({
                   实际权限由登录身份和密钥范围决定。
                 </p>
                 <div
-                  className="flex min-w-0 flex-col gap-3"
+                  className="flex min-w-0 flex-col gap-3 border-t border-border-subtle pt-5"
                   data-agent-hidden={hidden}
                 >
                   <SC.SegmentedControl
@@ -1356,6 +1389,7 @@ export function KbIntegrationsView({
                 <Col.Collapsible
                   open={st.toolsOpen}
                   onOpenChange={(toolsOpen) => set({ toolsOpen })}
+                  className="rounded-[10px] border-border-subtle bg-surface-subtle/50"
                 >
                   <Col.CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[12.5px] font-medium text-foreground">
                     <span className="tabular-nums">
@@ -1364,7 +1398,7 @@ export function KbIntegrationsView({
                     <L.ChevronRight
                       size={14}
                       className={cn(
-                        "text-muted-foreground transition-transform duration-150",
+                        "text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none",
                         st.toolsOpen && "rotate-90",
                       )}
                       aria-hidden
@@ -1387,7 +1421,7 @@ export function KbIntegrationsView({
                               {tools.split(" ").map((t) => (
                                 <code
                                   key={t}
-                                  className="rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-accent-foreground"
+                                  className="rounded-[5px] border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-accent-foreground"
                                 >
                                   {t}
                                 </code>
@@ -1402,10 +1436,10 @@ export function KbIntegrationsView({
                     </div>
                   </Col.CollapsiblePanel>
                 </Col.Collapsible>
-                <section className="flex flex-col gap-3 rounded-[10px] border border-border bg-surface-subtle p-4">
+                <section className="flex flex-col gap-3 border-t border-border-subtle pt-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h3 className="m-0 text-[13.5px] font-semibold text-foreground">
+                      <h3 className="m-0 text-[13.5px] font-semibold tracking-normal text-foreground">
                         全量运维与自动同步示例（full 工具集）
                       </h3>
                       <p className="m-0 mt-0.5 text-[12.5px] leading-relaxed text-muted-foreground">
@@ -1450,11 +1484,11 @@ export function KbIntegrationsView({
                     target="MCP 自动同步示例"
                     onCopy={onCopySnippet}
                   />
-                  <div className="divide-y divide-border-subtle rounded-[8px] border border-border bg-surface">
+                  <div className="divide-y divide-border-subtle rounded-[10px] border border-border-subtle bg-surface-subtle/50">
                     {FULL_OPS_SCOPE_HINTS.map(([tool, scope, note]) => (
                       <div
                         key={tool}
-                        className="flex flex-col gap-1 px-3 py-2 text-[12px]"
+                        className="flex flex-col gap-1 px-3.5 py-2.5 text-[12px]"
                       >
                         <div className="flex flex-wrap items-baseline justify-between gap-2">
                           <code className="font-mono font-medium text-accent-foreground">
@@ -1482,11 +1516,11 @@ export function KbIntegrationsView({
             </TUI.TabsPanel>
             <TUI.TabsPanel
               value="cli"
-              className="flex flex-col gap-3 pt-5"
+              className="flex flex-col gap-4 pt-6"
               data-agent-hidden={hidden}
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-foreground">
+                <h2 className="text-[15px] font-semibold tracking-normal text-foreground">
                   在终端使用 okfkb
                 </h2>
                 <Picker
@@ -1585,7 +1619,7 @@ export function KbIntegrationsView({
                   onCopy={onCopySnippet}
                 />
               )}
-              <div className="mt-2 flex flex-wrap items-center gap-3 border-t border-border pt-5">
+              <div className="mt-1 flex flex-wrap items-center gap-3 border-t border-border-subtle pt-4">
                 {(st.cli === "account" || st.cli === "login") && (
                   <Button
                     size="sm"
@@ -1608,10 +1642,10 @@ export function KbIntegrationsView({
             </TUI.TabsPanel>
             <TUI.TabsPanel
               value="rest"
-              className="flex flex-col gap-3 pt-5"
+              className="flex flex-col gap-4 pt-6"
               data-agent-hidden={hidden}
             >
-              <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-foreground">
+              <h2 className="text-[15px] font-semibold tracking-normal text-foreground">
                 调用 REST API
               </h2>
               {credentialHint}

@@ -64,8 +64,8 @@ const ic = (
   className?: string,
 ) => <I size={size} className={className} aria-hidden />;
 
-const BLUE = "border-accent-border bg-accent|text-accent-foreground";
-const DARK = "border-border bg-surface-subtle|text-foreground";
+const BLUE = "bg-accent ring-accent-border|text-accent-foreground";
+const DARK = "bg-surface-muted ring-border|text-text-secondary";
 const mkFmt = (label: string, pair: string) => {
   const [bg, text] = pair.split("|");
   return { label, bg, text };
@@ -77,10 +77,10 @@ const TYPE_FMT: Record<string, [string, string]> = {
   notion: ["DOC", DARK],
 };
 const FILE_FMT: Array<[RegExp, string, string, string]> = [
-  [/\.pdf$/, "pdf", "PDF", "border-err-border bg-err-bg|text-err"],
+  [/\.pdf$/, "pdf", "PDF", "bg-err-bg ring-err-border|text-err"],
   [/\.docx?$/, "docx", "DOC", BLUE],
-  [/\.(xlsx?|csv)$/, "xlsx", "XLS", "border-ok-border bg-ok-bg|text-ok"],
-  [/\.pptx$/, "pptx", "PPT", "border-warn-border bg-warn-bg|text-warn"],
+  [/\.(xlsx?|csv)$/, "xlsx", "XLS", "bg-ok-bg ring-ok-border|text-ok"],
+  [/\.pptx$/, "pptx", "PPT", "bg-warn-bg ring-warn-border|text-warn"],
   [/\.mdx?$/, "markdown", "MD", BLUE],
   [/\.(ts|tsx|js|jsx|py|go|rs|java|sql|json|ya?ml)$/, "", "CODE", DARK],
 ];
@@ -123,7 +123,7 @@ export function getSourceFormatMeta(src: T.DataSource) {
   const hit = FILE_FMT.find(([re, mp]) => re.test(name) || (mp && mp === p));
   return hit
     ? mkFmt(hit[2], hit[3])
-    : mkFmt("TXT", "border-border bg-surface-subtle|text-text-secondary");
+    : mkFmt("TXT", "bg-surface-muted ring-border|text-text-secondary");
 }
 
 export const getNumericMeta = (src: T.DataSource, key: string) => {
@@ -169,7 +169,7 @@ function highlightText(text: string, query: string): ReactNode {
     out.push(
       <mark
         key={i}
-        className="rounded-[3px] bg-accent px-0.5 text-accent-foreground"
+        className="rounded-[4px] bg-accent px-0.5 text-accent-foreground ring-1 ring-inset ring-accent-border/75"
       >
         {text.slice(i, i + q.length)}
       </mark>,
@@ -200,10 +200,11 @@ const lineTag = (r: SourceChunkHighlight) =>
   `L${r.from}${r.to !== r.from ? `-L${r.to}` : ""}`;
 
 const CODE_CLS =
-  "rounded-[8px] border border-border bg-surface-subtle px-3 py-2.5 font-mono text-[12px] leading-relaxed text-foreground";
+  "rounded-[10px] bg-surface-subtle/80 px-3.5 py-3 font-mono text-[12px] leading-[1.65] text-foreground ring-1 ring-inset ring-border-subtle";
 const HL_CLS =
-  "bg-accent text-foreground shadow-[inset_0_0_0_1px_var(--accent-border)]";
-const CP_BTN = "size-6 text-muted-foreground hover:text-foreground";
+  "bg-accent/70 text-foreground shadow-[inset_3px_0_0_var(--brand-blue),inset_0_-1px_0_var(--accent-border)]";
+const CP_BTN =
+  "size-6 rounded-[6px] text-muted-foreground hover:text-foreground";
 
 const EMPTY_UI_STATE: {
   scope: string | null;
@@ -563,8 +564,8 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
         key={c.id}
         data-chunk-highlighted={hl ? "true" : undefined}
         className={cn(
-          "group px-5 py-4 transition-colors duration-100",
-          hl ? HL_CLS : "bg-surface hover:bg-surface-subtle",
+          "group px-6 py-4 transition-[background-color] duration-[140ms] ease-[var(--ease-out)]",
+          hl ? HL_CLS : "bg-surface hover:bg-surface-subtle/75",
         )}
       >
         <div className="mb-2 flex items-center justify-between gap-2">
@@ -573,10 +574,12 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
               段落 #{c.chunkIndex + 1}
             </span>
             {loc && (
-              <span className="tabular-nums text-muted-foreground">{loc}</span>
+              <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-text-secondary">
+                {loc}
+              </span>
             )}
             {hl && (
-              <span className="rounded-[5px] border border-accent-border bg-accent px-1.5 py-0.5 text-xs font-medium text-accent-foreground">
+              <span className="rounded-[6px] bg-surface px-1.5 py-0.5 text-[11.5px] font-medium text-accent-foreground ring-1 ring-inset ring-accent-border">
                 命中引用行范围
               </span>
             )}
@@ -642,7 +645,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
       </div>
     </div>
   ) : markdown ? (
-    <pre className="m-0 whitespace-pre-wrap px-5 py-5 font-mono text-[13px] leading-6 text-foreground [overflow-wrap:anywhere]">
+    <pre className="m-0 whitespace-pre-wrap px-6 py-5 font-mono text-[13px] leading-[1.7] text-foreground [overflow-wrap:anywhere]">
       {hasRange ? (
         <>
           {lines
@@ -651,7 +654,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
             .join("")}
           <mark
             ref={hlRef}
-            className="rounded-[3px] bg-accent px-0.5 text-foreground shadow-[inset_0_0_0_1px_var(--accent-border)]"
+            className="rounded-[4px] bg-accent px-1 py-0.5 text-foreground shadow-[inset_2px_0_0_var(--brand-blue),inset_0_0_0_1px_var(--accent-border)]"
           >
             {lines.slice(highlightLines.from - 1, highlightLines.to).join("\n")}
           </mark>
@@ -697,12 +700,12 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
     >
       <Dr.DrawerBackdrop />
       <Dr.DrawerContent initialFocus="content" className="w-[min(780px,92vw)]">
-        <div className="flex min-h-[52px] shrink-0 items-center justify-between gap-3 border-b border-border bg-surface px-5 py-2.5">
-          <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-h-[60px] shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface px-6 py-3.5">
+          <div className="flex min-w-0 items-center gap-3">
             {fmt && (
               <span
                 className={cn(
-                  "flex h-6 w-9 shrink-0 items-center justify-center rounded-[5px] border font-mono text-[11px] font-semibold",
+                  "flex h-7 min-w-10 shrink-0 items-center justify-center rounded-[6px] px-1.5 font-mono text-[11px] font-semibold ring-1 ring-inset",
                   fmt.bg,
                   fmt.text,
                 )}
@@ -713,7 +716,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <Dr.DrawerTitle
-                  className="truncate text-[14.5px] font-semibold text-foreground"
+                  className="truncate text-[15px] font-semibold tracking-normal text-foreground"
                   title={source?.name || title || sourceId || "原文预览"}
                 >
                   {source?.name || title || sourceId || "原文预览"}
@@ -734,10 +737,21 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
                 )}
               </div>
               <Dr.DrawerDescription
-                className="truncate font-sans text-xs tabular-nums text-muted-foreground"
+                className="mt-0.5 flex items-center gap-2 truncate font-sans text-xs tabular-nums text-muted-foreground"
                 title={desc}
               >
-                {desc}
+                <span className="truncate">
+                  {raw
+                    ? "知识包原文"
+                    : source
+                      ? `${parser} · ${getNumericMeta(source, "chunkCount") || pagination?.total || 0} 段原文${chars > 0 ? ` · ${formatCompactCharCount(chars)}` : ""}`
+                      : "正在加载原始资料信息..."}
+                </span>
+                {(raw ? sourceId : sub) && (
+                  <span className="inline-flex min-w-0 max-w-[45%] shrink items-center truncate rounded-[5px] bg-surface-subtle px-1.5 py-0.5 font-mono text-[11px] text-text-secondary ring-1 ring-inset ring-border-subtle">
+                    {raw ? sourceId : sub}
+                  </span>
+                )}
               </Dr.DrawerDescription>
             </div>
           </div>
@@ -758,7 +772,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
         </div>
 
         {p.relatedPages && p.relatedPages.length > 0 && (
-          <div className="flex max-h-28 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 overflow-auto border-b border-border-subtle bg-surface px-5 py-2 text-xs">
+          <div className="flex max-h-28 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 overflow-auto border-b border-border-subtle bg-surface-subtle/40 px-6 py-2 text-xs">
             <span className="text-muted-foreground">引用此资料的 OKF 文档</span>
             {p.relatedPages.map((pg) => (
               <Button
@@ -775,7 +789,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
             ))}
           </div>
         )}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle px-5 py-2">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/65 px-6 py-2.5">
           {raw ? (
             <span className="text-xs text-muted-foreground">
               原始 Markdown · 只读
@@ -891,7 +905,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
         <ScrollArea className="min-h-0 flex-1 bg-surface">{body}</ScrollArea>
 
         {pagination && pagination.totalPages > 1 && sourceId && (
-          <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border bg-surface-subtle px-5 py-2.5">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border-subtle bg-surface-subtle/60 px-6 py-2.5">
             <span className="font-mono text-xs tabular-nums text-muted-foreground">
               第 {qState.page} / {pagination.totalPages} 页 · 共{" "}
               {pagination.total} 段原文

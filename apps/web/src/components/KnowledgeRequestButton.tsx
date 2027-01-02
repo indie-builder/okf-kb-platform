@@ -36,7 +36,7 @@ class RequestModalErrorBoundary extends Component<
           <D.DialogDescription>
             无法加载提交表单，请检查网络或刷新页面后重试。
           </D.DialogDescription>
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex items-center justify-end gap-2 border-t border-border-subtle pt-3">
             <Button variant="outline" size="sm" onClick={this.props.onClose}>
               关闭
             </Button>

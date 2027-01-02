@@ -285,11 +285,11 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
         </Button>
       </div>
       {mcpOnly ? (
-        <pre className="m-0 max-h-[220px] overflow-auto rounded-[6px] border border-border bg-surface px-2.5 py-2 font-mono text-xs leading-relaxed text-foreground select-all">
+        <pre className="m-0 max-h-[220px] overflow-auto rounded-[7px] border border-border-subtle bg-surface px-2.5 py-2 font-mono text-xs leading-relaxed text-foreground select-all">
           {cmd}
         </pre>
       ) : (
-        <code className="overflow-x-auto whitespace-nowrap rounded-[6px] border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-foreground select-all">
+        <code className="overflow-x-auto whitespace-nowrap rounded-[7px] border border-border-subtle bg-surface px-2.5 py-1.5 font-mono text-xs text-foreground select-all">
           {cmd}
         </code>
       )}
@@ -309,12 +309,12 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
           : "bg-ok-dot",
         <ChevronRight
           size={14}
-          className={`shrink-0 text-muted-foreground transition-transform duration-150 ${expanded ? "rotate-90" : ""}`}
+          className={`shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none ${expanded ? "rotate-90" : ""}`}
         />,
       ]}
     >
       {expanded && (
-        <div className="border-t border-border bg-surface px-4 py-4 md:px-6">
+        <div className="border-t border-border-subtle bg-surface px-4 py-4 min-[860px]:px-6">
           <Tab.Tabs
             value={tab}
             onValueChange={(v) => (v === "share" || v === "pull") && setTab(v)}
@@ -378,7 +378,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                 </Field>
               </div>
 
-              <div className="flex flex-col gap-2 rounded-[8px] border border-border bg-surface-subtle p-3">
+              <div className="flex flex-col gap-2 rounded-[10px] border border-border-subtle bg-surface-subtle/60 p-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-foreground">
                     实体匿名化映射（自动覆盖连字符/下划线/品牌变体）
@@ -550,7 +550,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                   </div>
 
                   {shareRes.findings.length > 0 && (
-                    <div className="flex flex-col gap-1 rounded-[8px] border border-err-border bg-err-bg px-3 py-2 text-err">
+                    <div className="flex flex-col gap-1 rounded-[10px] border border-err-border bg-err-bg/85 px-3 py-2 text-err">
                       <div className="font-medium tabular-nums">
                         DLP 命中明细 ({shareRes.findings.length})
                       </div>
@@ -562,7 +562,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                     </div>
                   )}
 
-                  <pre className="m-0 max-h-[240px] overflow-auto rounded-[8px] border border-border bg-surface p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+                  <pre className="m-0 max-h-[240px] overflow-auto rounded-[8px] border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground">
                     {shareRes.sanitizedMarkdown}
                   </pre>
                 </div>
@@ -673,7 +673,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                           {pullRes.pulled.map((pg) => (
                             <span
                               key={pg}
-                              className="rounded-[5px] border border-border bg-surface px-2 py-0.5 font-mono text-xs text-text-secondary"
+                              className="rounded-[6px] border border-border-subtle bg-surface px-2 py-0.5 font-mono text-xs text-text-secondary"
                             >
                               {pg}
                             </span>
@@ -703,7 +703,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                       )}
 
                       {pullRes.blocked.length > 0 && (
-                        <div className="flex flex-col gap-1 rounded-[8px] border border-err-border bg-err-bg px-3 py-2 text-err">
+                        <div className="flex flex-col gap-1 rounded-[10px] border border-err-border bg-err-bg/85 px-3 py-2 text-err">
                           <div className="font-medium">DLP 拦截文档</div>
                           {pullRes.blocked.map((b) => (
                             <div key={b.page} className="text-xs">

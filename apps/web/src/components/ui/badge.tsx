@@ -3,7 +3,7 @@ import type * as React from "react";
 import { cn } from "@/lib/utils";
 
 const badgeVariants = cva(
-  "inline-flex items-center gap-1 rounded-[5px] border px-2 py-0.5 text-xs font-medium whitespace-nowrap transition-[background-color,border-color,color] duration-150",
+  "inline-flex items-center gap-1 rounded-[6px] border px-2 py-0.5 text-xs font-medium tabular-nums whitespace-nowrap transition-[background-color,border-color,color] duration-[160ms] ease-[var(--ease-out)]",
   {
     variants: {
       variant: {

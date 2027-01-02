@@ -21,7 +21,7 @@ export const Tool = ({
 }) => (
   <Collapsible
     className={cn(
-      "group not-prose mb-4 w-full rounded-[8px] border border-border bg-surface",
+      "group not-prose mb-4 w-full rounded-[10px] border border-border-subtle bg-surface",
       className,
     )}
     {...props}
@@ -44,7 +44,7 @@ export const ToolContent = ({
 );
 
 const TOOL_CODE_CLS =
-  "rounded-[8px] border-border bg-surface-subtle [&_pre]:p-2.5 [&_code]:text-[11.5px] [&_code]:leading-relaxed";
+  "rounded-[8px] border-border-subtle bg-surface-subtle/60 [&_pre]:p-2.5 [&_code]:text-[11.5px] [&_code]:leading-relaxed";
 
 export const ToolInput = ({
   className,
