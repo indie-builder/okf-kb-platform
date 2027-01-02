@@ -27,7 +27,7 @@ export const FieldLabel = ({ className, ...props }: P<typeof UiFieldLabel>) => (
 
 export const FieldError = ({ className, ...props }: P<typeof UiFieldError>) => (
   <UiFieldError
-    className={cn("m-0 text-xs font-medium text-err", className)}
+    className={cn("m-0 text-[12px] font-medium text-err", className)}
     {...props}
   />
 );

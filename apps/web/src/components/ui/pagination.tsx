@@ -78,7 +78,7 @@ export const PaginationEllipsis = ({
 }: P<typeof UiPaginationEllipsis>) => (
   <UiPaginationEllipsis
     className={cn(
-      "inline-flex h-7 w-7 items-center justify-center text-xs text-muted-foreground",
+      "inline-flex h-7 w-7 items-center justify-center text-[12px] text-muted-foreground",
       className,
     )}
     {...props}

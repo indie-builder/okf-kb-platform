@@ -58,6 +58,7 @@ interface PasswordInputProps {
   onValueChange: (value: string) => void;
   placeholder?: string;
   autoComplete?: string;
+  autoFocus?: boolean;
   required?: boolean;
   invalid?: boolean;
   "aria-label"?: string;
@@ -68,6 +69,7 @@ function PasswordInput({
   onValueChange,
   placeholder,
   autoComplete,
+  autoFocus,
   required,
   invalid,
   "aria-label": ariaLabel,
@@ -91,14 +93,16 @@ function PasswordInput({
         onValueChange={onValueChange}
         placeholder={placeholder}
         autoComplete={autoComplete}
+        autoFocus={autoFocus}
         required={required}
       />
       <Button
         type="button"
         variant="ghost"
         size="icon-sm"
-        className="-mr-1 size-7 rounded-[6px] text-muted-foreground hover:text-foreground"
-        aria-label={visible ? "隐藏密码" : "显示密码"}
+        className="-mr-1 size-7 rounded-[6px] text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
+        aria-label="显示密码"
+        aria-pressed={visible}
         onClick={() => setVisible((prev) => !prev)}
       >
         {visible ? (
@@ -127,20 +131,20 @@ function AuthCardShell({
   children,
 }: AuthCardShellProps) {
   return (
-    <div className="flex h-full w-full flex-col items-center justify-center-safe overflow-y-auto bg-background bg-[radial-gradient(68%_46%_at_50%_0%,rgba(37,99,235,0.065),transparent_72%),radial-gradient(46%_34%_at_86%_96%,rgba(15,23,42,0.025),transparent_70%)] px-4 py-10 max-[520px]:bg-surface max-[520px]:bg-none max-[520px]:px-6 max-[520px]:py-8">
-      <div className="w-full max-w-[440px] shrink-0 rounded-[16px] bg-surface p-10 shadow-[var(--shadow-canvas)] max-[520px]:rounded-none max-[520px]:bg-transparent max-[520px]:p-0 max-[520px]:shadow-none">
+    <div className="flex h-full w-full flex-col items-center justify-center-safe overflow-y-auto bg-background bg-[radial-gradient(66%_44%_at_50%_0%,rgba(55,130,255,0.10),transparent_70%),radial-gradient(44%_32%_at_86%_92%,rgba(0,195,82,0.055),transparent_70%)] px-4 py-10">
+      <div className="w-full max-w-[440px] shrink-0 rounded-[16px] bg-surface p-10 shadow-[var(--shadow-canvas)]">
         <div className="mb-8 flex flex-col items-start gap-7">
           <div className="flex items-center gap-2.5">
             <BrandEmblem size={30} />
-            <span className="text-[16px] font-semibold tracking-[-0.02em] text-foreground">
+            <span className="text-[15px] font-semibold tracking-[-0.02em] text-foreground">
               OKF-KB
             </span>
           </div>
           <div>
-            <h1 className="m-0 text-[22px] font-semibold leading-snug tracking-normal text-foreground">
+            <h1 className="m-0 text-[18px] font-semibold leading-snug tracking-[-0.02em] text-foreground">
               {title}
             </h1>
-            <p className="m-0 mt-1.5 text-[13.5px] leading-[1.6] text-muted-foreground">
+            <p className="m-0 mt-1.5 text-[13px] leading-[1.6] text-muted-foreground">
               {description}
             </p>
           </div>
@@ -232,6 +236,7 @@ export function SetupView({ config, onSuccess }: SetupViewProps) {
             onValueChange={setName}
             placeholder="例如：平台管理员"
             autoComplete="name"
+            autoFocus
             required
           />
         </Field>
@@ -299,7 +304,7 @@ export function SetupView({ config, onSuccess }: SetupViewProps) {
 
         <Button
           type="submit"
-          className="mt-1.5 h-10 w-full rounded-[9px] text-[13.5px]"
+          className="mt-1.5 h-10 w-full rounded-[9px] text-[13px]"
           disabled={submitting}
         >
           {submitting ? (
@@ -307,7 +312,7 @@ export function SetupView({ config, onSuccess }: SetupViewProps) {
           ) : (
             <ShieldCheck size={15} aria-hidden="true" />
           )}
-          {submitting ? "正在初始化..." : "完成初始化并进入控制台"}
+          {submitting ? "正在初始化..." : "完成初始化并进入工作区"}
         </Button>
       </form>
     </AuthCardShell>
@@ -401,6 +406,7 @@ export function LoginView({
             onValueChange={setEmail}
             placeholder="engineer@company.com"
             autoComplete="email"
+            autoFocus
             required
           />
         </Field>
@@ -418,7 +424,7 @@ export function LoginView({
 
         <Button
           type="submit"
-          className="mt-1.5 h-10 w-full rounded-[9px] text-[13.5px]"
+          className="mt-1.5 h-10 w-full rounded-[9px] text-[13px]"
           disabled={submitting}
         >
           {submitting ? (
@@ -492,7 +498,7 @@ export function RegisterView({
       >
         <Button
           variant="outline"
-          className="h-9 w-full rounded-[8px]"
+          className="h-10 w-full rounded-[9px] text-[13px]"
           onClick={onNavigateLogin}
         >
           返回登录页
@@ -529,6 +535,7 @@ export function RegisterView({
             onValueChange={setName}
             placeholder="例如：张工"
             autoComplete="name"
+            autoFocus
             required
           />
         </Field>
@@ -586,7 +593,7 @@ export function RegisterView({
 
         <Button
           type="submit"
-          className="mt-1.5 h-10 w-full rounded-[9px] text-[13.5px]"
+          className="mt-1.5 h-10 w-full rounded-[9px] text-[13px]"
           disabled={submitting}
         >
           {submitting ? (
@@ -594,7 +601,7 @@ export function RegisterView({
           ) : (
             <UserPlus size={15} aria-hidden="true" />
           )}
-          {submitting ? "注册中..." : "注册并进入控制台"}
+          {submitting ? "注册中..." : "注册并进入工作区"}
         </Button>
       </form>
     </AuthCardShell>
@@ -752,7 +759,7 @@ export function InviteAcceptView({
       >
         <Button
           variant="outline"
-          className="h-9 w-full rounded-[8px]"
+          className="h-10 w-full rounded-[9px] text-[13px]"
           onClick={onNavigateLogin}
         >
           返回登录页
@@ -779,7 +786,7 @@ export function InviteAcceptView({
         </Button>
       }
     >
-      <div className="mb-6 divide-y divide-border-subtle rounded-[12px] bg-surface-subtle/70 px-4 py-0.5 text-[12.5px] ring-1 ring-inset ring-border-subtle">
+      <div className="mb-6 divide-y divide-border-subtle rounded-[12px] bg-surface-subtle/70 px-4 py-0.5 text-[13px] ring-1 ring-inset ring-border-subtle">
         <div className="flex items-center justify-between gap-2 py-3">
           <span className="shrink-0 text-muted-foreground">受邀邮箱</span>
           <span className="inline-flex min-w-0 items-center gap-1.5 font-mono font-medium text-foreground">
@@ -814,7 +821,7 @@ export function InviteAcceptView({
         {authenticated && user && (
           <div className="flex items-center justify-between gap-2 py-2.5">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-foreground">
+              <div className="flex items-center gap-1.5 text-[13px] font-medium text-foreground">
                 <CheckCircle2
                   size={13}
                   className="shrink-0 text-ok"
@@ -822,7 +829,7 @@ export function InviteAcceptView({
                 />
                 <span className="truncate">当前已登录：{user.name}</span>
               </div>
-              <div className="truncate font-mono text-xs text-muted-foreground">
+              <div className="truncate font-mono text-[12px] text-muted-foreground">
                 {user.email}
               </div>
             </div>
@@ -830,7 +837,7 @@ export function InviteAcceptView({
               type="button"
               variant="ghost"
               size="xs"
-              className="shrink-0 text-muted-foreground hover:text-foreground"
+              className="shrink-0 text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
               disabled={switchingAccount}
               onClick={() => void handleSwitchAccount()}
             >
@@ -852,7 +859,7 @@ export function InviteAcceptView({
       <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
         {preview.userExists ? (
           authenticated && user ? (
-            <p className="m-0 text-[12.5px] leading-relaxed text-muted-foreground">
+            <p className="m-0 text-[13px] leading-relaxed text-muted-foreground">
               请确认受邀邮箱与当前登录账号一致；若为不同账号，请先点击上方「退出并切换账号」。
             </p>
           ) : (
@@ -863,6 +870,7 @@ export function InviteAcceptView({
                 onValueChange={setPassword}
                 placeholder="请输入您的登录密码"
                 autoComplete="current-password"
+                autoFocus
                 required
               />
             </Field>
@@ -877,6 +885,7 @@ export function InviteAcceptView({
                 onValueChange={setName}
                 placeholder="例如：李工"
                 autoComplete="name"
+                autoFocus
                 required
               />
             </Field>
@@ -923,7 +932,7 @@ export function InviteAcceptView({
 
         <Button
           type="submit"
-          className="mt-1.5 h-10 w-full rounded-[9px] text-[13.5px]"
+          className="mt-1.5 h-10 w-full rounded-[9px] text-[13px]"
           disabled={submitting || expiry.expired}
         >
           {submitting ? (

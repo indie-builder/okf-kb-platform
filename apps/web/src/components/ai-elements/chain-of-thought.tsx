@@ -84,7 +84,7 @@ export const ChainOfThoughtHeader = memo(
       <Collapsible onOpenChange={setIsOpen} open={isOpen}>
         <CollapsibleTrigger
           className={cn(
-            "flex w-full cursor-pointer items-center gap-2 text-sm text-muted-foreground transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-foreground",
+            "flex w-full cursor-pointer items-center gap-2 text-[13px] text-muted-foreground transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-foreground",
             className,
           )}
           {...props}
@@ -128,7 +128,7 @@ export const ChainOfThoughtStep = memo(
   }) => (
     <div
       className={cn(
-        "flex gap-2 text-sm transition-[opacity,transform] duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-opacity motion-reduce:duration-[120ms]",
+        "flex gap-2 text-[13px] transition-[opacity,transform] duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-opacity motion-reduce:duration-[120ms]",
         STEP_STYLES[status],
         className,
       )}
@@ -141,7 +141,7 @@ export const ChainOfThoughtStep = memo(
       <div className="flex-1 space-y-2 overflow-hidden">
         <div>{label}</div>
         {description && (
-          <div className="text-xs text-muted-foreground">{description}</div>
+          <div className="text-[12px] text-muted-foreground">{description}</div>
         )}
         {children}
       </div>
@@ -162,7 +162,7 @@ export const ChainOfThoughtSearchResult = memo(
   ({ className, ...props }: ComponentProps<typeof Badge>) => (
     <Badge
       className={cn(
-        "gap-1 rounded-[6px] border-border-subtle bg-surface-subtle/80 px-2 py-0.5 text-xs font-normal text-text-secondary transition-[background-color,border-color,color] duration-[140ms] ease-[var(--ease-out)]",
+        "gap-1 rounded-[6px] border-border-subtle bg-surface-subtle/80 px-2 py-0.5 text-[12px] font-normal text-text-secondary transition-[background-color,border-color,color] duration-[140ms] ease-[var(--ease-out)]",
         className,
       )}
       variant="secondary"

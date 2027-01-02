@@ -892,6 +892,14 @@ export const listKbs = async (c: C, id: S, opts?: ApiReadOptions) => {
     )
   ).items;
 };
+export const createKb = async (c: C, wsId: S, b: T.CreateKnowledgeBaseInput) =>
+  unwrapKey<T.KnowledgeBase>(
+    await api(c).workspaces.createKb(
+      { params: { wsId }, body: b },
+      { context: { clear: true } },
+    ),
+    "kb",
+  );
 export const updateKb = async (c: C, id: S, b: T.UpdateKnowledgeBaseInput) =>
   unwrapKey<T.KnowledgeBase>(
     await api(c).kbs.update({ params: { kbId: id }, body: b }),
@@ -1151,6 +1159,41 @@ export const getPageContent = async (
       readCallOptions(opts),
     ),
   );
+export const upsertPageContent = async (
+  c: C,
+  kbId: S,
+  b: T.UpsertOkfPageInput & { force?: boolean },
+  opts?: { ifMatch?: S; force?: boolean },
+) =>
+  unwrap200(
+    await api(c).kbs.upsertPageContent(
+      {
+        params: { kbId },
+        query: opts?.force ? { force: "true" } : undefined,
+        headers: opts?.ifMatch ? { "if-match": opts.ifMatch } : undefined,
+        body: b,
+      },
+      { context: { clear: true } },
+    ),
+  );
+export const deletePageContent = async (c: C, kbId: S, path: S) => {
+  await api(c).kbs.deletePageContent(
+    { params: { kbId }, query: { path } },
+    { context: { clear: true } },
+  );
+};
+export const rollbackPage = async (
+  c: C,
+  kbId: S,
+  b: { path: S; revisionSha: S; message?: S },
+) =>
+  unwrapKey<T.OkfPage>(
+    await api(c).kbs.rollbackPage(
+      { params: { kbId }, body: b },
+      { context: { clear: true } },
+    ),
+    "page",
+  );
 export const verifyPage = (c: C, id: S, b: T.VerifyPageInput & { page: S }) =>
   api(c).kbs.verifyPage(
     { params: { kbId: id }, body: { ...b, path: b.page } },
@@ -1295,6 +1338,79 @@ export const listSources = async (c: C, id: S, opts?: ApiReadOptions) => {
     )
   ).items;
 };
+async function postSource(
+  c: C,
+  kbId: S,
+  init: RequestInit,
+): Promise<T.DataSource> {
+  const reqAuthEpoch = authSessionEpoch;
+  const res = await fetch(
+    `${normalizeBaseUrl(c.serverUrl)}/api/v1/kbs/${encodeURIComponent(kbId)}/sources`,
+    {
+      ...init,
+      method: "POST",
+      credentials: "include",
+    },
+  );
+  const text = await res.text();
+  const parsed = parseBody(text, res.headers.get("content-type") ?? "");
+  if (!res.ok) {
+    if (res.status === 401 && reqAuthEpoch === authSessionEpoch) {
+      for (const h of unauthCbs) h();
+    }
+    const info = parseErr(
+      parsed ?? text,
+      `Request failed (${res.status})`,
+      res.headers.get("x-request-id")?.trim() || undefined,
+      extractTraceparentTraceId(res.headers.get("traceparent")),
+    );
+    throw new ApiClientError(res.status, info.message, info);
+  }
+  clearApiCaches();
+  return unwrapKey<T.DataSource>(parsed, "source");
+}
+export const uploadSourceFile = (
+  c: C,
+  kbId: S,
+  file: File,
+  name?: S,
+): Promise<T.DataSource> => {
+  const formData = new FormData();
+  formData.append("file", file);
+  const trimmed = optStr(name);
+  if (trimmed) formData.append("name", trimmed);
+  return postSource(c, kbId, {
+    headers: authHeaders(c),
+    body: formData,
+  });
+};
+export const ingestUrlSource = (
+  c: C,
+  kbId: S,
+  b: { type?: "url" | "git"; name?: S; uri: S },
+): Promise<T.DataSource> =>
+  postSource(c, kbId, {
+    headers: authHeaders(c, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ ...b, type: b.type ?? "url" }),
+  });
+export const deleteSource = async (c: C, kbId: S, sourceId: S) => {
+  await api(c).kbs.deleteSource(
+    { params: { kbId, sourceId } },
+    { context: { clear: true } },
+  );
+};
+export const triggerCompile = async (
+  c: C,
+  kbId: S,
+  b?: T.TriggerCompileJobInput,
+) =>
+  unwrapKey<T.CompileJob>(
+    await api(c).kbs.triggerCompile(
+      { params: { kbId }, body: b },
+      { context: { clear: true } },
+    ),
+    "job",
+  );
 export const listRawFiles = (c: C, id: S, opts?: ApiReadOptions) =>
   api(c).kbs.listRawFiles({ params: { kbId: id } }, readCallOptions(opts));
 export const getSourceContent = (c: C, k: S, id: S, opts?: ApiReadOptions) =>
@@ -1668,6 +1784,36 @@ export const rebaseProposal = (c: C, k: S, id: S) =>
     { context: { clear: true } },
   );
 
+export const listSyncPlugins = async (c: C, opts?: ApiReadOptions) =>
+  unwrapList<T.ConnectorPluginManifest>(
+    await api(c).sync.listPlugins(undefined, readCallOptions(opts)),
+    "plugins",
+  );
+export const createSyncConnection = async (
+  c: C,
+  kbId: S,
+  b: T.CreateSyncConnectionInput,
+) =>
+  unwrapKey<T.ExternalSyncConnection>(
+    await api(c).sync.createConnection(
+      { params: { kbId }, body: b },
+      { context: { clear: true } },
+    ),
+    "connection",
+  );
+export const deleteSyncConnection = async (c: C, kbId: S, connId: S) => {
+  await api(c).sync.deleteConnection(
+    { params: { kbId, connId } },
+    { context: { clear: true } },
+  );
+};
+export const testSyncConnection = (c: C, kbId: S, connId: S) =>
+  api(c).sync.testConnection({ params: { kbId, connId } });
+export const runSyncConnection = (c: C, kbId: S, connId: S) =>
+  api(c).sync.runSync(
+    { params: { kbId, connId } },
+    { context: { clear: true } },
+  );
 export type ListSyncConnectionsParams = Pg & { q?: S };
 export const listSyncConnections = async (
   c: C,

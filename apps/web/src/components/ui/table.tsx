@@ -46,7 +46,7 @@ export const TableRow = ({
   <tr
     data-slot="table-row"
     className={cn(
-      "border-b border-border-subtle transition-colors duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-subtle/80",
+      "border-b border-border-subtle transition-colors duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle/80",
       className,
     )}
     {...props}

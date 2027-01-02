@@ -52,10 +52,10 @@ const CodeBlockBody = memo(
     tokenized: TokenizedCode;
     showLineNumbers: boolean;
   }) => (
-    <pre className="m-0 bg-transparent p-4 text-sm" style={{ color: t.fg }}>
+    <pre className="m-0 bg-transparent p-4 text-[13px]" style={{ color: t.fg }}>
       <code
         className={cn(
-          "font-mono text-sm",
+          "font-mono text-[13px]",
           nums && "[counter-increment:line_0] [counter-reset:line]",
         )}
       >
@@ -103,7 +103,7 @@ export const CodeBlockHeader = ({
 }: HTMLAttributes<HTMLDivElement>) => (
   <div
     className={cn(
-      "flex items-center justify-between border-b border-border-subtle bg-surface-subtle/80 px-3 py-2 text-xs text-muted-foreground",
+      "flex items-center justify-between border-b border-border-subtle bg-surface-subtle/80 px-3 py-2 text-[12px] text-muted-foreground",
       className,
     )}
     {...p}

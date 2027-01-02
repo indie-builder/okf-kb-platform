@@ -51,7 +51,7 @@ export const AlertDialogTitle = ({
 }: P<typeof UiAlertDialogTitle>) => (
   <UiAlertDialogTitle
     className={cn(
-      "m-0 text-base font-semibold tracking-normal text-foreground",
+      "m-0 text-[15px] font-semibold tracking-normal text-foreground",
       className,
     )}
     {...props}
@@ -81,7 +81,7 @@ export const AlertDialogClose = ({
     value={value}
     className={cn(
       buttonVariants({
-        variant: destructive || value === "confirm" ? "destructive" : "outline",
+        variant: destructive || value === "confirm" ? "destructive" : "ghost",
         size: "sm",
       }),
       className,

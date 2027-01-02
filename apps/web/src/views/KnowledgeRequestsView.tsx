@@ -520,17 +520,17 @@ export function KnowledgeRequestsView(p: {
     return (
       <>
         <div className="min-w-0 flex-1">
-          <div className="mb-1.5 flex flex-wrap items-center gap-2.5 text-xs">
+          <div className="mb-1.5 flex flex-wrap items-center gap-2.5 text-[12px]">
             {options?.inlineSelected && (
               <Badge variant="accent">已定位工单</Badge>
             )}
             {r.answer ? (
-              <span className="inline-flex items-center gap-1 rounded-[6px] border border-ok-border bg-ok-bg px-1.5 py-0.5 text-[11.5px] font-medium text-ok">
+              <span className="inline-flex items-center gap-1 rounded-[6px] border border-ok-border bg-ok-bg px-1.5 py-0.5 text-[12px] font-medium text-ok">
                 <CheckCircle2 size={12} aria-hidden />
                 已回复
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 rounded-[6px] border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[11.5px] font-medium text-warn">
+              <span className="inline-flex items-center gap-1 rounded-[6px] border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[12px] font-medium text-warn">
                 <Clock3 size={12} aria-hidden />
                 待回复
               </span>
@@ -547,7 +547,7 @@ export function KnowledgeRequestsView(p: {
                 type="button"
                 size="xs"
                 variant="ghost"
-                className="h-6 px-1.5 text-[11.5px] text-muted-foreground hover:text-foreground"
+                className="h-6 px-1.5 text-[12px] text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
                 onClick={handleClearSelection}
               >
                 <X size={12} aria-hidden />
@@ -564,7 +564,7 @@ export function KnowledgeRequestsView(p: {
                 <span
                   key={`${tag.key}:${tag.value}:${idx}`}
                   title={`${tag.key}: ${tag.value}`}
-                  className="inline-flex max-w-full items-center gap-1 rounded-[6px] border border-border-subtle bg-surface-subtle px-2 py-0.5 text-xs text-muted-foreground"
+                  className="inline-flex max-w-full items-center gap-1 rounded-[6px] border border-border-subtle bg-surface-subtle px-2 py-0.5 text-[12px] text-muted-foreground"
                 >
                   <span className="shrink-0 font-medium">{tag.key}:</span>
                   <span className="truncate font-mono">{tag.value}</span>
@@ -574,10 +574,10 @@ export function KnowledgeRequestsView(p: {
           )}
           {r.answer && (
             <div className="mt-2.5 rounded-[10px] border border-border-subtle bg-surface-subtle/60 px-3.5 py-2.5">
-              <p className="mb-1 text-xs tabular-nums text-muted-foreground">
+              <p className="mb-1 text-[12px] tabular-nums text-muted-foreground">
                 维护者回复 · {formatRelativeTime(r.updatedAt)}
               </p>
-              <p className="text-[13.5px] leading-6 whitespace-pre-wrap wrap-anywhere text-text-secondary">
+              <p className="text-[13px] leading-6 whitespace-pre-wrap wrap-anywhere text-text-secondary">
                 {r.answer}
               </p>
               {r.sourcePage && (
@@ -642,162 +642,167 @@ export function KnowledgeRequestsView(p: {
     showPinnedLoading || pinnedRequest || showPinnedNotFound || showPinnedError,
   );
 
+  const hasListItems = Boolean(safeData && safeData.items.length > 0);
   const pinnedSection = hasPinnedSection ? (
-    <div className="mx-auto max-w-[1120px] px-6 pt-4 max-[860px]:px-4">
-      {showPinnedLoading && (
-        <div
-          role="status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-accent-border bg-accent px-4 py-3 text-xs text-accent-foreground"
-        >
-          <div className="flex items-center gap-2">
-            <Loader2
-              size={14}
-              className="animate-spin text-accent-foreground"
-              aria-hidden
-            />
-            <span>正在定位知识工单…</span>
-          </div>
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            onClick={handleClearSelection}
+    <div
+      className={cn("bg-surface-subtle/35 px-6 pt-4", !hasListItems && "pb-4")}
+    >
+      <div className="mx-auto max-w-[1120px]">
+        {showPinnedLoading && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-accent-border bg-accent px-4 py-3 text-[12px] text-accent-foreground"
           >
-            <X size={12} aria-hidden />
-            <span>清除定位</span>
-          </Button>
-        </div>
-      )}
-
-      {pinnedRequest && (
-        <section
-          aria-label="已定位知识工单"
-          className="rounded-[10px] border border-accent-border bg-accent/60 p-4 shadow-[inset_2px_0_0_var(--brand-blue)]"
-        >
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-accent-border/80 pb-2.5">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <Badge variant="accent">已定位知识工单</Badge>
-              <span
-                title={pinnedRequest.id}
-                className="font-mono text-[11.5px] tabular-nums text-muted-foreground"
-              >
-                #{middleTruncate(pinnedRequest.id, 28)}
-              </span>
-              {pinnedRequest.answer && status === "open" && (
-                <span className="text-xs text-text-secondary">
-                  该工单已回复，不在当前「待回复」筛选中
-                </span>
-              )}
-              {!pinnedRequest.answer && status === "answered" && (
-                <span className="text-xs text-text-secondary">
-                  该工单尚未回复，不在当前「已回复」筛选中
-                </span>
-              )}
+            <div className="flex items-center gap-2">
+              <Loader2
+                size={14}
+                className="animate-spin text-accent-foreground"
+                aria-hidden
+              />
+              <span>正在定位知识工单…</span>
             </div>
             <Button
               type="button"
               size="xs"
-              variant="outline"
-              className="bg-surface"
+              variant="ghost"
               onClick={handleClearSelection}
             >
               <X size={12} aria-hidden />
               <span>清除定位</span>
             </Button>
           </div>
-          {pinnedRefreshWarning && (
-            <div
-              role="alert"
-              className="mb-3 flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
-            >
-              <span className="min-w-0 truncate">
-                工单刷新失败，当前保留上次内容
-              </span>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                className="h-6 shrink-0 bg-surface px-2"
-                onClick={() => void pinnedQuery.refetch()}
-              >
-                重试
-              </Button>
-            </div>
-          )}
-          <article className="flex items-start gap-4">
-            {renderRequestBody(pinnedRequest)}
-          </article>
-        </section>
-      )}
+        )}
 
-      {(showPinnedNotFound || showPinnedError) && activeRequestId && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-warn-border bg-warn-bg px-4 py-3 text-xs text-warn"
-        >
-          <div className="flex min-w-0 items-start gap-2.5">
-            <AlertTriangle
-              size={16}
-              className="mt-0.5 shrink-0 text-warn"
-              aria-hidden
-            />
-            <div className="min-w-0 space-y-0.5">
-              <div className="text-[13px] font-semibold text-warn">
-                未找到指定工单或当前范围不可见
-              </div>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-warn">
+        {pinnedRequest && (
+          <section
+            aria-label="已定位知识工单"
+            className="rounded-[10px] border border-accent-border bg-accent/60 p-4 shadow-[inset_2px_0_0_var(--brand-blue)]"
+          >
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-accent-border/80 pb-2.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <Badge variant="accent">已定位知识工单</Badge>
                 <span
-                  title={activeRequestId}
-                  className="font-mono text-[11px] tabular-nums"
+                  title={pinnedRequest.id}
+                  className="font-mono text-[12px] tabular-nums text-muted-foreground"
                 >
-                  工单 ID：{middleTruncate(activeRequestId, 32)}
+                  #{middleTruncate(pinnedRequest.id, 28)}
                 </span>
-                {showPinnedError && (
-                  <span className="truncate">{pinnedErrorMessage}</span>
+                {pinnedRequest.answer && status === "open" && (
+                  <span className="text-[12px] text-text-secondary">
+                    该工单已回复，不在当前「待回复」筛选中
+                  </span>
                 )}
-                {showPinnedNotFound && canReply && scope === "mine" && (
-                  <span>当前仅查看「我提交的」，可切换至全库需求查找。</span>
+                {!pinnedRequest.answer && status === "answered" && (
+                  <span className="text-[12px] text-text-secondary">
+                    该工单尚未回复，不在当前「已回复」筛选中
+                  </span>
                 )}
               </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="bg-surface"
+                onClick={handleClearSelection}
+              >
+                <X size={12} aria-hidden />
+                <span>清除定位</span>
+              </Button>
+            </div>
+            {pinnedRefreshWarning && (
+              <div
+                role="alert"
+                className="mb-3 flex items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn"
+              >
+                <span className="min-w-0 truncate">
+                  工单刷新失败，当前保留上次内容
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="h-6 shrink-0 bg-surface px-2"
+                  onClick={() => void pinnedQuery.refetch()}
+                >
+                  重试
+                </Button>
+              </div>
+            )}
+            <article className="flex items-start gap-4">
+              {renderRequestBody(pinnedRequest)}
+            </article>
+          </section>
+        )}
+
+        {(showPinnedNotFound || showPinnedError) && activeRequestId && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-warn-border bg-warn-bg px-4 py-3 text-[12px] text-warn"
+          >
+            <div className="flex min-w-0 items-start gap-2.5">
+              <AlertTriangle
+                size={16}
+                className="mt-0.5 shrink-0 text-warn"
+                aria-hidden
+              />
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-[13px] font-semibold text-warn">
+                  未找到指定工单或当前范围不可见
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-warn">
+                  <span
+                    title={activeRequestId}
+                    className="font-mono text-[12px] tabular-nums"
+                  >
+                    工单 ID：{middleTruncate(activeRequestId, 32)}
+                  </span>
+                  {showPinnedError && (
+                    <span className="truncate">{pinnedErrorMessage}</span>
+                  )}
+                  {showPinnedNotFound && canReply && scope === "mine" && (
+                    <span>当前仅查看「我提交的」，可切换至全库需求查找。</span>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {showPinnedNotFound && canReply && scope === "mine" && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="bg-surface"
+                  onClick={() => p.onScopeChange(false, p.selectedRequestId)}
+                >
+                  切换全库需求
+                </Button>
+              )}
+              {showPinnedError && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="bg-surface"
+                  onClick={() => void pinnedQuery.refetch()}
+                >
+                  <RotateCcw size={12} aria-hidden />
+                  <span>重试</span>
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="bg-surface"
+                onClick={handleClearSelection}
+              >
+                <X size={12} aria-hidden />
+                <span>清除定位</span>
+              </Button>
             </div>
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-            {showPinnedNotFound && canReply && scope === "mine" && (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                className="bg-surface"
-                onClick={() => p.onScopeChange(false, p.selectedRequestId)}
-              >
-                切换全库需求
-              </Button>
-            )}
-            {showPinnedError && (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                className="bg-surface"
-                onClick={() => void pinnedQuery.refetch()}
-              >
-                <RotateCcw size={12} aria-hidden />
-                <span>重试</span>
-              </Button>
-            )}
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              className="bg-surface"
-              onClick={handleClearSelection}
-            >
-              <X size={12} aria-hidden />
-              <span>清除定位</span>
-            </Button>
-          </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   ) : null;
 
@@ -851,9 +856,11 @@ export function KnowledgeRequestsView(p: {
       <PageHeader
         title="知识需求"
         icon={<MessageCircleQuestion size={17} />}
+        meta={kb.name}
         count={
-          pager &&
-          `${pager.total} 条${status === "open" ? "待回复" : status === "answered" ? "已回复" : "需求"}`
+          pager && pager.total > 0
+            ? `${pager.total} 条${status === "open" ? "待回复" : status === "answered" ? "已回复" : "需求"}`
+            : undefined
         }
         actions={
           <>
@@ -916,7 +923,6 @@ export function KnowledgeRequestsView(p: {
                   ["mine", "我提交的"],
                 ],
                 "查看范围",
-                "h-9 w-30",
               )}
             {filterSelect(
               status,
@@ -927,7 +933,6 @@ export function KnowledgeRequestsView(p: {
                 ["answered", "已回复"],
               ],
               "需求状态",
-              "h-9 w-30",
             )}
             {queue.search}
           </>
@@ -965,27 +970,26 @@ export function KnowledgeRequestsView(p: {
           {queue.loading ? (
             <PageLoading label="正在加载知识需求" />
           ) : safeData && safeData.items.length > 0 ? (
-            <div className="mx-auto max-w-[1120px] px-6 max-[860px]:px-4">
-              {safeData.items.map((r, idx) => {
-                const isSelected = activeRequestId === r.id;
-                const nextIsSelected =
-                  safeData.items[idx + 1]?.id === activeRequestId;
-                return (
-                  <article
-                    key={r.id}
-                    ref={isSelected ? selectedArticleRef : undefined}
-                    className={cn(
-                      "flex items-start gap-4 py-4 transition-colors duration-[160ms] ease-[var(--ease-out)]",
-                      isSelected
-                        ? "-mx-3 my-1.5 rounded-[10px] border border-accent-border bg-accent/55 px-3.5 py-3.5 shadow-[inset_2px_0_0_var(--brand-blue)]"
-                        : !nextIsSelected &&
-                            "border-b border-border-subtle last:border-b-0",
-                    )}
-                  >
-                    {renderRequestBody(r, { inlineSelected: isSelected })}
-                  </article>
-                );
-              })}
+            <div className="bg-surface-subtle/35 px-6 py-5">
+              <div className="mx-auto max-w-[1120px] divide-y divide-border-subtle overflow-hidden rounded-[12px] border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(15,39,92,0.03)]">
+                {safeData.items.map((r) => {
+                  const isSelected = activeRequestId === r.id;
+                  return (
+                    <article
+                      key={r.id}
+                      ref={isSelected ? selectedArticleRef : undefined}
+                      className={cn(
+                        "flex items-start gap-4 px-5 py-4 transition-colors duration-[160ms] ease-[var(--ease-out)]",
+                        isSelected
+                          ? "bg-accent/55 shadow-[inset_2px_0_0_var(--brand-blue)]"
+                          : "[@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover/50",
+                      )}
+                    >
+                      {renderRequestBody(r, { inlineSelected: isSelected })}
+                    </article>
+                  );
+                })}
+              </div>
             </div>
           ) : safeData && !queue.query ? (
             <PageState
@@ -1005,11 +1009,9 @@ export function KnowledgeRequestsView(p: {
                     : "还没有知识需求"
               }
               description={
-                waiting
-                  ? "读者通过搜索、CLI 或 MCP 提交的问题会出现在这里。"
-                  : scope === "mine"
-                    ? "查不到需要的内容时，可提交问题，在这里查看维护者的回复。"
-                    : "可在这里查看本库收到的问题和回复。"
+                status === "answered"
+                  ? "当前筛选状态下暂无已回复的需求工单。"
+                  : "团队成员在阅读或问答中发现知识缺口时，提交的需求工单将汇总于此。"
               }
             />
           ) : (
@@ -1103,7 +1105,7 @@ export function KnowledgeRequestsView(p: {
             )
           }
         >
-          <p className="max-h-32 overflow-auto rounded-[10px] border border-border-subtle bg-surface-subtle/60 px-3 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground">
+          <p className="max-h-32 overflow-auto rounded-[10px] border border-border-subtle bg-surface-subtle/60 px-3 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground">
             {item.question}
           </p>
           <div className="flex flex-col gap-1.5 text-[13px] font-medium text-foreground">
@@ -1127,7 +1129,7 @@ export function KnowledgeRequestsView(p: {
               !!busy || pagesBlocked || !pages?.length,
             )}
             {sourcePageValid && (
-              <span className="text-xs wrap-anywhere text-muted-foreground">
+              <span className="text-[12px] wrap-anywhere text-muted-foreground">
                 {sourcePage}
               </span>
             )}

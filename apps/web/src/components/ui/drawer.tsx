@@ -36,7 +36,7 @@ export const DrawerContent = ({
 }: P<typeof UiDrawerContent>) => (
   <UiDrawerContent
     className={cn(
-      "flex h-full w-[min(860px,92vw)] flex-col overscroll-contain border-l border-border bg-surface pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] text-foreground shadow-[var(--shadow-drawer)] outline-none transition-[transform,opacity] duration-[260ms] ease-[var(--ease-drawer)] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[200ms] data-dragging:transition-none motion-reduce:transition-opacity motion-reduce:duration-[120ms]",
+      "flex h-full w-[min(860px,92vw)] flex-col overscroll-contain border-l border-border bg-surface text-foreground shadow-[var(--shadow-drawer)] outline-none transition-[transform,opacity] duration-[260ms] ease-[var(--ease-drawer)] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[200ms] data-dragging:transition-none motion-reduce:transition-opacity motion-reduce:duration-[120ms]",
       className,
     )}
     {...props}
@@ -49,7 +49,7 @@ export const DrawerTitle = ({
 }: P<typeof UiDrawerTitle>) => (
   <UiDrawerTitle
     className={cn(
-      "m-0 text-base font-semibold tracking-normal text-foreground",
+      "m-0 text-[15px] font-semibold tracking-normal text-foreground",
       className,
     )}
     {...props}
@@ -61,7 +61,7 @@ export const DrawerDescription = ({
   ...props
 }: P<typeof UiDrawerDescription>) => (
   <UiDrawerDescription
-    className={cn("m-0 font-mono text-xs text-muted-foreground", className)}
+    className={cn("m-0 font-mono text-[12px] text-muted-foreground", className)}
     {...props}
   />
 );

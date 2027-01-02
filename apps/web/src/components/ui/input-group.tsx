@@ -12,7 +12,7 @@ export const InputGroup = ({
     data-slot="input-group"
     role="group"
     className={cn(
-      "group/input-group relative flex h-9 w-full min-w-0 items-center rounded-[8px] border border-[var(--border-control)] bg-surface text-foreground shadow-[0_1px_1px_rgba(15,23,42,0.025)] transition-[border-color,box-shadow] duration-[160ms] ease-[var(--ease-out)] outline-none hover:border-[var(--border-hover)] has-[>textarea]:h-auto",
+      "group/input-group relative flex h-9 w-full min-w-0 items-center rounded-[8px] border border-[var(--border-control)] bg-surface text-foreground shadow-[0_1px_2px_rgba(15,39,92,0.035)] transition-[border-color,box-shadow] duration-[160ms] ease-[var(--ease-out)] outline-none [@media(hover:hover)_and_(pointer:fine)]:hover:border-[var(--border-hover)] has-[>textarea]:h-auto",
       "has-[>[data-align=inline-start]]:[&>input]:pl-2 has-[>[data-align=inline-end]]:[&>input]:pr-2",
       "has-[>[data-align=block-start]]:h-auto has-[>[data-align=block-start]]:flex-col has-[>[data-align=block-start]]:[&>input]:pb-3",
       "has-[>[data-align=block-end]]:h-auto has-[>[data-align=block-end]]:flex-col has-[>[data-align=block-end]]:[&>input]:pt-3",
@@ -26,7 +26,7 @@ export const InputGroup = ({
 );
 
 const addonVariants = cva(
-  "flex h-auto cursor-text items-center justify-center gap-2 py-1.5 text-sm font-medium text-muted-foreground select-none group-data-[disabled=true]/input-group:opacity-50 [&>kbd]:rounded-[5px] [&>svg:not([class*='size-'])]:size-4",
+  "flex h-auto cursor-text items-center justify-center gap-2 py-1.5 text-[13px] font-medium text-muted-foreground select-none group-data-[disabled=true]/input-group:opacity-50 [&>kbd]:rounded-[5px] [&>svg:not([class*='size-'])]:size-4",
   {
     variants: {
       align: {
@@ -63,7 +63,7 @@ export const InputGroupAddon = ({
   />
 );
 
-const buttonVariants = cva("flex items-center gap-2 text-sm shadow-none", {
+const buttonVariants = cva("flex items-center gap-2 text-[13px] shadow-none", {
   variants: {
     size: {
       xs: "h-6 gap-1 rounded-[6px] px-2 has-[>svg]:px-2 [&>svg:not([class*='size-'])]:size-3.5",
@@ -100,7 +100,7 @@ export const InputGroupTextarea = ({
     data-slot="input-group-control"
     data-input-group-control=""
     className={cn(
-      "flex-1 resize-none rounded-none border-0 bg-transparent py-3 shadow-none hover:border-0 focus:border-0 focus:shadow-none focus-visible:ring-0 focus-visible:shadow-none aria-invalid:border-0 aria-invalid:focus:border-0 aria-invalid:focus:shadow-none",
+      "flex-1 resize-none rounded-none border-0 bg-transparent py-3 shadow-none [@media(hover:hover)_and_(pointer:fine)]:hover:border-0 focus:border-0 focus:shadow-none focus-visible:ring-0 focus-visible:shadow-none aria-invalid:border-0 aria-invalid:focus:border-0 aria-invalid:focus:shadow-none",
       className,
     )}
     {...props}

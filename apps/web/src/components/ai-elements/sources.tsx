@@ -16,7 +16,10 @@ export const Sources = ({
   className?: string;
 }) => (
   <Collapsible
-    className={cn("not-prose mb-4 text-xs text-accent-foreground", className)}
+    className={cn(
+      "not-prose mb-4 text-[12px] text-accent-foreground",
+      className,
+    )}
     {...props}
   />
 );

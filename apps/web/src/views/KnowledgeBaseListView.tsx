@@ -6,16 +6,19 @@ import {
 } from "@/components/SearchTrustPicker";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "@/api";
-import { LibraryMark } from "@/components/BrandEmblem";
 import * as P from "@/components/layout/PageShell";
 import * as AD from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import * as Dlg from "@/components/ui/dialog";
 import * as DM from "@/components/ui/dropdown-menu";
+import * as F from "@/components/ui/field";
 import { Input, InputClear, InputGroup } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import * as SC from "@/components/ui/segmented-control";
 import * as Sel from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Textarea } from "@/components/ui/textarea";
+import { LibraryMark } from "@/components/BrandEmblem";
 import { KnowledgeRequestButton } from "@/components/KnowledgeRequestButton";
 import {
   matchesKb,
@@ -31,7 +34,7 @@ import {
 import { KB_VIEW_LABELS, type KbSubView } from "@/lib/router";
 import * as R from "@/lib/router";
 import { useShell } from "@/lib/shell-context";
-import { cn } from "@/lib/utils";
+import { cn, formatShortcut } from "@/lib/utils";
 import type * as T from "@/types";
 import { formatRelativeTime } from "@/utils/markdown";
 import { highlight, sanitizePlain } from "@/utils/search-text";
@@ -94,7 +97,7 @@ const PROVISION_STATUS_META: Record<
     active: true,
   },
   compiling: {
-    label: "编译中",
+    label: "更新中",
     className: "border-accent-border bg-accent text-accent-foreground",
     active: true,
   },
@@ -118,7 +121,7 @@ const PROVISION_STATUS_META: Record<
 };
 const STAGE_LABELS = [
   ["sync", "同步"],
-  ["compile", "编译"],
+  ["compile", "更新"],
   ["scenarios", "场景"],
   ["eval", "评测"],
 ] as const;
@@ -154,12 +157,18 @@ const MODES: Record<T.KnowledgeBaseMode, string> = {
   docs: "文档库",
   code: "代码库",
 };
+const MODE_OPTIONS = (["hybrid", "docs", "code"] as const).map((value) => ({
+  value,
+  label: MODES[value],
+}));
+const MODE_CARDS = [
+  { value: "hybrid", title: "混合库", subtitle: "文档与源码" },
+  { value: "docs", title: "文档库", subtitle: "团队与业务文档" },
+  { value: "code", title: "代码库", subtitle: "代码仓与接口" },
+] as const;
 const FILTERS: Array<{ value: ModeFilter; label: string }> = [
   { value: "all", label: "全部类型" },
-  ...(["hybrid", "docs", "code"] as const).map((value) => ({
-    value,
-    label: MODES[value],
-  })),
+  ...MODE_OPTIONS,
 ];
 export type WorkspaceTaskPermissions = {
   canSyncRead: boolean;
@@ -214,7 +223,7 @@ export function buildWorkspaceTaskGroups(
         rows.push({
           kb,
           view: "jobs",
-          label: "编译失败，查看原因",
+          label: "更新失败，查看原因",
           icon: L.CircleAlert,
           failed: true,
         });
@@ -222,7 +231,7 @@ export function buildWorkspaceTaskGroups(
         rows.push({
           kb,
           view: "jobs",
-          label: s.pendingSourceCount + " 份资料待编译",
+          label: s.pendingSourceCount + " 份资料待更新",
           icon: L.Hammer,
         });
     }
@@ -297,33 +306,9 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   const { openAskDrawer } = useShell();
   const queryClient = useQueryClient();
   const wsId = workspace?.id;
-  const wsTarget = wsId || "<workspace-id>";
-  const provisionCommands = useMemo(
-    () =>
-      [
-        {
-          id: "github",
-          badge: "GitHub CLI",
-          cmd: `okfkb sync provision github --workspace ${wsTarget} --repo-url <repo> --wait`,
-          copyLabel: "已复制 CLI 命令",
-        },
-        {
-          id: "web-crawl",
-          badge: "网页抓取 CLI",
-          cmd: `okfkb sync provision web-crawl --workspace ${wsTarget} --seed-url <url> --wait`,
-          copyLabel: "已复制网页抓取 CLI 命令",
-        },
-        {
-          id: "mcp",
-          badge: "MCP 工具",
-          cmd: `kb_sync_provision({ "workspaceId": ${JSON.stringify(wsTarget)}, "type": "web-crawl", "config": { "seedUrls": ["<url>"] } })`,
-          copyLabel: "已复制 MCP 调用示例",
-        },
-      ] as const,
-    [wsTarget],
-  );
   const { user, principal } = useAuth();
   const { hasPermission } = usePermissions(workspace?.id);
+  const canCreateKb = Boolean(workspace && hasPermission("kb:create"));
   const pinKey = `okf-kb.pins.${user?.id ?? principal?.apiKeyId ?? "local"}.${workspace?.id}`;
   const [pinned, setPinned] = useState(() => {
     try {
@@ -501,12 +486,9 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
       (overviewQuery.isLoading || (!overview && overviewQuery.isFetching))) ||
     refreshing;
   const unavailable = overviewEnabled && overviewQuery.isError;
-  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const query = p.queue ? "" : p.query.trim();
   const firstFaq = useRef<HTMLElement>(null);
-  const copyTimer = useRef<number | null>(null);
-  const provisionPanelRef = useRef<HTMLElement>(null);
-  const autoExpandedWsRef = useRef<string | null>(null);
+  const modeRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const hadActiveProvision = useRef(false);
   const hadActiveJobs = useRef(false);
   const prevKbKey = useRef<string | null>(null);
@@ -516,10 +498,21 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     canKbRead ? query : "",
     p.trust,
   );
-  const [provisionOpen, setProvisionOpen] = useState(false);
+  const [opsOpen, setOpsOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createName, setCreateName] = useState("");
+  const [createMode, setCreateMode] = useState<T.KnowledgeBaseMode>("hybrid");
+  const [createDescription, setCreateDescription] = useState("");
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const [modeFilter, setModeFilter] = useState<ModeFilter>("all");
   const [viewMode, setViewMode] = useState<ViewMode>(loadView);
   const [delTarget, setDelTarget] = useState<T.KbWithStats | null>(null);
+  const lastDeleteTargetRef = useRef<T.KbWithStats | null>(null);
+  if (delTarget !== null) {
+    lastDeleteTargetRef.current = delTarget;
+  }
+  const displayDelTarget = delTarget ?? lastDeleteTargetRef.current;
 
   useEffect(() => {
     try {
@@ -600,40 +593,42 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     hadActiveProvision.current = false;
     hadActiveJobs.current = false;
     prevKbKey.current = null;
-    autoExpandedWsRef.current = null;
-    setProvisionOpen(false);
+    setOpsOpen(false);
   }, [wsId]);
 
-  useEffect(() => {
-    if (!wsId || autoExpandedWsRef.current === wsId) return;
-    if (
-      overviewEnabled &&
-      !overviewBlocked &&
-      overviewQuery.isSuccess &&
-      !overviewQuery.isFetching &&
-      overview !== null &&
-      overview.workspace.id === wsId
-    ) {
-      autoExpandedWsRef.current = wsId;
-      if (overview.kbs.length === 0) {
-        setProvisionOpen(true);
-      }
-    }
-  }, [
-    wsId,
-    overviewEnabled,
-    overviewBlocked,
-    overviewQuery.isSuccess,
-    overviewQuery.isFetching,
-    overview,
-  ]);
+  const openCreateDialog = () => {
+    setCreateName("");
+    setCreateMode("hybrid");
+    setCreateDescription("");
+    setCreateError(null);
+    setCreateOpen(true);
+  };
 
-  useEffect(
-    () => () => {
-      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
-    },
-    [],
-  );
+  const onCreateKb = async () => {
+    if (!workspace || creating) return;
+    const trimmedName = createName.trim();
+    if (!trimmedName) {
+      setCreateError("请输入知识库名称");
+      return;
+    }
+    setCreating(true);
+    setCreateError(null);
+    try {
+      const kb = await api.createKb(config, workspace.id, {
+        name: trimmedName,
+        description: createDescription.trim() || undefined,
+        mode: createMode,
+      });
+      await onKbsChanged();
+      onNotify("已创建知识库", "success");
+      setCreateOpen(false);
+      onEnterKb(kb.id, "wiki");
+    } catch (e) {
+      setCreateError(e instanceof Error ? e.message : "创建知识库失败");
+    } finally {
+      setCreating(false);
+    }
+  };
 
   const kbs = useMemo(() => overview?.kbs ?? [], [overview]);
   const kbById = useMemo(
@@ -680,7 +675,6 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   const partialOps = operations.filter((op) => op.status === "partial");
   const failedOps = [...hardFailedOps, ...partialOps];
   const hasHardFailedProvision = hardFailedOps.length > 0;
-  const hasFailedProvision = failedOps.length > 0;
   const highlightedOps = [...activeOps, ...failedOps];
   const openSearchHit = useCallback(
     (hit: T.KbSearchResult) => {
@@ -708,17 +702,6 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     },
     [wsId, onOpenPage],
   );
-  const revealProvisionPanel = useCallback(() => {
-    window.requestAnimationFrame(() => {
-      const reduced = window.matchMedia?.(
-        "(prefers-reduced-motion: reduce)",
-      ).matches;
-      provisionPanelRef.current?.scrollIntoView({
-        behavior: reduced ? "auto" : "smooth",
-        block: "nearest",
-      });
-    });
-  }, []);
   const kbKey =
     wsId && overview?.workspace.id === wsId
       ? overview.kbs
@@ -821,25 +804,6 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     config,
   ]);
 
-  const onCopyProvisionCmd = async (
-    id: string,
-    cmd: string,
-    okLabel: string,
-  ) => {
-    try {
-      await navigator.clipboard.writeText(cmd);
-      setCopiedCmd(id);
-      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
-      copyTimer.current = window.setTimeout(() => {
-        setCopiedCmd(null);
-        copyTimer.current = null;
-      }, 1800);
-      onNotify(okLabel, "success");
-    } catch {
-      onNotify("复制失败，请手动选中命令复制", "error");
-    }
-  };
-
   const onExport = (kb: T.KbWithStats) =>
     run(async () => {
       const b = await api.exportOkf(config, kb.id);
@@ -908,22 +872,11 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
       await onKbsChanged();
     }, "删除知识库失败");
 
-  const navSpecs: Array<[boolean, KbSubView, L.LucideIcon]> = [
-    [true, "search", L.Search],
-    [true, "requests", L.MessageCircleQuestion],
-    [true, "ask", L.MessageSquareText],
-    [true, "integrations", L.PlugZap],
-    [canSyncRead, "sync", L.Cable],
-    [canKbRead, "sources", L.Database],
-    [canKbRead, "jobs", L.Hammer],
-    [hasPermission("kb:update"), "settings", L.Settings],
-  ];
-
   const renderMenu = (kb: T.KbWithStats) => (
     <DM.DropdownMenu>
       <DM.DropdownMenuTrigger
         aria-label={`更多操作 ${kb.name}`}
-        className="size-7 rounded-[6px] text-muted-foreground hover:bg-surface-hover hover:text-foreground data-open:bg-surface-hover data-open:text-foreground"
+        className="okf-hover-reveal relative z-10 size-7 rounded-[6px] text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground data-open:bg-surface-hover data-open:text-foreground data-open:opacity-100!"
       >
         <L.MoreHorizontal size={15} aria-hidden />
       </DM.DropdownMenuTrigger>
@@ -936,14 +889,20 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
           )}
           {pinned.has(kb.id) ? "取消置顶" : "在本机置顶"}
         </DM.DropdownMenuItem>
+        {!!kb.stats.pageCount && (
+          <DM.DropdownMenuItem
+            onSelect={() => onEnterKb(kb.id, "integrations")}
+          >
+            <L.PlugZap size={13} aria-hidden />
+            接入智能体
+          </DM.DropdownMenuItem>
+        )}
         <DM.DropdownMenuSeparator />
-        {navSpecs.map(([show, v, Icon]) =>
-          show ? (
-            <DM.DropdownMenuItem key={v} onSelect={() => onEnterKb(kb.id, v)}>
-              <Icon size={13} aria-hidden />
-              {KB_VIEW_LABELS[v]}
-            </DM.DropdownMenuItem>
-          ) : null,
+        {hasPermission("kb:update") && (
+          <DM.DropdownMenuItem onSelect={() => onEnterKb(kb.id, "settings")}>
+            <L.Settings size={13} aria-hidden />
+            知识库设置
+          </DM.DropdownMenuItem>
         )}
         <DM.DropdownMenuItem onSelect={() => void onExport(kb)}>
           <L.Download size={13} aria-hidden />
@@ -1012,25 +971,31 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   else if (kbs.length === 0)
     body = (
       <P.PageState
-        className="min-h-[220px]"
-        icon={<L.Library size={21} />}
+        className="min-h-[320px]"
+        icon={<L.Library size={18} />}
         title="还没有知识库"
-        description="点击右上角「接入新来源」或使用下方 CLI / MCP（kb_sync_provision）接入 GitHub、GitLab、飞书或网页站点，系统会自动建库、编译 Wiki 并生成业务场景。"
+        description="创建你的第一个知识库，开始沉淀文档、业务场景与常见问题。"
       >
+        {canCreateKb && (
+          <Button size="sm" onClick={openCreateDialog}>
+            <L.Plus size={14} aria-hidden />
+            新建知识库
+          </Button>
+        )}
         <Button
-          variant="outline"
+          variant="ghost"
           size="sm"
-          className="h-9 px-3.5 text-sm"
+          className="gap-1 text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
           onClick={p.onOpenAccess}
         >
-          <L.PlugZap size={14} aria-hidden />
-          查看 MCP 与 CLI 接入
+          开发者集成（API / CLI）
+          <L.ArrowUpRight size={13.5} aria-hidden />
         </Button>
       </P.PageState>
     );
   else if (!filtered.length)
     body = !query && (
-      <div className="flex flex-col items-center gap-3 border-t border-border-subtle py-12 text-sm text-text-secondary">
+      <div className="flex flex-col items-center gap-3 border-t border-border-subtle py-12 text-[13px] text-text-secondary">
         当前类型下没有知识库
         <Button
           variant="outline"
@@ -1044,209 +1009,186 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   else
     body = (
       <div
-        className={cn(
-          "@container",
+        className={
           list
             ? "divide-y divide-border-subtle border-y border-border-subtle"
-            : "grid grid-cols-[repeat(auto-fill,minmax(min(100%,292px),1fr))] gap-4",
-        )}
+            : "grid grid-cols-[repeat(auto-fill,minmax(min(100%,292px),1fr))] gap-4"
+        }
       >
         {filtered.map((kb) => {
-          const { pageCount, sourceCount, lastJobStatus, pendingSourceCount } =
-            kb.stats;
+          const { pageCount, sourceCount, lastJobStatus } = kb.stats;
           const active = canKbRead && ACTIVE.has(lastJobStatus ?? "");
-          const target =
-            active ||
-            (canKbRead &&
-              !pageCount &&
-              (pendingSourceCount || lastJobStatus === "failed"))
-              ? "jobs"
-              : !pageCount && sourceCount
-                ? "sources"
-                : !pageCount && canSyncRead
-                  ? "sync"
-                  : "wiki";
-          const action = active
-            ? "查看进度"
-            : target === "jobs"
-              ? "查看编译"
-              : target === "sync"
-                ? "查看同步"
-                : target === "sources"
-                  ? "查看资料"
-                  : pageCount
-                    ? "阅读"
-                    : "打开";
+          const failedJob =
+            canKbRead && !pageCount && lastJobStatus === "failed";
+          const target: KbSubView = active || failedJob ? "jobs" : "wiki";
           const isPinned = pinned.has(kb.id);
-          return (
-            <article
-              key={kb.id}
-              className={cn(
-                "group relative flex min-w-0 flex-col gap-3.5 focus-within:bg-surface-subtle/60",
-                list
-                  ? "px-3 py-3.5 transition-[background-color] duration-[140ms] ease-[var(--ease-out)] hover:bg-surface-hover/65 @min-[580px]:flex-row @min-[580px]:items-center"
-                  : "okf-hover-lift rounded-[12px] bg-surface p-5 shadow-[var(--shadow-card)] focus-within:shadow-[var(--shadow-card-hover)]",
+          const statusDot = active ? (
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-foreground">
+              <span
+                aria-hidden
+                className="size-1.5 shrink-0 animate-pulse rounded-full bg-[var(--brand-blue)] motion-reduce:animate-none"
+              />
+              更新中
+            </span>
+          ) : failedJob ? (
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-err">
+              <span
+                aria-hidden
+                className="size-1.5 shrink-0 rounded-full bg-err-dot"
+              />
+              更新失败
+            </span>
+          ) : null;
+          const metaItems = (
+            <>
+              {statusDot}
+              {statusDot && <span aria-hidden>·</span>}
+              <span>{MODES[kb.mode]}</span>
+              <span aria-hidden>·</span>
+              <span>{pageCount ? `${pageCount} 文档` : "暂无文档"}</span>
+              {!!sourceCount && (
+                <>
+                  <span aria-hidden>·</span>
+                  <button
+                    type="button"
+                    className="relative z-10 cursor-pointer tabular-nums transition-[color] duration-[120ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+                    onClick={() => onEnterKb(kb.id, "sources")}
+                  >
+                    {sourceCount} 资料
+                  </button>
+                </>
               )}
-            >
-              <div
-                className={cn(
-                  "flex min-w-0 items-start gap-3",
-                  list && "flex-1",
-                )}
+              <span aria-hidden>·</span>
+              <time
+                title={new Date(kb.updatedAt).toLocaleString()}
+                dateTime={kb.updatedAt}
               >
-                <LibraryMark mode={kb.mode} size={list ? 36 : 40} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <button
-                      type="button"
-                      title={kb.name}
-                      className={cn(
-                        "min-w-0 cursor-pointer truncate text-left text-[15px] leading-6 font-semibold tracking-normal text-foreground after:absolute after:inset-0 group-hover:text-accent-foreground focus-visible:after:outline-2 focus-visible:after:outline-ring",
-                        list ? "after:rounded-[6px]" : "after:rounded-[12px]",
-                      )}
-                      onClick={() =>
-                        onEnterKb(kb.id, pageCount ? "wiki" : target)
-                      }
-                    >
-                      {kb.name}
-                    </button>
-                    {isPinned && (
-                      <span
-                        className="shrink-0 text-accent-foreground"
-                        title="已置顶"
+                {formatRelativeTime(kb.updatedAt)}
+              </time>
+            </>
+          );
+          if (list)
+            return (
+              <article
+                key={kb.id}
+                className="group relative flex min-w-0 items-center gap-4 px-2 py-3.5 transition-[background-color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle focus-within:bg-surface-subtle"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <LibraryMark mode={kb.mode} size={28} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        title={kb.name}
+                        className="min-w-0 cursor-pointer truncate text-left text-[15px] leading-6 font-semibold tracking-[-0.015em] text-foreground after:absolute after:inset-0 after:rounded-[6px] focus-visible:after:outline-2 focus-visible:after:outline-solid focus-visible:after:outline-ring"
+                        onClick={() =>
+                          onEnterKb(kb.id, pageCount ? "wiki" : target)
+                        }
                       >
-                        <L.Pin size={13} aria-label="已置顶" />
-                      </span>
-                    )}
-                    {list && (
-                      <span className="shrink-0 text-xs text-muted-foreground">
-                        {MODES[kb.mode]}
-                      </span>
+                        {kb.name}
+                      </button>
+                      {isPinned && (
+                        <span
+                          className="shrink-0 text-muted-foreground"
+                          title="已置顶"
+                        >
+                          <L.Pin size={12.5} aria-label="已置顶" />
+                        </span>
+                      )}
+                    </div>
+                    {kb.description && (
+                      <p
+                        className="m-0 min-w-0 line-clamp-1 wrap-anywhere text-[13px] text-muted-foreground"
+                        title={kb.description}
+                      >
+                        {kb.description}
+                      </p>
                     )}
                   </div>
-                  {!list && (
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs tabular-nums text-muted-foreground">
-                      <span>{MODES[kb.mode]}</span>
-                      <span className="max-[360px]:hidden" aria-hidden>
-                        ·
-                      </span>
-                      <time
-                        className="max-[360px]:hidden"
-                        title={new Date(kb.updatedAt).toLocaleString()}
-                        dateTime={kb.updatedAt}
-                      >
-                        {formatRelativeTime(kb.updatedAt)}更新
-                      </time>
-                    </div>
-                  )}
-                  {list && kb.description && (
-                    <p
-                      className="m-0 mt-0.5 min-w-0 line-clamp-2 wrap-anywhere text-[13px] text-text-secondary"
-                      title={kb.description}
-                    >
-                      {kb.description}
-                    </p>
-                  )}
-                  {list && (
-                    <div className="mt-1.5 flex flex-wrap gap-x-2 text-xs tabular-nums text-muted-foreground">
-                      <span>
-                        {pageCount ? pageCount + " 篇文档" : "暂无文档"}
-                      </span>
-                      {!!sourceCount && <span>{sourceCount} 份资料</span>}
-                      <time dateTime={kb.updatedAt}>
-                        {formatRelativeTime(kb.updatedAt)}更新
-                      </time>
-                    </div>
-                  )}
                 </div>
-                <div className="relative flex shrink-0 items-center gap-0.5">
-                  {!!pageCount && (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      title="接入智能体"
-                      aria-label={`接入智能体 ${kb.name}`}
-                      className="okf-hover-reveal text-muted-foreground hover:text-foreground"
-                      onClick={() => onEnterKb(kb.id, "integrations")}
-                    >
-                      <L.PlugZap size={15} aria-hidden />
-                    </Button>
-                  )}
-                  {renderMenu(kb)}
-                </div>
-              </div>
-              {!list && kb.description && (
-                <p
-                  className="m-0 min-w-0 line-clamp-2 wrap-anywhere text-[13.5px] leading-[1.6] text-text-secondary"
-                  title={kb.description}
-                >
-                  {kb.description}
-                </p>
-              )}
-              <div
-                className={cn(
-                  "relative flex flex-wrap items-center gap-2",
-                  list
-                    ? "justify-end @max-[579px]:ml-[48px]"
-                    : "mt-auto justify-between border-t border-border-subtle pt-3",
-                )}
-              >
-                <div
-                  className={
-                    list
-                      ? "contents"
-                      : "flex min-w-0 flex-1 flex-col items-start gap-0.5"
-                  }
-                >
-                  {!list && (
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
-                      <span className="inline-flex items-center gap-1">
-                        <L.BookOpen size={14} aria-hidden />
-                        {pageCount ? pageCount + " 篇文档" : "暂无文档"}
-                      </span>
-                      {!!sourceCount && (
-                        <button
-                          type="button"
-                          className="inline-flex min-h-7 cursor-pointer items-center gap-1 hover:text-accent-foreground hover:underline"
-                          onClick={() => onEnterKb(kb.id, "sources")}
-                        >
-                          <L.Database size={13} aria-hidden />
-                          {sourceCount} 份资料
-                        </button>
-                      )}
-                    </div>
-                  )}
+                <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] tabular-nums text-muted-foreground">
+                  {metaItems}
                   {!!kb.stats.myRequestCount && (
                     <Button
                       size="xs"
                       variant="link"
                       aria-label={`${kb.name}，我的需求，${kb.stats.myAnsweredCount} / ${kb.stats.myRequestCount} 已回复`}
-                      className="h-7 gap-1 px-0 tabular-nums text-accent-foreground"
+                      className="relative z-10 h-6 gap-1 px-1 text-[12px] tabular-nums text-foreground"
                       onClick={() => p.onOpenMyRequests(kb.id)}
                     >
-                      <L.MessageCircleQuestion size={13} aria-hidden />
-                      我的需求 · {kb.stats.myAnsweredCount}/
-                      {kb.stats.myRequestCount} 已回复
+                      需求 {kb.stats.myAnsweredCount}/{kb.stats.myRequestCount}
                     </Button>
                   )}
+                  <L.ArrowUpRight
+                    size={14}
+                    aria-hidden
+                    className="ml-1 shrink-0 text-muted-foreground/70 transition-[transform,translate,color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground"
+                  />
+                  {renderMenu(kb)}
                 </div>
-                <Button
-                  size="xs"
-                  variant={list ? "outline" : "ghost"}
-                  className={cn(
-                    "h-7.5 text-[13px]",
-                    list
-                      ? "border-border px-3 text-foreground group-hover:border-accent-border group-hover:bg-accent group-hover:text-accent-foreground hover:border-accent-border hover:bg-accent hover:text-accent-foreground"
-                      : "gap-1 px-2 text-accent-foreground group-hover:bg-accent hover:bg-accent hover:text-accent-foreground",
+              </article>
+            );
+          return (
+            <article
+              key={kb.id}
+              className="group relative flex min-h-[156px] min-w-0 flex-col rounded-[12px] border border-border-subtle bg-surface p-5 shadow-[var(--shadow-card)] transition-[border-color,box-shadow,transform,translate] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-[1px] [@media(hover:hover)_and_(pointer:fine)]:hover:border-border-strong [@media(hover:hover)_and_(pointer:fine)]:hover:shadow-[var(--shadow-card-hover)] focus-within:border-border-strong focus-within:shadow-[var(--shadow-card-hover)]"
+            >
+              <div className="flex min-w-0 items-center justify-between gap-2.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <LibraryMark mode={kb.mode} size={30} />
+                  <button
+                    type="button"
+                    title={kb.name}
+                    className="min-w-0 cursor-pointer truncate text-left text-[15px] leading-snug font-semibold tracking-[-0.015em] text-foreground after:absolute after:inset-0 after:rounded-[12px] focus-visible:after:outline-2 focus-visible:after:outline-solid focus-visible:after:outline-ring"
+                    onClick={() =>
+                      onEnterKb(kb.id, pageCount ? "wiki" : target)
+                    }
+                  >
+                    {kb.name}
+                  </button>
+                  {isPinned && (
+                    <span
+                      className="shrink-0 text-muted-foreground"
+                      title="已置顶"
+                    >
+                      <L.Pin size={12.5} aria-label="已置顶" />
+                    </span>
                   )}
-                  onClick={() => onEnterKb(kb.id, target)}
+                </div>
+                {renderMenu(kb)}
+              </div>
+              {kb.description && (
+                <p
+                  className="m-0 mt-3 min-w-0 line-clamp-2 wrap-anywhere text-[13px] leading-relaxed text-muted-foreground"
+                  title={kb.description}
                 >
-                  {active && (
-                    <L.Loader2 size={13} className="animate-spin" aria-hidden />
-                  )}
-                  {action}
-                  {!list && !active && <L.ArrowRight size={13} aria-hidden />}
-                </Button>
+                  {kb.description}
+                </p>
+              )}
+              <div className="mt-auto flex flex-col gap-1.5 pt-5">
+                {!!kb.stats.myRequestCount && (
+                  <Button
+                    size="xs"
+                    variant="link"
+                    aria-label={`${kb.name}，我的需求，${kb.stats.myAnsweredCount} / ${kb.stats.myRequestCount} 已回复`}
+                    className="relative z-10 h-6 w-fit gap-1 px-0 text-[12px] tabular-nums text-foreground"
+                    onClick={() => p.onOpenMyRequests(kb.id)}
+                  >
+                    <L.MessageCircleQuestion size={12.5} aria-hidden />
+                    我的需求 · {kb.stats.myAnsweredCount}/
+                    {kb.stats.myRequestCount} 已回复
+                  </Button>
+                )}
+                <div className="flex min-w-0 items-center justify-between gap-2 text-[12px] tabular-nums text-muted-foreground">
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                    {metaItems}
+                  </div>
+                  <L.ArrowUpRight
+                    size={14}
+                    aria-hidden
+                    className="shrink-0 text-muted-foreground/70 transition-[transform,translate,color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground"
+                  />
+                </div>
               </div>
             </article>
           );
@@ -1264,7 +1206,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     const sections = [
       { title: "需要排查", items: visible.filter((t) => t.failed) },
       {
-        title: "资料与编译",
+        title: "资料与更新",
         items: visible.filter((t) => !t.failed && t.view === "jobs"),
       },
       {
@@ -1277,7 +1219,20 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
         <P.PageHeader
           icon={<L.Inbox size={18} />}
           title="工作区待办"
-          meta={workspace?.name}
+          meta={
+            overview && visible.length > 0 ? (
+              <span
+                className="truncate whitespace-nowrap text-[13px] tabular-nums text-muted-foreground"
+                aria-live="polite"
+              >
+                {workspace?.name ? `${workspace.name} · ` : ""}
+                {new Set(visible.map((t) => t.kb.id)).size} 个知识库 ·{" "}
+                {visible.length} 组待办
+              </span>
+            ) : (
+              workspace?.name
+            )
+          }
           actions={
             <Button
               size="icon"
@@ -1293,21 +1248,12 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
             </Button>
           }
         />
-        {overview && (!!tasks.length || needle) && (
+        {overview && (tasks.length > 5 || Boolean(needle)) && (
           <P.PageToolbar>
-            <div
-              className="text-[13px] tabular-nums text-muted-foreground"
-              aria-live="polite"
-            >
-              <strong className="font-semibold text-foreground">
-                {new Set(visible.map((t) => t.kb.id)).size} 个知识库
-              </strong>{" "}
-              · {visible.length} 组待办
-            </div>
-            <InputGroup className="h-9 w-[300px] bg-surface max-[620px]:w-full">
+            <InputGroup className="h-8 w-[240px] bg-surface">
               <L.Search
                 aria-hidden
-                size={15}
+                size={14}
                 className="text-muted-foreground"
               />
               <Input
@@ -1320,14 +1266,23 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                 <L.X size={14} />
               </InputClear>
             </InputGroup>
+            <div
+              className="text-[13px] tabular-nums text-muted-foreground"
+              aria-live="polite"
+            >
+              <strong className="font-semibold text-foreground">
+                {new Set(visible.map((t) => t.kb.id)).size} 个知识库
+              </strong>{" "}
+              · {visible.length} 组待办
+            </div>
           </P.PageToolbar>
         )}
         {!overview ? (
           body
         ) : (
           <>
-            <ScrollArea className="min-h-0 flex-1">
-              <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-8 px-4 py-6 min-[860px]:px-6 max-[720px]:gap-6 max-[720px]:py-5">
+            <ScrollArea className="min-h-0 flex-1 bg-surface">
+              <div className="mx-auto flex w-full max-w-[820px] flex-col gap-7 px-6 py-6">
                 {!visible.length && (
                   <P.PageState
                     className="min-h-72"
@@ -1341,8 +1296,8 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                     title={needle ? "没有匹配的待办" : "当前没有待办"}
                     description={
                       needle
-                        ? "可以按库名、知识需求、提案或编译查找。"
-                        : "待编译的资料、待审提案和需要回复的问题会显示在这里。"
+                        ? "可以按库名、知识需求、提案或更新记录查找。"
+                        : "待更新的资料、待审提案和需要回复的问题会显示在这里。"
                     }
                   >
                     <Button
@@ -1360,49 +1315,50 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                   .filter((s) => s.items.length)
                   .map((s) => (
                     <section key={s.title}>
-                      <h2 className="mb-2.5 flex items-center gap-2 text-[15px] font-semibold tracking-normal text-foreground">
-                        {s.title}
-                        <span className="rounded-[6px] bg-surface-muted px-1.5 py-0.5 text-[11.5px] font-medium tabular-nums text-text-secondary">
+                      <h2 className="mb-2 flex items-center gap-2 text-[12px] font-medium text-muted-foreground">
+                        <span>{s.title}</span>
+                        <span className="tabular-nums text-muted-foreground/75">
                           {s.items.length}
                         </span>
                       </h2>
                       <div className="divide-y divide-border-subtle border-y border-border-subtle">
-                        {s.items.map(
-                          ({ kb, view, icon: Icon, label, failed }) => (
-                            <Button
-                              key={kb.id + view}
-                              variant="ghost"
-                              className="group grid h-auto w-full grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)_auto] items-center gap-x-5 gap-y-1.5 rounded-none px-3 py-3 text-left text-[13.5px] transition-[background-color] duration-[140ms] ease-[var(--ease-out)] hover:bg-surface-hover/65 active:scale-100 max-[620px]:grid-cols-[minmax(0,1fr)_auto] max-[620px]:gap-x-2"
-                              onClick={() => onEnterKb(kb.id, view)}
-                            >
+                        {s.items.map(({ kb, view, label, failed }) => (
+                          <Button
+                            key={kb.id + view}
+                            variant="ghost"
+                            className="group grid h-auto w-full grid-cols-[minmax(0,1fr)_minmax(0,0.65fr)_auto] items-center gap-x-5 gap-y-1 rounded-none px-2 py-3.5 text-left text-[13px] transition-[background-color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle active:scale-100"
+                            onClick={() => onEnterKb(kb.id, view)}
+                          >
+                            <span className="flex min-w-0 items-center gap-2.5 whitespace-normal font-medium tabular-nums text-foreground">
                               <span
+                                aria-hidden
                                 className={cn(
-                                  "flex min-w-0 items-center gap-2.5 whitespace-normal font-medium tabular-nums",
-                                  failed ? "text-err" : "text-foreground",
+                                  "size-2 shrink-0 rounded-full",
+                                  failed
+                                    ? "bg-err-dot"
+                                    : view === "jobs"
+                                      ? "bg-[var(--brand-blue)]"
+                                      : "bg-warn-dot",
                                 )}
-                              >
-                                <Icon
-                                  aria-hidden
-                                  size={15}
-                                  className={cn(
-                                    !failed && "text-muted-foreground",
-                                  )}
-                                />
-                                {label}
-                              </span>
-                              <span className="flex min-w-0 items-center gap-2 text-[13px] font-normal text-text-secondary max-[620px]:col-start-1 max-[620px]:row-start-2 max-[620px]:pl-6">
-                                <LibraryMark mode={kb.mode} size={18} />
-                                <span className="truncate" title={kb.name}>
-                                  {kb.name}
-                                </span>
-                              </span>
-                              <span className="flex items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[12.5px] font-medium text-accent-foreground transition-[background-color,color] duration-[140ms] ease-[var(--ease-out)] group-hover:bg-accent max-[620px]:col-start-2 max-[620px]:row-span-2 max-[620px]:row-start-1">
-                                {KB_VIEW_LABELS[view]}
-                                <L.ArrowUpRight size={13} aria-hidden />
-                              </span>
-                            </Button>
-                          ),
-                        )}
+                              />
+                              <span className="min-w-0">{label}</span>
+                            </span>
+                            <span
+                              className="min-w-0 truncate text-[13px] font-normal text-muted-foreground"
+                              title={kb.name}
+                            >
+                              {kb.name}
+                            </span>
+                            <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-muted-foreground transition-[color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground">
+                              {KB_VIEW_LABELS[view]}
+                              <L.ArrowUpRight
+                                size={13.5}
+                                aria-hidden
+                                className="transition-[transform,translate,color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:-translate-y-0.5"
+                              />
+                            </span>
+                          </Button>
+                        ))}
                       </div>
                     </section>
                   ))}
@@ -1411,7 +1367,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
             {unavailable && (
               <div
                 role="alert"
-                className="flex shrink-0 items-center justify-between gap-3 border-t border-warn-border bg-warn-bg px-6 py-2 text-[13px] text-warn max-[720px]:px-4"
+                className="flex shrink-0 items-center justify-between gap-3 border-t border-warn-border bg-warn-bg px-6 py-2 text-[13px] text-warn"
               >
                 <span className="min-w-0">
                   待办刷新失败，上方保留上次的结果。
@@ -1440,14 +1396,26 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     (t) => !t.failed && t.view !== "jobs",
   ).length;
   const showResumeStrip = Boolean(resume && recent);
-  const showActivityStrip = !query && (showResumeStrip || tasks.length > 0);
+  const taskBreakdown = [
+    failedTaskCount > 0 && `${failedTaskCount} 项需排查`,
+    compileTaskCount > 0 && `${compileTaskCount} 项待更新`,
+    reviewTaskCount > 0 && `${reviewTaskCount} 项待维护`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const taskPillLabel =
+    failedTaskCount > 0
+      ? `${failedTaskCount} 项需排查`
+      : tasks.length === compileTaskCount
+        ? `待更新 ${compileTaskCount}`
+        : `${tasks.length} 项待办`;
   const recentOperationsBlock =
     operations.length > 0 ? (
-      <div className={cn(provisionOpen && "border-t border-border-subtle")}>
+      <div>
         <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2 text-[12px] text-muted-foreground">
           <span className="inline-flex items-center gap-1.5 font-medium text-text-secondary">
             最近接入运行
-            <span className="rounded-[6px] bg-surface-muted px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-text-secondary">
+            <span className="rounded-[6px] bg-surface-muted px-1.5 py-0.5 text-[12px] font-medium tabular-nums text-text-secondary">
               {operations.length}
             </span>
           </span>
@@ -1482,13 +1450,14 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
               <div className="flex w-full min-w-0 flex-col gap-1.5">
                 <div className="flex min-w-0 flex-col gap-1.5 @min-[860px]:flex-row @min-[860px]:items-center @min-[860px]:justify-between @min-[860px]:gap-4">
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                    <span className="inline-flex shrink-0 whitespace-nowrap items-center rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 text-[11.5px] font-medium text-text-secondary">
+                    <span className="inline-flex shrink-0 whitespace-nowrap items-center rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 text-[12px] font-medium text-text-secondary">
                       {connectorLabel}
                     </span>
                     <span
                       className={cn(
                         "min-w-0 truncate text-[13px] font-medium text-foreground",
-                        clickable && "group-hover:text-accent-foreground",
+                        clickable &&
+                          "[@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground",
                       )}
                       title={
                         kb
@@ -1500,7 +1469,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                     </span>
                     <span
                       className={cn(
-                        "inline-flex shrink-0 items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[11.5px] font-medium",
+                        "inline-flex shrink-0 items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[12px] font-medium",
                         statusMeta.className,
                       )}
                     >
@@ -1576,7 +1545,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                     {clickable && (
                       <L.ArrowUpRight
                         size={13}
-                        className="text-muted-foreground group-hover:text-accent-foreground"
+                        className="text-muted-foreground transition-[transform,translate,color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground"
                         aria-hidden
                       />
                     )}
@@ -1596,7 +1565,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
               <button
                 key={op.id}
                 type="button"
-                className="group flex w-full cursor-pointer px-5 py-2.5 text-left transition-[background-color] duration-[140ms] ease-[var(--ease-out)] hover:bg-surface-hover/65 focus-visible:bg-surface-subtle focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                className="group flex w-full cursor-pointer px-5 py-2.5 text-left transition-[background-color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover/65 focus-visible:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring"
                 onClick={() => {
                   const openTarget = () => {
                     if (canOpenWiki) onEnterKb(op.kbId, "wiki");
@@ -1630,134 +1599,14 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   ]
     .filter(Boolean)
     .join(" · ");
-  const provisionPanel = (
-    <section
-      ref={provisionPanelRef}
-      id="workspace-provision-panel"
-      aria-labelledby="auto-provision-heading"
-      hidden={!provisionOpen}
-      className={cn(
-        "overflow-hidden rounded-[12px] ring-1 ring-inset",
-        kbs.length === 0
-          ? "bg-accent/25 ring-accent-border"
-          : "bg-surface-subtle/60 ring-border-subtle",
-      )}
-    >
-      <div className="px-5 py-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <h2
-              id="auto-provision-heading"
-              className="flex items-center gap-2 text-[15px] leading-snug font-semibold tracking-normal text-foreground"
-            >
-              <L.Workflow
-                size={15}
-                className="shrink-0 text-accent-foreground"
-                aria-hidden
-              />
-              外围自动同步接入
-            </h2>
-            <p className="m-0 mt-1 text-[13px] leading-relaxed text-text-secondary">
-              支持 GitHub、GitLab、飞书与网页抓取（
-              <code className="rounded-[5px] bg-surface px-1.5 py-0.5 font-mono text-[12px] text-foreground ring-1 ring-inset ring-border-subtle">
-                web-crawl
-              </code>
-              ）通过 CLI 或 MCP（
-              <code className="rounded-[5px] bg-surface px-1.5 py-0.5 font-mono text-[12px] text-foreground ring-1 ring-inset ring-border-subtle">
-                kb_sync_provision
-              </code>
-              ）自动建库、编译 Wiki、生成业务场景草稿并触发可选评测。
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Button
-              variant="outline"
-              size="xs"
-              className="h-8 gap-1.5 bg-surface px-2.5 text-[12.5px]"
-              onClick={p.onOpenAccess}
-            >
-              <L.PlugZap
-                size={13}
-                className="text-muted-foreground"
-                aria-hidden
-              />
-              MCP 与 CLI
-              <L.ArrowUpRight
-                size={13}
-                className="text-muted-foreground"
-                aria-hidden
-              />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="收起接入新来源面板"
-              className="text-muted-foreground hover:text-foreground"
-              onClick={() => setProvisionOpen(false)}
-            >
-              <L.X size={14} aria-hidden />
-            </Button>
-          </div>
-        </div>
-        <div className="mt-3.5 divide-y divide-border-subtle overflow-hidden rounded-[10px] bg-surface shadow-[var(--shadow-card)]">
-          {provisionCommands.map((item) => (
-            <div
-              key={item.id}
-              className="flex flex-wrap items-center gap-3 px-3.5 py-2.5"
-            >
-              <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-text-secondary sm:w-[100px]">
-                {item.id === "mcp" ? (
-                  <L.PlugZap
-                    size={12}
-                    className="shrink-0 text-accent-foreground"
-                    aria-hidden
-                  />
-                ) : (
-                  <L.Terminal
-                    size={12}
-                    className="shrink-0 text-muted-foreground"
-                    aria-hidden
-                  />
-                )}
-                {item.badge}
-              </span>
-              <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[12.5px] leading-5 text-foreground select-all">
-                {item.cmd}
-              </code>
-              <Button
-                variant="ghost"
-                size="xs"
-                className="h-7 shrink-0 gap-1.5 px-2 text-[12px] text-text-secondary hover:text-foreground"
-                aria-label={`复制 ${item.badge} 示例`}
-                onClick={() =>
-                  void onCopyProvisionCmd(item.id, item.cmd, item.copyLabel)
-                }
-              >
-                {copiedCmd === item.id ? (
-                  <L.Check size={13} className="text-ok" aria-hidden />
-                ) : (
-                  <L.Copy
-                    size={13}
-                    className="text-muted-foreground"
-                    aria-hidden
-                  />
-                )}
-                {copiedCmd === item.id ? "已复制" : "复制"}
-              </Button>
-            </div>
-          ))}
-        </div>
-      </div>
-      {provisionOpen && recentOperationsBlock}
-    </section>
-  );
   return (
-    <P.PageShell>
+    <P.PageShell className="bg-surface [&>header]:border-b-0">
       <P.PageHeader
         title={workspace?.name ?? "知识库"}
+        className="mx-auto w-full max-w-[1040px] items-start px-10 pt-7 pb-3 [&>div:first-child]:flex-col [&>div:first-child]:items-start [&>div:first-child]:gap-1.5 [&>div:first-child>div]:w-full [&>div:first-child>div]:flex-none [&>div:last-child]:pt-1 [&_h1]:max-w-full [&_h1]:min-w-0 [&_h1]:truncate [&_h1]:text-[28px] [&_h1]:leading-[1.2] [&_h1]:tracking-[-0.03em]"
         meta={
           overview && (
-            <div className="flex min-w-0 items-center gap-2.5 text-[13px] tabular-nums text-muted-foreground">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] tabular-nums text-muted-foreground">
               <span className="truncate whitespace-nowrap">
                 {overview.summary.kbCount} 个知识库 ·{" "}
                 {overview.summary.totalPages} 篇文档
@@ -1767,15 +1616,13 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                   <span aria-hidden className="text-border-strong">
                     ·
                   </span>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    className="h-7 shrink-0 gap-1 px-1.5 whitespace-nowrap tabular-nums text-text-secondary hover:text-foreground"
+                  <button
+                    type="button"
+                    className="inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-[4px] tabular-nums text-muted-foreground transition-[color] duration-[120ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
                     onClick={p.onOpenMembers}
                   >
-                    <L.Users size={13.5} aria-hidden />
                     {overview.summary.memberCount} 名成员
-                  </Button>
+                  </button>
                 </>
               )}
             </div>
@@ -1784,64 +1631,26 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
         actions={
           <>
             <Button
-              variant="outline"
+              variant="ghost"
               size="sm"
-              aria-expanded={provisionOpen}
-              aria-controls="workspace-provision-panel"
-              className={cn(
-                "h-8 gap-1.5 border-border bg-surface px-2.5 text-[12.5px] font-medium text-foreground hover:border-[var(--border-hover)] hover:bg-surface-subtle",
-                provisionOpen &&
-                  "border-[var(--border-hover)] bg-surface-subtle",
-              )}
-              onClick={() => {
-                const next = !provisionOpen;
-                setProvisionOpen(next);
-                if (next && kbs.length > 0) {
-                  revealProvisionPanel();
-                }
-              }}
+              aria-label="开发者集成"
+              className="gap-1.5 text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
+              onClick={p.onOpenAccess}
             >
-              <L.PlugZap
-                size={13.5}
-                className="text-muted-foreground"
-                aria-hidden
-              />
-              接入新来源
-              {(hasActiveProvision || hasFailedProvision) && (
-                <>
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "size-1.5 rounded-full",
-                      hasActiveProvision
-                        ? "bg-[var(--brand-blue)] motion-safe:animate-pulse"
-                        : hasHardFailedProvision
-                          ? "bg-[var(--err-dot)]"
-                          : "bg-[var(--warn-dot)]",
-                    )}
-                  />
-                  <span className="sr-only">
-                    {hasActiveProvision
-                      ? "（有接入任务执行中）"
-                      : hasHardFailedProvision
-                        ? "（有接入任务失败）"
-                        : "（有接入任务部分完成）"}
-                  </span>
-                </>
-              )}
-              <L.ChevronDown
-                size={13}
-                className={cn(
-                  "text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none",
-                  provisionOpen && "rotate-180",
-                )}
-                aria-hidden
-              />
+              <L.PlugZap size={13.5} aria-hidden />
+              <span>开发者集成</span>
             </Button>
+            {canCreateKb && !(canWsRead && overview && kbs.length === 0) && (
+              <Button size="sm" onClick={openCreateDialog}>
+                <L.Plus size={14} aria-hidden />
+                新建知识库
+              </Button>
+            )}
             <Button
               variant="ghost"
-              size="icon"
+              size="icon-sm"
               aria-label="刷新知识库列表"
+              className="text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
               onClick={() => void handleManualRefresh()}
               disabled={loading}
             >
@@ -1858,12 +1667,12 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
         body
       ) : (
         <ScrollArea className="@container min-h-0 flex-1 bg-surface">
-          <div className="mx-auto flex w-full max-w-[1280px] flex-col gap-5 px-4 py-5 @min-[720px]:gap-6 @min-[720px]:px-8 @min-[720px]:py-6">
+          <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-6 px-10 pt-3 pb-10">
             {(kbs.length > 0 || Boolean(query)) && (
-              <div className="mx-auto w-full max-w-[820px]">
-                <InputGroup className="h-12 w-full min-w-0 gap-2.5 rounded-[12px] border border-[var(--border-control)] bg-surface pr-2 pl-4 shadow-[var(--shadow-card)] hover:border-[var(--border-hover)] focus-within:border-[var(--ring)] focus-within:shadow-[0_0_0_3px_rgba(37,99,235,0.10)]">
+              <div className="flex flex-nowrap items-center gap-3">
+                <InputGroup className="h-11 w-full max-w-[680px] min-w-0 flex-1 basis-[320px] gap-2.5 rounded-[12px] border border-[var(--border-control)] bg-surface pr-1.5 pl-3.5 shadow-[0_2px_8px_-2px_rgba(15,39,92,0.05)] transition-[border-color,box-shadow] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:border-[var(--border-hover)] focus-within:border-[var(--ring)] focus-within:bg-surface focus-within:shadow-[0_0_0_3px_rgba(55,130,255,0.16)]">
                   <L.Search
-                    size={16}
+                    size={15}
                     className="shrink-0 text-muted-foreground"
                     aria-hidden
                   />
@@ -1872,11 +1681,11 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                     onValueChange={(q) => p.onQueryChange(q)}
                     id="workspace-search"
                     enterKeyHint="search"
-                    aria-label="搜索工作区内的知识库、文档与场景"
-                    className="text-[14px] text-foreground placeholder:text-[var(--text-placeholder)]"
+                    aria-label="搜索工作区内的知识库、文档或业务场景"
+                    className="text-[13px] text-foreground placeholder:text-[var(--text-placeholder)]"
                     placeholder={
                       canKbRead
-                        ? "搜索知识库、文档与场景，或输入问题直接问 AI…"
+                        ? "搜索知识库、文档或业务场景…"
                         : "搜索知识库名称或描述…"
                     }
                     onKeyDown={(e) => {
@@ -1899,156 +1708,73 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                   {!query && (
                     <kbd
                       aria-hidden
-                      className="hidden shrink-0 items-center rounded-[5px] border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground md:inline-flex"
+                      className="inline-flex shrink-0 items-center rounded-[5px] border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-[12px] leading-none font-medium text-muted-foreground"
                     >
-                      {/Mac|iPhone|iPad/.test(navigator.platform)
-                        ? "⌘ K"
-                        : "Ctrl K"}
+                      {formatShortcut("K")}
                     </kbd>
                   )}
                   {canKbRead && (
-                    <>
-                      <span
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      className="h-7.5 shrink-0 gap-1.5 rounded-[8px] border border-border-subtle bg-surface-subtle px-2.5 text-[12px] font-medium text-foreground transition-[background-color,border-color,transform,scale] duration-[120ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:border-border-strong [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
+                      onClick={() =>
+                        query
+                          ? openAskDrawer({ prompt: query })
+                          : openAskDrawer()
+                      }
+                    >
+                      <L.MessageSquare
+                        size={13}
+                        className="text-muted-foreground"
                         aria-hidden
-                        className="hidden h-5 w-px shrink-0 bg-border-subtle sm:inline-block"
                       />
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        className="h-8 shrink-0 gap-1.5 rounded-[8px] bg-accent/80 px-2.5 text-[12.5px] font-medium text-accent-foreground hover:bg-accent hover:text-accent-foreground"
-                        onClick={() =>
-                          query
-                            ? openAskDrawer({ prompt: query })
-                            : openAskDrawer()
-                        }
-                      >
-                        <L.Sparkles
-                          size={13.5}
-                          className="text-[var(--brand-blue)]"
-                          aria-hidden
-                        />
-                        问 AI
-                      </Button>
-                    </>
+                      知识问答
+                    </Button>
                   )}
                 </InputGroup>
-              </div>
-            )}
-            {showActivityStrip && (
-              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-[10px] border border-border-subtle bg-surface-subtle/60 px-3.5 py-2 text-[13px]">
-                {showResumeStrip && resume && recent && (
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                {!query && showResumeStrip && resume && recent && (
+                  <div className="flex h-8 max-w-[260px] min-w-0 shrink items-center gap-1 rounded-full border border-border-subtle bg-surface-subtle pr-1 pl-3 text-[12px] text-muted-foreground">
                     <L.History
-                      size={14}
-                      className="shrink-0 text-muted-foreground"
+                      size={12.5}
+                      className="shrink-0 text-muted-foreground/80"
                       aria-hidden
                     />
-                    <span className="shrink-0 text-[12.5px] text-muted-foreground">
-                      继续阅读
-                    </span>
-                    <span aria-hidden className="text-border-strong">
-                      ·
-                    </span>
-                    <Button
-                      variant="link"
-                      size="xs"
-                      title={`${resume.name} / ${recent.title}`}
-                      className="h-7 min-w-0 max-w-full justify-start gap-1.5 px-0 text-[13px] font-medium text-foreground no-underline hover:text-accent-foreground hover:underline"
+                    <button
+                      type="button"
+                      title={`继续阅读 · ${resume.name} / ${recent.title}`}
+                      className="min-w-0 cursor-pointer truncate font-medium text-foreground transition-[color] duration-[120ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
                       onClick={() => p.onOpenPage(recent.kbId, recent.page)}
                     >
-                      <span className="truncate font-normal text-text-secondary max-[540px]:hidden">
-                        {resume.name} /
-                      </span>
-                      <span className="truncate">{recent.title}</span>
-                    </Button>
+                      {recent.title}
+                    </button>
                     <Button
                       variant="ghost"
                       size="icon-sm"
-                      className="size-6 shrink-0 text-muted-foreground hover:text-foreground"
+                      className="size-6 shrink-0 rounded-full text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
                       aria-label="清除本次阅读记录"
                       onClick={p.onClearLastRead}
                     >
-                      <L.X size={12.5} aria-hidden />
-                    </Button>
-                  </div>
-                )}
-                {showResumeStrip && tasks.length > 0 && (
-                  <span
-                    aria-hidden
-                    className="hidden h-4 w-px shrink-0 bg-border @min-[760px]:inline-block"
-                  />
-                )}
-                {tasks.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {failedTaskCount > 0 && (
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        className="h-7 gap-1 rounded-[6px] border border-err-border bg-err-bg px-2 text-[12px] font-medium tabular-nums text-err hover:bg-err-bg/80 hover:text-err"
-                        onClick={p.onOpenTasks}
-                      >
-                        <L.CircleAlert size={12.5} aria-hidden />
-                        需要排查 {failedTaskCount}
-                      </Button>
-                    )}
-                    {compileTaskCount > 0 && (
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        className="h-7 gap-1 rounded-[6px] border border-border bg-surface px-2 text-[12px] font-medium tabular-nums text-foreground hover:bg-surface-hover"
-                        onClick={p.onOpenTasks}
-                      >
-                        <L.Hammer
-                          size={12.5}
-                          className="text-muted-foreground"
-                          aria-hidden
-                        />
-                        待编译 {compileTaskCount}
-                      </Button>
-                    )}
-                    {reviewTaskCount > 0 && (
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        className="h-7 gap-1 rounded-[6px] border border-border bg-surface px-2 text-[12px] font-medium tabular-nums text-foreground hover:bg-surface-hover"
-                        onClick={p.onOpenTasks}
-                      >
-                        <L.Inbox
-                          size={12.5}
-                          className="text-muted-foreground"
-                          aria-hidden
-                        />
-                        待维护 {reviewTaskCount}
-                      </Button>
-                    )}
-                    <Button
-                      variant="link"
-                      size="xs"
-                      className="h-7 gap-1 px-1.5 text-[12px] tabular-nums text-accent-foreground no-underline hover:underline"
-                      onClick={p.onOpenTasks}
-                    >
-                      查看待办
-                      <L.ArrowUpRight size={12.5} aria-hidden />
+                      <L.X size={12} aria-hidden />
                     </Button>
                   </div>
                 )}
               </div>
             )}
-            {!query &&
-              !provisionOpen &&
-              canWsRead &&
-              highlightedOps.length > 0 && (
+            {!query && canWsRead && highlightedOps.length > 0 && (
+              <div className="overflow-hidden rounded-[12px] border border-border-subtle bg-surface shadow-[var(--shadow-card)]">
                 <div
                   role="status"
                   aria-live="polite"
                   className={cn(
-                    "flex flex-wrap items-center justify-between gap-2 rounded-[10px] border px-3.5 py-2 text-[12.5px]",
+                    "flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-[13px]",
                     hasActiveProvision
-                      ? "border-accent-border bg-accent/45 text-accent-foreground"
+                      ? "bg-surface-subtle text-foreground"
                       : hasHardFailedProvision
-                        ? "border-err-border bg-err-bg/70 text-err"
-                        : "border-warn-border bg-warn-bg/70 text-warn",
+                        ? "bg-err-bg/70 text-err"
+                        : "bg-warn-bg/70 text-warn",
+                    opsOpen && "border-b border-border-subtle",
                   )}
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -2080,7 +1806,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                         </span>
                       )}
                       {latestAlertOp?.errorMessage && !hasActiveProvision && (
-                        <span className="opacity-80 max-[640px]:hidden">
+                        <span className="opacity-80">
                           {" "}
                           — {latestAlertOp.errorMessage}
                         </span>
@@ -2090,52 +1816,76 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                   <Button
                     variant="ghost"
                     size="xs"
-                    className="h-7 shrink-0 gap-1 px-2 text-[12px] text-current hover:bg-surface/65 hover:text-current"
-                    onClick={() => {
-                      setProvisionOpen(true);
-                      revealProvisionPanel();
-                    }}
+                    aria-expanded={opsOpen}
+                    className="h-7 shrink-0 gap-1 px-2 text-[12px] text-current [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface/65 [@media(hover:hover)_and_(pointer:fine)]:hover:text-current"
+                    onClick={() => setOpsOpen((v) => !v)}
                   >
-                    查看接入状态
-                    <L.ChevronDown size={13} aria-hidden />
+                    {opsOpen ? "收起接入状态" : "查看接入状态"}
+                    <L.ChevronDown
+                      size={13}
+                      className={cn(
+                        "transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none",
+                        opsOpen && "rotate-180",
+                      )}
+                      aria-hidden
+                    />
                   </Button>
                 </div>
-              )}
-            {(!canWsRead || kbs.length === 0) && provisionPanel}
-            {!query &&
-              !provisionOpen &&
-              !canWsRead &&
-              canSyncRead &&
-              operations.length > 0 && (
-                <section
-                  aria-label="最近接入运行"
-                  className="overflow-hidden rounded-[12px] bg-surface-subtle/60 ring-1 ring-inset ring-border-subtle"
-                >
-                  {recentOperationsBlock}
-                </section>
-              )}
+                {opsOpen && recentOperationsBlock}
+              </div>
+            )}
+            {!query && !canWsRead && canSyncRead && operations.length > 0 && (
+              <section
+                aria-label="最近接入运行"
+                className="overflow-hidden rounded-[12px] border border-border-subtle bg-surface shadow-[var(--shadow-card)]"
+              >
+                {recentOperationsBlock}
+              </section>
+            )}
             {(!query || filtered.length > 0) && (
               <section className="min-w-0 flex-1">
                 {kbs.length > 0 && (
                   <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-baseline gap-2.5">
-                      <h2 className="text-[15px] font-semibold tracking-normal text-foreground">
-                        {query ? "匹配的知识库" : "知识库"}
-                      </h2>
-                      <span className="text-[13px] tabular-nums text-muted-foreground">
-                        {filtered.length} 个
-                        {!query && overview && (
-                          <span className="max-[520px]:hidden">
-                            {" "}
-                            ·{" "}
-                            {filtered.reduce(
-                              (n, kb) => n + kb.stats.pageCount,
-                              0,
-                            )}{" "}
-                            篇文档
-                          </span>
-                        )}
-                      </span>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-foreground">
+                          {query ? "匹配的知识库" : "知识库"}
+                        </h2>
+                        <span className="text-[13px] font-normal tabular-nums text-muted-foreground">
+                          {filtered.length}
+                        </span>
+                      </div>
+                      {!query && tasks.length > 0 && (
+                        <button
+                          type="button"
+                          title={taskBreakdown}
+                          onClick={p.onOpenTasks}
+                          className={cn(
+                            "group/tasks inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-border-subtle bg-surface-subtle px-2.5 text-[12px] font-medium tabular-nums transition-[background-color,border-color,color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:border-border-strong [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring",
+                            failedTaskCount > 0
+                              ? "text-err"
+                              : "text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+                          )}
+                        >
+                          <span
+                            aria-hidden
+                            className={cn(
+                              "size-1.5 shrink-0 rounded-full",
+                              failedTaskCount > 0
+                                ? "bg-err-dot"
+                                : compileTaskCount > 0
+                                  ? "bg-[var(--brand-blue)]"
+                                  : "bg-warn-dot",
+                            )}
+                          />
+                          <span>{taskPillLabel}</span>
+                          <L.ArrowUpRight
+                            size={12}
+                            className="text-muted-foreground transition-[transform,translate,color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover/tasks:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover/tasks:-translate-y-0.5"
+                            aria-hidden
+                          />
+                        </button>
+                      )}
                     </div>
                     {!query && (
                       <div className="flex items-center gap-2">
@@ -2152,7 +1902,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                         >
                           <Sel.SelectTrigger
                             aria-label="按知识库类型筛选"
-                            className="h-8 w-[104px] bg-surface text-[12.5px]"
+                            className="h-8 w-[112px] bg-surface text-[13px]"
                           >
                             <Sel.SelectValue />
                           </Sel.SelectTrigger>
@@ -2166,6 +1916,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                         </Sel.Select>
                         <SC.SegmentedControl
                           aria-label="切换列表或卡片展示"
+                          className="h-8"
                           value={viewMode}
                           onValueChange={(v) =>
                             (v === "list" || v === "grid") && setViewMode(v)
@@ -2174,7 +1925,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                           <SC.SegmentedControlItem
                             value="grid"
                             aria-label="卡片"
-                            className="h-7 px-2"
+                            className="h-full px-2"
                             title="卡片视图"
                           >
                             <L.LayoutGrid size={13} aria-hidden />
@@ -2182,7 +1933,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                           <SC.SegmentedControlItem
                             value="list"
                             aria-label="列表"
-                            className="h-7 px-2"
+                            className="h-full px-2"
                             title="列表视图"
                           >
                             <L.List size={13} aria-hidden />
@@ -2195,14 +1946,13 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                 {body}
               </section>
             )}
-            {canWsRead && kbs.length > 0 && provisionPanel}
             {query && canKbRead && (
               <section
                 aria-live="polite"
                 className="min-w-0 [&_mark]:rounded-[4px] [&_mark]:bg-accent [&_mark]:px-0.5 [&_mark]:font-medium [&_mark]:text-accent-foreground"
               >
                 <div className="mb-3 flex flex-wrap items-center gap-2">
-                  <h2 className="text-[15px] font-semibold tracking-normal text-foreground">
+                  <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-foreground">
                     文档结果
                   </h2>
                   {!!search?.hits.length && (
@@ -2227,7 +1977,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                     retry={retry}
                   />
                 ) : !search.hits.length ? (
-                  <div className="flex flex-wrap items-center gap-3 py-4 text-sm text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-3 py-4 text-[13px] text-muted-foreground">
                     <span>未找到相关文档，可缩短关键词或换用同义词。</span>
                     {!!kbs.length && (
                       <KnowledgeRequestButton
@@ -2256,12 +2006,12 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                         route?.section === "kb" && route.kbView === "scenarios";
                       return hit.page.startsWith("faq/") ? (
                         <details
-                          className="py-3.5 text-sm"
+                          className="px-2 py-3.5 text-[13px]"
                           key={hit.kbId + hit.page}
                         >
                           <summary
                             ref={i === 0 ? firstFaq : undefined}
-                            className="cursor-pointer font-medium text-accent-foreground"
+                            className="cursor-pointer font-medium text-foreground"
                           >
                             {hit.kbName} · 常见问题 · {hit.title}
                           </summary>
@@ -2286,24 +2036,32 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                           variant="ghost"
                           key={[hit.kbId, hit.page, hit.section].join("/")}
                           onClick={() => openSearchHit(hit)}
-                          className="h-auto w-full flex-col items-stretch gap-1.5 rounded-none px-2.5 py-3.5 text-left whitespace-normal transition-[background-color] duration-[140ms] ease-[var(--ease-out)] hover:bg-surface-hover/65 active:scale-100"
+                          className="group h-auto w-full flex-col items-stretch gap-1.5 rounded-none px-2 py-3.5 text-left whitespace-normal transition-[background-color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle active:scale-100"
                         >
-                          <span
-                            className="flex items-center gap-2 truncate text-xs font-normal text-muted-foreground"
-                            title={`${hit.kbName ?? kbs.find((kb) => kb.id === hit.kbId)?.name ?? ""} / ${hit.page}`}
-                          >
-                            <span className="truncate">
-                              {hit.kbName ??
-                                kbs.find((kb) => kb.id === hit.kbId)?.name}{" "}
-                              / {hit.page}
-                            </span>
-                            {isScenario && (
-                              <span className="shrink-0 rounded-[5px] border border-accent-border bg-accent px-1.5 py-0.5 text-[11px] font-medium text-accent-foreground">
-                                业务场景
+                          <span className="flex min-w-0 items-center justify-between gap-2">
+                            <span
+                              className="flex min-w-0 items-center gap-2 truncate text-[12px] font-normal text-muted-foreground"
+                              title={`${hit.kbName ?? kbs.find((kb) => kb.id === hit.kbId)?.name ?? ""} / ${hit.page}`}
+                            >
+                              <span className="truncate">
+                                {hit.kbName ??
+                                  kbs.find((kb) => kb.id === hit.kbId)
+                                    ?.name}{" "}
+                                / {hit.page}
                               </span>
-                            )}
+                              {isScenario && (
+                                <span className="shrink-0 rounded-[5px] border border-accent-border bg-accent px-1.5 py-0.5 text-[12px] font-medium text-accent-foreground">
+                                  业务场景
+                                </span>
+                              )}
+                            </span>
+                            <L.ArrowUpRight
+                              size={14}
+                              aria-hidden
+                              className="shrink-0 text-muted-foreground/70 transition-[transform,translate,color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-foreground"
+                            />
                           </span>
-                          <span className="line-clamp-2 wrap-anywhere text-[14.5px] font-semibold text-accent-foreground">
+                          <span className="line-clamp-2 wrap-anywhere text-[15px] font-semibold text-foreground">
                             {hit.title}
                             {hit.heading &&
                               hit.heading !== hit.title &&
@@ -2335,7 +2093,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
       {unavailable && overview && (
         <div
           role="alert"
-          className="flex shrink-0 items-center justify-between gap-3 border-t border-warn-border bg-warn-bg px-6 py-2 text-[13px] text-warn max-[720px]:px-4"
+          className="flex shrink-0 items-center justify-between gap-3 border-t border-warn-border bg-warn-bg px-6 py-2 text-[13px] text-warn"
         >
           <span className="min-w-0">刷新失败，当前显示上次加载的数据。</span>
           <Button
@@ -2348,6 +2106,158 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
           </Button>
         </div>
       )}
+      <Dlg.Dialog
+        open={createOpen}
+        onOpenChange={(o) => !creating && setCreateOpen(o)}
+      >
+        <Dlg.DialogBackdrop />
+        <Dlg.DialogContent className="max-w-[480px]">
+          <div className="flex items-start justify-between gap-4">
+            <div className="space-y-1">
+              <Dlg.DialogTitle>新建知识库</Dlg.DialogTitle>
+              <Dlg.DialogDescription>
+                创建后即可开始编写文档、导入资料或配置数据源同步。
+              </Dlg.DialogDescription>
+            </div>
+            <Dlg.DialogClose
+              aria-label="关闭新建知识库弹窗"
+              disabled={creating}
+              className={buttonVariants({
+                variant: "ghost",
+                size: "icon-sm",
+              })}
+            >
+              <L.X size={15} aria-hidden />
+            </Dlg.DialogClose>
+          </div>
+          <form
+            noValidate
+            className="flex flex-col gap-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void onCreateKb();
+            }}
+          >
+            <F.Field>
+              <F.FieldLabel htmlFor="create-kb-name">知识库名称</F.FieldLabel>
+              <Input
+                id="create-kb-name"
+                value={createName}
+                onValueChange={(v) => {
+                  setCreateName(v);
+                  if (createError) setCreateError(null);
+                }}
+                maxLength={120}
+                autoFocus
+                data-autofocus=""
+                disabled={creating}
+                aria-invalid={Boolean(createError && !createName.trim())}
+                placeholder="例如：产品文档、支付后端服务"
+                className="h-9"
+              />
+            </F.Field>
+            <div className="flex flex-col gap-1.5">
+              <span
+                id="create-kb-mode-label"
+                className="text-[13px] leading-snug font-medium text-foreground"
+              >
+                类型
+              </span>
+              <div
+                role="radiogroup"
+                aria-labelledby="create-kb-mode-label"
+                className="grid grid-cols-3 gap-2.5"
+              >
+                {MODE_CARDS.map((opt, index) => {
+                  const selected = createMode === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      ref={(el) => {
+                        modeRadioRefs.current[index] = el;
+                      }}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      tabIndex={selected ? 0 : -1}
+                      disabled={creating}
+                      onClick={() => setCreateMode(opt.value)}
+                      onKeyDown={(e) => {
+                        const delta =
+                          e.key === "ArrowRight" || e.key === "ArrowDown"
+                            ? 1
+                            : e.key === "ArrowLeft" || e.key === "ArrowUp"
+                              ? -1
+                              : 0;
+                        if (!delta) return;
+                        e.preventDefault();
+                        const nextIndex =
+                          (index + delta + MODE_CARDS.length) %
+                          MODE_CARDS.length;
+                        const next = MODE_CARDS[nextIndex];
+                        if (!next) return;
+                        setCreateMode(next.value);
+                        modeRadioRefs.current[nextIndex]?.focus();
+                      }}
+                      className={cn(
+                        "flex cursor-pointer flex-col items-start gap-2 rounded-[10px] border p-3 text-left transition-[background-color,border-color,box-shadow,transform,scale] duration-[150ms] ease-[var(--ease-out)] active:scale-[0.98] motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50",
+                        selected
+                          ? "border-primary/45 bg-accent/70 shadow-[0_0_0_1px_rgba(37,111,232,0.18)]"
+                          : "border-border-subtle bg-surface [@media(hover:hover)_and_(pointer:fine)]:hover:border-border-strong [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle/70",
+                      )}
+                    >
+                      <LibraryMark mode={opt.value} size={24} />
+                      <span className="flex flex-col gap-0.5">
+                        <span className="text-[13px] font-semibold text-foreground">
+                          {opt.title}
+                        </span>
+                        <span className="text-[12px] text-muted-foreground">
+                          {opt.subtitle}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <F.Field>
+              <F.FieldLabel htmlFor="create-kb-desc">简介（可选）</F.FieldLabel>
+              <Textarea
+                id="create-kb-desc"
+                value={createDescription}
+                onValueChange={(v) => setCreateDescription(v)}
+                rows={2}
+                maxLength={1000}
+                disabled={creating}
+                className="resize-none"
+                placeholder="简要说明这个知识库涵盖的内容与适用范围"
+              />
+            </F.Field>
+            {createError && (
+              <p role="alert" className="m-0 text-[12px] font-medium text-err">
+                {createError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 border-t border-border-subtle pt-4">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={creating}
+                onClick={() => setCreateOpen(false)}
+              >
+                取消
+              </Button>
+              <Button type="submit" size="sm" disabled={creating}>
+                {creating && (
+                  <L.Loader2 size={14} className="animate-spin" aria-hidden />
+                )}
+                创建知识库
+              </Button>
+            </div>
+          </form>
+        </Dlg.DialogContent>
+      </Dlg.Dialog>
       <AD.AlertDialog
         open={delTarget !== null}
         onOpenChange={(o) => !o && setDelTarget(null)}
@@ -2355,10 +2265,10 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
         <AD.AlertDialogBackdrop />
         <AD.AlertDialogContent>
           <AD.AlertDialogTitle>
-            删除知识库「{delTarget?.name ?? ""}」？
+            删除知识库「{displayDelTarget?.name ?? ""}」？
           </AD.AlertDialogTitle>
           <AD.AlertDialogDescription>
-            此操作将永久删除「{delTarget?.name ?? ""}
+            此操作将永久删除「{displayDelTarget?.name ?? ""}
             」内的全部文档、已接入资料与历史版本，无法恢复。
           </AD.AlertDialogDescription>
           <div className="flex justify-end gap-2">
@@ -2366,7 +2276,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
             <AD.AlertDialogClose
               value="confirm"
               destructive
-              data-agent-confirm={`永久删除知识库 ${delTarget?.name ?? ""}`}
+              data-agent-confirm={`永久删除知识库 ${displayDelTarget?.name ?? ""}`}
               onClick={() => {
                 const t = delTarget;
                 setDelTarget(null);

@@ -126,7 +126,7 @@ export function KbMentionCommand(p: {
                           <span className="min-w-0 flex-1 truncate font-medium text-foreground">
                             {kb.name}
                           </span>
-                          <span className="font-mono text-[11px] text-muted-foreground">
+                          <span className="font-mono text-[12px] text-muted-foreground">
                             {kb.mode}
                           </span>
                         </C.CommandItem>
@@ -149,7 +149,7 @@ export function KbMentionCommand(p: {
                         <span className="min-w-0 flex-1 truncate text-foreground">
                           {pg.title}
                         </span>
-                        <span className="max-w-[160px] truncate font-mono text-[11px] text-muted-foreground">
+                        <span className="max-w-[160px] truncate font-mono text-[12px] text-muted-foreground">
                           {pg.path}
                         </span>
                       </C.CommandItem>

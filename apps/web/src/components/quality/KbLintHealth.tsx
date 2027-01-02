@@ -39,9 +39,9 @@ const WARNING_META: Record<OkfLintWarningCode, [string, string, string]> = {
 };
 const WARNING_ORDER = Object.keys(WARNING_META) as OkfLintWarningCode[];
 const SUB_HDR =
-  "flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-4 py-2 text-xs min-[860px]:px-6";
+  "flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-4 py-2 text-[12px] min-[860px]:px-6";
 const SUB_ROW =
-  "flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs transition-colors duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover min-[860px]:px-6";
+  "flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-[12px] transition-colors duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover min-[860px]:px-6";
 
 interface KbLintHealthProps {
   config: ApiConfig;
@@ -115,18 +115,12 @@ export function KbLintHealth(p: KbLintHealthProps) {
               `${w.code}-${w.page}-${w.target ?? i}`,
               <>
                 {Q.pageLink(titleOf(w.page), () => p.onNavigateWiki(w.page))}
-                <span className="truncate font-mono text-xs text-muted-foreground">
+                <span className="truncate font-mono text-[12px] text-muted-foreground">
                   {w.page}
                 </span>
               </>,
               <p className="text-text-secondary">{w.message}</p>,
-              Q.btn(
-                "查看文档",
-                () => p.onNavigateWiki(w.page),
-                null,
-                false,
-                "ghost",
-              ),
+              null,
             ),
           ),
         ],
@@ -154,21 +148,21 @@ export function KbLintHealth(p: KbLintHealthProps) {
             </span>
           </>,
           refs.length > 0 && (
-            <div className="flex flex-wrap items-center gap-x-1.5 text-[11.5px] text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-x-1.5 text-[12px] text-muted-foreground">
               <span>引用来源：</span>
               {refs.map((r, i) => (
                 <button
                   key={r}
                   type="button"
                   onClick={() => p.onNavigateWiki(r)}
-                  className="cursor-pointer font-mono text-xs text-text-secondary transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-accent-foreground hover:underline"
+                  className="cursor-pointer font-mono text-[12px] text-text-secondary transition-colors duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
                 >
                   {titleOf(r)}
                   {i < refs.length - 1 ? "、" : ""}
                 </button>
               ))}
               {hidden > 0 && (
-                <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                   +{hidden}
                 </span>
               )}
@@ -189,7 +183,6 @@ export function KbLintHealth(p: KbLintHealthProps) {
   const summary = [
     warnings.length > 0 && `${warnings.length} 项规范提醒`,
     wanted.length > 0 && `${wanted.length} 篇待补充主题`,
-    pageCount > 0 && `共 ${pageCount} 篇文档`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -214,7 +207,7 @@ export function KbLintHealth(p: KbLintHealthProps) {
     lintQuery.isError && report && !terminalError ? (
       <div
         role="alert"
-        className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn min-[860px]:px-6"
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-[12px] text-warn min-[860px]:px-6"
       >
         <span
           className="min-w-0 truncate"

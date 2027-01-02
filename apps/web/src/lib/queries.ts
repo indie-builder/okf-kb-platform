@@ -64,6 +64,7 @@ import {
   listSources,
   listSyncConnections,
   listSyncLogs,
+  listSyncPlugins,
   listWorkspaces,
   readScenarioEvidence,
   resetAuthSessionCaches,
@@ -208,6 +209,8 @@ export const qk = {
           sourceId,
           "chunks",
         ] as const),
+  syncPlugins: (config: ApiConfig) =>
+    [getApiConnectionScope(config), "sync", "plugins"] as const,
   kbSync: (config: ApiConfig, kbId: string) =>
     [getApiConnectionScope(config), "kb", kbId, "sync"] as const,
   kbSyncConnections: (
@@ -670,6 +673,13 @@ export const sourceChunksQuery = (
     queryFn: ({ signal }) =>
       listSourceChunks(config, kbId, sourceId, params, { signal }),
     staleTime: 1_200,
+  });
+
+export const syncPluginsQuery = (config: ApiConfig) =>
+  queryOptions({
+    queryKey: qk.syncPlugins(config),
+    queryFn: ({ signal }) => listSyncPlugins(config, { signal }),
+    staleTime: 60_000,
   });
 
 export const kbSyncConnectionsQuery = (
@@ -1344,20 +1354,6 @@ export function purgeWorkspacePrivilegedCaches(
     purgeQueryFamily(queryClient, qk.workspaceMembers(config, wsId));
     purgeQueryFamily(queryClient, qk.workspaceUsage(config, wsId, 30));
   }
-}
-
-export function clearAppQueryCache(queryClient: QueryClient): void {
-  globalResetEpoch += 1;
-  kbPurgeEpochs.clear();
-  const hadDenied = pageWriteDeniedScopes.size > 0;
-  pageWriteDeniedScopes.clear();
-  const hadGovLocks = workspaceGovLocks.size > 0;
-  workspaceGovLocks.clear();
-  resetAuthSessionCaches();
-  void queryClient.cancelQueries();
-  queryClient.clear();
-  if (hadDenied) notifyPageWriteDenied();
-  if (hadGovLocks) notifyWorkspaceGovLock();
 }
 
 export async function resetAppQueryState(

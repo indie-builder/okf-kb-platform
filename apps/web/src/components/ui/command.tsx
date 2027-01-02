@@ -51,7 +51,7 @@ export const CommandInput = ({
     />
     <UiCommandInput
       className={cn(
-        "flex h-10 w-full rounded-[8px] bg-transparent py-3 text-sm text-foreground outline-hidden placeholder:text-[var(--text-placeholder)] disabled:cursor-not-allowed disabled:opacity-50",
+        "flex h-full w-full rounded-[8px] bg-transparent py-0 text-[13px] text-foreground outline-hidden placeholder:text-[var(--text-placeholder)] disabled:cursor-not-allowed disabled:opacity-50",
         className,
       )}
       {...props}
@@ -77,7 +77,10 @@ export const CommandEmpty = ({
   ...props
 }: P<typeof UiCommandEmpty>) => (
   <UiCommandEmpty
-    className={cn("py-6 text-center text-sm text-muted-foreground", className)}
+    className={cn(
+      "py-6 text-center text-[13px] text-muted-foreground empty:hidden",
+      className,
+    )}
     {...props}
   />
 );
@@ -87,7 +90,10 @@ export const CommandStatus = ({
   ...props
 }: P<typeof UiCommandStatus>) => (
   <UiCommandStatus
-    className={cn("px-4 py-4 text-[13px] text-muted-foreground", className)}
+    className={cn(
+      "px-4 py-4 text-[13px] text-muted-foreground empty:hidden",
+      className,
+    )}
     {...props}
   />
 );
@@ -98,7 +104,7 @@ export const CommandGroupLabel = ({
 }: P<typeof UiCommandGroupLabel>) => (
   <UiCommandGroupLabel
     className={cn(
-      "px-2 py-1.5 text-xs font-medium text-muted-foreground",
+      "px-2 py-1.5 text-[12px] font-medium text-muted-foreground",
       className,
     )}
     {...props}
@@ -129,7 +135,7 @@ export const CommandItem = ({
 }: P<typeof UiCommandItem>) => (
   <UiCommandItem
     className={cn(
-      "relative flex cursor-default items-center gap-2 rounded-[8px] px-2 py-1.5 text-sm text-foreground outline-hidden select-none transition-colors duration-[120ms] ease-[var(--ease-out)] data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-surface-hover data-highlighted:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
+      "relative flex cursor-default items-center gap-2 rounded-[8px] px-2 py-1.5 text-[13px] text-foreground outline-hidden select-none data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-surface-hover data-highlighted:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
       className,
     )}
     {...props}

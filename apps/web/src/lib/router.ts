@@ -9,25 +9,25 @@ export type SearchOptions = {
 };
 
 export const KB_VIEW_LABELS = {
-  wiki: "OKF 文档",
+  wiki: "文档",
   scenarios: "业务场景",
   search: "全文检索",
   graph: "知识图谱",
-  ask: "库内问答",
-  sync: "同步连接",
-  sources: "原始资料",
-  jobs: "编译任务",
+  ask: "知识问答",
+  sync: "数据源连接",
+  sources: "资料与文件",
+  jobs: "更新记录",
   quality: "文档质量",
-  review: "修订提案",
-  audits: "自查与漂移",
-  evals: "评测与基准",
+  review: "修订审批",
+  audits: "知识巡检",
+  evals: "效果评测",
   ledgers: "核验台账",
   feedback: "用户反馈",
   requests: "知识需求",
-  faq: "标准问答",
-  exchange: "知识包管理",
-  integrations: "MCP 与 CLI",
-  settings: "知识库设置",
+  faq: "常见问题",
+  exchange: "知识包",
+  integrations: "开发者集成",
+  settings: "基础设置",
 };
 export type KbSubView = keyof typeof KB_VIEW_LABELS;
 export type GovernanceSubView = "members" | "api-keys" | "audit" | "settings";

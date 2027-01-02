@@ -1,7 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useUnsavedChanges } from "@/lib/unsaved";
 import {
-  ArrowLeft,
   Eye,
   EyeOff,
   Info,
@@ -72,7 +71,6 @@ import { formatRelativeTime } from "@/utils/markdown";
 
 interface AccountViewProps {
   config: ApiConfig;
-  onBackToWorkspace: () => void;
   onSignedOut: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
@@ -129,6 +127,7 @@ function SecretFieldInput({
   return (
     <InputGroup
       className={cn(
+        "h-9 w-full max-w-[400px]",
         invalid &&
           "border-err-border focus-within:border-err-border focus-within:shadow-[inset_0_0_0_1px_var(--err)]",
       )}
@@ -148,7 +147,7 @@ function SecretFieldInput({
         type="button"
         variant="ghost"
         size="icon-sm"
-        className="-mr-1 size-6 rounded-[6px] text-muted-foreground hover:text-foreground"
+        className="-mr-1 size-6 rounded-[6px] text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
         aria-label={visible ? "隐藏密码" : "显示密码"}
         onClick={() => setVisible((prev) => !prev)}
       >
@@ -164,7 +163,6 @@ function SecretFieldInput({
 
 export function AccountView({
   config,
-  onBackToWorkspace,
   onSignedOut,
   onNotify,
 }: AccountViewProps) {
@@ -181,6 +179,12 @@ export function AccountView({
 
   const [pendingRevokeSession, setPendingRevokeSession] =
     useState<SessionInfo | null>(null);
+  const lastRevokeSessionRef = useRef<SessionInfo | null>(null);
+  if (pendingRevokeSession) {
+    lastRevokeSessionRef.current = pendingRevokeSession;
+  }
+  const revokeDialogSession =
+    pendingRevokeSession ?? lastRevokeSessionRef.current;
   const [revokeAllOpen, setRevokeAllOpen] = useState(false);
   const [revokingAll, setRevokingAll] = useState(false);
 
@@ -411,25 +415,11 @@ export function AccountView({
 
   return (
     <PageShell>
-      <PageHeader
-        icon={<UserIcon size={16} />}
-        title="账号与会话"
-        actions={
-          <Button
-            variant="outline"
-            size="sm"
-            className="min-[861px]:hidden"
-            onClick={onBackToWorkspace}
-          >
-            <ArrowLeft size={13} aria-hidden="true" />
-            返回工作台
-          </Button>
-        }
-      />
+      <PageHeader icon={<UserIcon size={16} />} title="账号与会话" />
 
       <PageSettingBody>
         {!isSessionAuth && (
-          <div className="flex items-start gap-2.5 rounded-[10px] border border-accent-border bg-accent/60 px-4 py-3 text-[13px] leading-relaxed text-accent-foreground">
+          <div className="flex items-start gap-2.5 rounded-r-[8px] border-l-2 border-l-[var(--brand-blue)] bg-accent/35 py-2.5 pl-3.5 pr-4 text-[13px] leading-relaxed text-accent-foreground">
             <Info
               size={15}
               className="mt-0.5 shrink-0 text-accent-foreground"
@@ -448,13 +438,11 @@ export function AccountView({
             title="个人资料"
             description="管理您的控制台显示名称与账号基础身份信息。"
             actions={
-              isSessionAuth ? (
+              isSessionAuth && isProfileDirty ? (
                 <Button
                   type="submit"
                   size="xs"
-                  disabled={
-                    savingProfile || !isProfileDirty || !displayName.trim()
-                  }
+                  disabled={savingProfile || !displayName.trim()}
                 >
                   <Save size={12} aria-hidden="true" />
                   {savingProfile ? "保存中..." : "保存资料"}
@@ -474,7 +462,7 @@ export function AccountView({
                 </Avatar>
                 <div className="min-w-0">
                   <div
-                    className="truncate text-[13.5px] font-medium text-foreground"
+                    className="truncate text-[13px] font-medium text-foreground"
                     title={user?.name ?? "本地开发用户"}
                   >
                     {user?.name ?? "本地开发用户"}
@@ -500,6 +488,7 @@ export function AccountView({
                 disabled={!isSessionAuth}
                 placeholder="输入显示名称"
                 required
+                className="h-9 w-full max-w-[400px]"
               />
             </PageSettingRow>
 
@@ -661,7 +650,7 @@ export function AccountView({
             {sessionRefreshWarning && (
               <div
                 role="alert"
-                className="flex items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3.5 py-2.5 text-xs text-warn"
+                className="flex items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-5 py-2.5 text-[12px] text-warn"
               >
                 <span
                   className="min-w-0 truncate"
@@ -684,7 +673,7 @@ export function AccountView({
             {loadingSessions ? (
               <div className="divide-y divide-border-subtle">
                 {["s1", "s2", "s3"].map((id) => (
-                  <div key={id} className="flex items-center gap-3 px-2 py-3.5">
+                  <div key={id} className="flex items-center gap-3 px-5 py-3.5">
                     <Skeleton className="size-8 rounded-[8px]" />
                     <div className="flex flex-1 flex-col gap-1.5">
                       <Skeleton className="h-3.5 w-44" />
@@ -700,7 +689,7 @@ export function AccountView({
                 retry={() => void sessionsQuery.refetch()}
               />
             ) : sessions.length === 0 ? (
-              <div className="py-8 text-center text-[13px] text-muted-foreground">
+              <div className="px-5 py-8 text-center text-[13px] text-muted-foreground">
                 暂无活跃会话记录。
               </div>
             ) : (
@@ -712,9 +701,9 @@ export function AccountView({
                   return (
                     <div
                       key={session.id}
-                      className="group flex flex-wrap items-center justify-between gap-3 px-2 py-3.5 transition-[background-color] duration-[140ms] ease-[var(--ease-out)] hover:bg-surface-hover"
+                      className="group flex items-center justify-between gap-4 px-5 py-3.5 transition-[background-color] duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover"
                     >
-                      <div className="flex min-w-0 items-start gap-3">
+                      <div className="flex min-w-0 flex-1 items-start gap-3">
                         <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-[8px] border border-border-subtle bg-surface-subtle/60 text-text-secondary">
                           {session.clientType === "cli" ? (
                             <Terminal size={15} aria-hidden="true" />
@@ -724,7 +713,7 @@ export function AccountView({
                         </span>
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[13.5px] font-medium text-foreground">
+                            <span className="text-[13px] font-medium text-foreground">
                               {session.clientType === "cli"
                                 ? "CLI 终端会话"
                                 : "Web 控制台会话"}
@@ -755,13 +744,13 @@ export function AccountView({
                                     </span>
                                   }
                                 />
-                                <TooltipContent className="max-w-[360px] break-all font-mono text-xs">
+                                <TooltipContent className="max-w-[360px] break-all font-mono text-[12px]">
                                   {session.userAgent}
                                 </TooltipContent>
                               </Tooltip>
                             </div>
                           )}
-                          <div className="mt-1 flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums text-muted-foreground">
+                          <div className="mt-1 flex flex-wrap items-center gap-3 font-mono text-[12px] tabular-nums text-muted-foreground">
                             <span>
                               最近活跃：{formatRelativeTime(session.lastSeenAt)}
                             </span>
@@ -843,19 +832,19 @@ export function AccountView({
         <AlertDialogContent>
           <AlertDialogTitle>
             确认吊销该{" "}
-            {pendingRevokeSession?.clientType === "cli" ? "CLI" : "Web"} 会话？
+            {revokeDialogSession?.clientType === "cli" ? "CLI" : "Web"} 会话？
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {pendingRevokeSession?.current
+            {revokeDialogSession?.current
               ? "这是您当前正在使用的会话，吊销后将立即退出登录。"
-              : `吊销后该设备（${pendingRevokeSession?.ipAddress || "未知 IP"}）将立即失去访问权限。`}
+              : `吊销后该设备（${revokeDialogSession?.ipAddress || "未知 IP"}）将立即失去访问权限。`}
           </AlertDialogDescription>
           <div className="mt-1 flex justify-end gap-2 border-t border-border-subtle pt-3">
             <AlertDialogClose>取消</AlertDialogClose>
             <AlertDialogClose
               value="confirm"
               destructive
-              data-agent-confirm={`吊销会话 ${pendingRevokeSession?.id ?? ""}`}
+              data-agent-confirm={`吊销会话 ${revokeDialogSession?.id ?? ""}`}
               onClick={() => {
                 const target = pendingRevokeSession;
                 setPendingRevokeSession(null);

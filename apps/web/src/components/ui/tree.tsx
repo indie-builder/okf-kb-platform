@@ -43,7 +43,7 @@ export const TreeItemLabel = ({
 }: P<typeof UiTreeItemLabel>) => (
   <UiTreeItemLabel
     className={cn(
-      "flex w-full cursor-pointer select-none touch-manipulation items-center gap-1.5 rounded-[8px] px-2 py-1.5 text-left text-[13px] font-medium text-text-secondary outline-none transition-[background-color,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] data-selected:bg-accent data-selected:text-accent-foreground",
+      "flex w-full cursor-pointer select-none items-center gap-1.5 rounded-[8px] px-2 py-1.5 text-left text-[13px] font-medium text-text-secondary outline-none transition-[background-color,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:shadow-[inset_0_0_0_1.5px_var(--ring)] data-selected:bg-accent data-selected:text-accent-foreground",
       className,
     )}
     {...props}

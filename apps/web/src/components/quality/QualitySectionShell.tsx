@@ -9,7 +9,6 @@ import {
   ChevronRight,
   FileText,
   Loader2,
-  RefreshCw,
   Search,
   X,
 } from "lucide-react";
@@ -58,10 +57,10 @@ type Ctx = {
 export type FieldSpec = readonly [string, string, string, string?];
 
 export const CLS = {
-  bar: "flex min-h-[46px] flex-wrap items-center justify-between gap-2.5 border-b border-border-subtle bg-[color-mix(in_srgb,var(--surface-subtle)_55%,var(--background))] px-4 py-2.5 text-[13px] transition-colors duration-[160ms] ease-[var(--ease-out)] min-[860px]:px-6",
-  row: "flex flex-wrap items-start justify-between gap-3 max-[760px]:flex-col max-[760px]:items-stretch max-[760px]:[&>*]:max-w-full px-4 py-3.5 transition-colors duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover min-[860px]:px-6",
+  bar: "flex min-h-[48px] flex-wrap items-center justify-between gap-2.5 border-b border-border-subtle bg-surface px-6 py-2.5 text-[13px] transition-colors duration-[140ms] ease-[var(--ease-out)]",
+  row: "flex flex-wrap items-start justify-between gap-3 px-6 py-3.5 transition-colors duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover/70",
   box: "rounded-[10px] border border-border-subtle bg-surface-subtle/60",
-  mono: "font-mono text-xs tabular-nums",
+  mono: "font-mono text-[12px] tabular-nums",
 };
 
 export const errMsg = (e: unknown, fb: string) =>
@@ -198,7 +197,7 @@ export function useQueue<
     q.isError && Boolean(data) && !terminalError ? (
       <div
         role="alert"
-        className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-4 py-2 text-xs text-warn min-[860px]:px-6"
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-6 py-2 text-[12px] text-warn"
       >
         <span
           className="min-w-0 truncate"
@@ -234,8 +233,9 @@ export function useQueue<
     if (value === "") setDebouncedQuery("");
     goto(1);
   };
-  const search = (
-    <InputGroup className="h-8 w-60 min-w-0 bg-surface max-[640px]:w-auto max-[640px]:flex-[1_0_145px]">
+  const showSearch = !pager || pager.total > 0 || Boolean(query);
+  const search = showSearch ? (
+    <InputGroup className="h-8 w-[240px] min-w-0 bg-surface">
       <Search size={14} className="text-muted-foreground" aria-hidden />
       <Input
         aria-label={`筛选${name}`}
@@ -247,14 +247,15 @@ export function useQueue<
         <X size={14} />
       </InputClear>
     </InputGroup>
-  );
-  const count = pager && (
-    <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-      共 {pager.total} 条
-    </span>
-  );
+  ) : null;
+  const count =
+    pager && pager.total > 0 ? (
+      <span className="text-[12px] whitespace-nowrap text-muted-foreground tabular-nums">
+        共 {pager.total} 条
+      </span>
+    ) : null;
   const controls = pager && pager.totalPages > 1 && (
-    <div className="flex items-center gap-2 text-xs text-text-secondary tabular-nums">
+    <div className="flex items-center gap-2 text-[12px] text-text-secondary tabular-nums">
       <Button
         size="icon-sm"
         variant="outline"
@@ -284,7 +285,9 @@ export function useQueue<
       pager?.total === 0 && (
         <PageState
           className="min-h-64"
+          icon={<FileText size={18} />}
           title={query ? `没有匹配的${name}` : empty}
+          description={query ? "可尝试更换关键词或清空搜索条件。" : undefined}
         >
           {query && (
             <Button variant="outline" size="sm" onClick={() => change("")}>
@@ -294,38 +297,30 @@ export function useQueue<
         </PageState>
       )
     ));
-  const toolbar = (filter?: N, action?: N, onRefresh?: () => void) => (
-    <>
-      <PageToolbar
-        className="sticky top-0 z-10"
-        left={
-          <>
-            {filter}
-            {search}
-            {onRefresh && (
-              <Button
-                variant="ghost"
-                size="icon"
-                disabled={loading || isFetching}
-                aria-label={`刷新${name}`}
-                onClick={onRefresh}
-              >
-                <RefreshCw size={15} />
-              </Button>
-            )}
-          </>
-        }
-        right={
-          <>
-            {count}
-            {controls}
-            {action}
-          </>
-        }
-      />
-      {refreshWarning}
-    </>
-  );
+  const toolbar = (filter?: N, action?: N) =>
+    !filter && !search && !count && !controls && !action ? (
+      refreshWarning
+    ) : (
+      <>
+        <PageToolbar
+          className="sticky top-0 z-10"
+          left={
+            <>
+              {filter}
+              {search}
+            </>
+          }
+          right={
+            <>
+              {count}
+              {controls}
+              {action}
+            </>
+          }
+        />
+        {refreshWarning}
+      </>
+    );
   return {
     data,
     query,
@@ -349,7 +344,7 @@ export function useQueue<
 }
 
 export const dot = (c: string, l?: N, cls = "") => (
-  <span className={`inline-flex items-center gap-1.5 text-xs ${cls}`}>
+  <span className={`inline-flex items-center gap-1.5 text-[12px] ${cls}`}>
     <span
       className={`size-1.5 shrink-0 rounded-full ${c}`}
       aria-hidden="true"
@@ -362,7 +357,7 @@ export const pageLink = (t: string, onClick: () => void, cls = "") => (
   <button
     type="button"
     onClick={onClick}
-    className={`inline-flex max-w-full cursor-pointer items-center gap-1.5 font-medium text-foreground transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-accent-foreground ${cls}`}
+    className={`inline-flex max-w-full cursor-pointer items-center gap-1.5 font-medium text-foreground decoration-border-strong underline-offset-[3px] transition-colors duration-[140ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:underline ${cls}`}
   >
     <FileText
       size={13}
@@ -374,7 +369,7 @@ export const pageLink = (t: string, onClick: () => void, cls = "") => (
 );
 
 export const meta = (items: Array<N | false | null>) => (
-  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted-foreground">
     {items.filter(Boolean).map((it, i) => (
       <Fragment key={i}>
         {i > 0 && (
@@ -391,13 +386,19 @@ export const meta = (items: Array<N | false | null>) => (
 type Tone = "out" | "muted" | "danger" | "ghost" | "gDanger" | "primary";
 const TONE: Record<Tone, ["outline" | "ghost" | "default", string]> = {
   out: ["outline", "bg-surface"],
-  muted: ["outline", "bg-surface text-text-secondary hover:text-foreground"],
+  muted: [
+    "outline",
+    "bg-surface text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+  ],
   danger: [
     "outline",
-    "bg-surface text-text-secondary hover:border-err-border hover:bg-err-bg hover:text-err",
+    "bg-surface text-text-secondary [@media(hover:hover)_and_(pointer:fine)]:hover:border-err-border [@media(hover:hover)_and_(pointer:fine)]:hover:bg-err-bg [@media(hover:hover)_and_(pointer:fine)]:hover:text-err",
   ],
   ghost: ["ghost", ""],
-  gDanger: ["ghost", "text-muted-foreground hover:bg-err-bg hover:text-err"],
+  gDanger: [
+    "ghost",
+    "text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-err-bg [@media(hover:hover)_and_(pointer:fine)]:hover:text-err",
+  ],
   primary: ["default", ""],
 };
 
@@ -437,7 +438,7 @@ export function filterSelect<T extends string>(
   onCh: (v: T) => void,
   items: Array<readonly [T, string]>,
   aria: string,
-  cls = "h-8 w-[124px] bg-surface text-xs",
+  cls = "h-8 w-[136px] min-w-[128px] bg-surface",
   dis?: boolean,
 ) {
   const opts = items.map(([value, label]) => ({ value, label }));
@@ -505,7 +506,7 @@ export function QualitySectionShell(p: {
     );
   const hdr = (
     <>
-      <h2 className="text-[15px] font-semibold tracking-normal text-foreground">
+      <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-foreground">
         {p.title}
       </h2>
       {p.summary && (
@@ -515,14 +516,14 @@ export function QualitySectionShell(p: {
   );
   const t = p.toggle;
   const bar =
-    "flex min-h-[46px] w-full items-center justify-between gap-3 bg-surface-subtle/50 px-4 py-2.5 transition-colors duration-[160ms] ease-[var(--ease-out)] min-[860px]:px-6";
+    "flex min-h-[44px] w-full items-center justify-between gap-3 bg-surface-subtle/60 px-6 py-2.5 transition-colors duration-[140ms] ease-[var(--ease-out)]";
   return (
     <section className="flex flex-col border-b border-border-subtle bg-surface">
       <button
         type="button"
         aria-expanded={t[0]}
         onClick={t[1]}
-        className={`${bar} cursor-pointer text-left hover:bg-surface-hover`}
+        className={`${bar} cursor-pointer text-left [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover/70`}
       >
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {t[3]}
@@ -532,7 +533,7 @@ export function QualitySectionShell(p: {
           />
           {hdr}
         </div>
-        <span className="shrink-0 text-xs text-muted-foreground">
+        <span className="shrink-0 text-[12px] text-muted-foreground">
           {t[0] ? "收起" : "展开详情"}
         </span>
       </button>
@@ -546,16 +547,31 @@ export const fields = (
   vals: Rec,
   onCh: (k: string, v: string) => void,
   dis?: boolean,
-) =>
-  specs.map(([k, l, ph, o = ""]) => {
+  autoFocusFirst = false,
+) => {
+  const focusIdx = autoFocusFirst
+    ? Math.max(
+        0,
+        specs.findIndex(
+          ([k, , , o = ""]) => o.includes("req") && !(vals[k] ?? "").trim(),
+        ),
+      )
+    : -1;
+  return specs.map(([k, l, ph, o = ""], idx) => {
     const r = Number(/r(\d+)/.exec(o)?.[1] ?? 0);
     const El = r ? Textarea : Input;
+    const isFocus = idx === focusIdx;
+    const cls = [r ? "resize-none" : "", o.includes("mono") ? "font-mono" : ""]
+      .filter(Boolean)
+      .join(" ");
     return (
       <Field key={k} name={k}>
         <FieldLabel>{l}</FieldLabel>
         <El
           rows={r || undefined}
-          className={o.includes("mono") ? "font-mono" : undefined}
+          className={cls || undefined}
+          autoFocus={isFocus || undefined}
+          data-autofocus={isFocus ? "" : undefined}
           value={vals[k] ?? ""}
           disabled={dis}
           onValueChange={(v) => onCh(k, v)}
@@ -565,6 +581,7 @@ export const fields = (
       </Field>
     );
   });
+};
 
 export function Modal(p: {
   open: boolean;
@@ -620,10 +637,14 @@ export function Modal(p: {
               if (!p.busy && !miss) p.onSubmit?.(vals);
             }}
           >
-            {fields(p.specs, vals, (k, v) =>
-              setVals((s) => ({ ...s, [k]: v })),
+            {fields(
+              p.specs,
+              vals,
+              (k, v) => setVals((s) => ({ ...s, [k]: v })),
+              undefined,
+              true,
             )}
-            <div className="mt-1 flex justify-end gap-2">
+            <div className="mt-1 flex justify-end gap-2 border-t border-border-subtle pt-4">
               <D.DialogClose
                 render={<Button variant="ghost" size="sm" disabled={p.busy} />}
               >
@@ -680,10 +701,10 @@ export const Confirm = (p: {
 );
 
 const DCLS = {
-  m: "bg-surface-subtle/80 font-semibold text-muted-foreground",
-  h: "bg-accent/70 font-semibold text-accent-foreground",
-  a: "bg-ok-bg/80 text-ok",
-  d: "bg-err-bg/80 text-err",
+  m: "bg-surface-subtle/80 font-medium text-muted-foreground",
+  h: "bg-surface-muted/80 font-medium text-foreground",
+  a: "bg-ok-bg text-ok",
+  d: "bg-err-bg text-err",
   c: "text-foreground",
 } as const;
 export type DiffLine = readonly [keyof typeof DCLS, string, string, string];
@@ -723,7 +744,7 @@ export const DiffView = (p: {
 }) =>
   !p.lines.length ? (
     p.empty ? (
-      <div className="px-4 py-4 text-xs text-muted-foreground min-[860px]:px-6">
+      <div className="px-6 py-4 text-[12px] text-muted-foreground">
         {p.empty}
       </div>
     ) : null
@@ -738,7 +759,7 @@ export const DiffView = (p: {
             <>
               <span
                 aria-hidden="true"
-                className="w-20 shrink-0 select-none border-r border-border-subtle px-2 py-[1px] text-right text-[11px] leading-[1.65] tabular-nums text-muted-foreground"
+                className="w-20 shrink-0 select-none border-r border-border-subtle bg-surface-subtle/50 px-2 py-[1px] text-right text-[12px] leading-[1.65] tabular-nums text-muted-foreground"
               >{`${o.padStart(3)} ${n.padStart(3)}`}</span>
               <span className="flex-1 whitespace-pre px-3 py-[1px] leading-[1.65]">
                 {text || " "}

@@ -31,11 +31,11 @@ const CONNECTOR_LABELS: Record<string, string> = {
 
 const BRAND: Record<string, [string, string | L.LucideIcon]> = {
   github: [
-    "bg-foreground font-mono text-xs font-bold text-primary-foreground",
+    "bg-foreground font-mono text-[12px] font-bold text-primary-foreground",
     "GH",
   ],
   gitlab: [
-    "border border-warn-border bg-warn-bg font-mono text-xs font-bold text-warn",
+    "border border-warn-border bg-warn-bg font-mono text-[12px] font-bold text-warn",
     "GL",
   ],
   feishu: [
@@ -69,7 +69,7 @@ const STATUS = ps(
 ).map(([dot, text, label]) => ({ dot, text, label }));
 const EMB = "flex size-9 shrink-0 items-center justify-center rounded-[8px]";
 const ERR =
-  "flex items-start gap-2 rounded-[10px] border border-err-border bg-err-bg px-3 py-2 text-xs text-err";
+  "flex items-start gap-2 rounded-[10px] border border-err-border bg-err-bg px-3 py-2 text-[12px] text-err";
 
 export const ic = (C: L.LucideIcon, sz = 12, cls?: string) => (
   <C size={sz} className={cls} aria-hidden="true" />
@@ -238,7 +238,7 @@ export const pagBar = (
     <nav
       aria-label={aria}
       className={cn(
-        "flex items-center justify-between gap-2 text-xs text-muted-foreground",
+        "flex items-center justify-between gap-2 text-[12px] text-muted-foreground",
         cls,
       )}
     >

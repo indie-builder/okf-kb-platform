@@ -4117,6 +4117,7 @@ if (import.meta.main) {
     lSrc,
     cfg,
     ex,
+    webHtml,
     clientRoutesSource,
     sharedClientSource,
     zeroDeadExports,
@@ -4132,6 +4133,7 @@ if (import.meta.main) {
     read("packages/okf-core/src/linter.ts"),
     read("apps/server/src/config.ts"),
     read(".env.example"),
+    read("apps/web/index.html"),
     checkClientRoutesSource(),
     checkSharedClientSource(),
     checkZeroDeadExports(web),
@@ -4187,6 +4189,64 @@ if (import.meta.main) {
           `${f.path}: forbidden runtime import "${imp.path}" (${imp.kind}); use "import type" or "@okf-kb/shared/client-routes"`,
       );
   });
+  const requiredBrandTokens = [
+    ["--primary", "#256fe8"],
+    ["--primary-hover", "#1b5fd6"],
+    ["--primary-active", "#174eb5"],
+    ["--brand-blue", "#3782ff"],
+    ["--ring", "#3782ff"],
+    ["--ok-dot", "#00c352"],
+    ["--ok", "#007a33"],
+    ["--background", "#f2f5fa"],
+    ["--sidebar", "#f2f5fa"],
+    ["--accent", "#eaf2ff"],
+    ["--accent-foreground", "#1a56c4"],
+    ["--sidebar-accent", "#1a56c4"],
+  ] as const;
+  const cssWithoutComments = css.replace(/\/\*[\s\S]*?\*\//gu, "");
+  const rootTokens = new Map<string, string>(
+    Array.from(cssWithoutComments.matchAll(/:root\s*\{([^}]*)\}/gu)).flatMap(
+      (block) =>
+        Array.from(
+          (block[1] ?? "").matchAll(/--([\w-]+)\s*:\s*([^;}]+)/gu),
+        ).map((decl): [string, string] => [
+          `--${(decl[1] ?? "").toLowerCase()}`,
+          (decl[2] ?? "").trim().toLowerCase(),
+        ]),
+    ),
+  );
+  const brandErrs = requiredBrandTokens
+    .filter(
+      ([token, expected]) => rootTokens.get(token) !== expected.toLowerCase(),
+    )
+    .map(
+      ([token, expected]) =>
+        `apps/web/src/styles.css missing locked PayerMax brand token '${token}: ${expected};' (found '${rootTokens.get(token) ?? "missing"}', see DESIGN.md)`,
+    );
+  const webHtmlWithoutComments = webHtml.replace(/<!--[\s\S]*?-->/gu, "");
+  const hasThemeColorMeta = Array.from(
+    webHtmlWithoutComments.matchAll(/<meta\b[^>]*>/giu),
+  ).some(
+    ([tag]) =>
+      /(?<![\w-])name\s*=\s*(["'])theme-color\1/iu.test(tag) &&
+      /(?<![\w-])content\s*=\s*(["'])#f2f5fa\1/iu.test(tag),
+  );
+  if (!hasThemeColorMeta) {
+    brandErrs.push(
+      'apps/web/index.html must keep <meta name="theme-color" content="#F2F5FA" />',
+    );
+  }
+  const brandEmblemFile = web.find(
+    (f) => f.path === "apps/web/src/components/BrandEmblem.tsx",
+  );
+  if (!brandEmblemFile) {
+    brandErrs.push("missing apps/web/src/components/BrandEmblem.tsx");
+  } else if (/<img\b/iu.test(brandEmblemFile.text)) {
+    brandErrs.push(
+      "apps/web/src/components/BrandEmblem.tsx must use inline SVG, not <img>",
+    );
+  }
+
   const results = [
     {
       name: "zero-radix",
@@ -4200,6 +4260,11 @@ if (import.meta.main) {
         cssL1 === cssExp
           ? []
           : [`apps/web/src/styles.css:1 must be '${cssExp}', found '${cssL1}'`],
+    },
+    {
+      name: "brand-theme-tokens",
+      detail: `verified ${requiredBrandTokens.length} locked PayerMax tokens + inline SVG BrandEmblem`,
+      errors: brandErrs,
     },
     {
       name: "web-server-boundary",

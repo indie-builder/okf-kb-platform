@@ -16,6 +16,7 @@ import { pullPatterns, sharePattern } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import * as Col from "@/components/ui/collapsible";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import * as Tab from "@/components/ui/tabs";
@@ -56,6 +57,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
   const [pairs, setPairs] = useState<EntityPair[]>([]);
   const [denylist, setDenylist] = useState("");
   const [allowedDomains, setAllowedDomains] = useState("");
+  const [advRulesOpen, setAdvRulesOpen] = useState(false);
   const [shareRes, setShareRes] = useState<SharePatternResponse | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [sourceKbId, setSourceKbId] = useState("");
@@ -104,6 +106,12 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
 
   const effTarget = targetKbId === NONE_TARGET ? undefined : targetKbId;
   const trimmedTargetPath = targetPath.trim();
+  const advRuleCount = [
+    Boolean(trimmedTargetPath),
+    entityEntries.length > 0,
+    customDenylist.length > 0,
+    allowedDomainsList.length > 0,
+  ].filter(Boolean).length;
   const shareCliCmd = [
     `okfkb kb share-pattern ${p.kbId} ${shellArg(sharePage || "<page>")}`,
     effTarget ? `--target-kb ${effTarget}` : "",
@@ -242,65 +250,75 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
     extraNote?: string,
     mcpOnly = false,
   ) => (
-    <div className={`flex flex-col gap-2 px-3.5 py-2.5 text-xs ${Q.CLS.box}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2 text-text-secondary">
-        <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-          <Terminal size={12} className="text-muted-foreground" aria-hidden />
-          {mcpOnly ? (
-            <>
-              已配置自定义脱敏规则，请使用 MCP（
-              <code className="font-mono text-foreground">{mcpTool}</code>
-              ）执行写入
-            </>
-          ) : (
-            <>
-              实际写入请使用 CLI 或 MCP（
-              <code className="font-mono text-foreground">{mcpTool}</code>）
-            </>
-          )}
+    <div className="rounded-[10px] border border-border-subtle bg-surface-subtle/50 px-4 py-3 text-left">
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex min-w-0 items-center gap-2 text-[13px] font-medium text-foreground">
+          <Terminal
+            size={14}
+            className="shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+          {mcpOnly ? "MCP 参数（含自定义规则）" : "CLI / MCP 执行"}
         </span>
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          className="h-6 bg-surface"
-          onClick={() =>
-            copyValue(
-              key,
-              cmd,
-              mcpOnly ? "已复制 MCP JSON 参数" : "已复制 CLI 命令",
-            )
-          }
-        >
-          {copiedKey === key ? (
-            <Check size={11} className="text-ok" aria-hidden />
-          ) : (
-            <Copy size={11} aria-hidden />
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="font-mono text-[12px] text-muted-foreground">
+            {mcpTool}
+          </span>
+          {mcpOnly && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="h-7 shrink-0 gap-1.5 px-2 text-[12px]"
+              onClick={() => copyValue(key, cmd, "已复制 MCP JSON 参数")}
+            >
+              {copiedKey === key ? (
+                <Check size={12} className="text-ok" aria-hidden />
+              ) : (
+                <Copy size={12} className="text-muted-foreground" aria-hidden />
+              )}
+              {copiedKey === key ? "已复制" : "复制 JSON"}
+            </Button>
           )}
-          {copiedKey === key
-            ? "已复制"
-            : mcpOnly
-              ? "复制 MCP JSON"
-              : "复制命令"}
-        </Button>
+        </div>
       </div>
       {mcpOnly ? (
-        <pre className="m-0 max-h-[220px] overflow-auto rounded-[7px] border border-border-subtle bg-surface px-2.5 py-2 font-mono text-xs leading-relaxed text-foreground select-all">
+        <pre className="m-0 mt-2.5 max-h-[220px] overflow-auto border-t border-border-subtle/70 pt-2.5 font-mono text-[12px] leading-relaxed text-foreground select-all">
           {cmd}
         </pre>
       ) : (
-        <code className="overflow-x-auto whitespace-nowrap rounded-[7px] border border-border-subtle bg-surface px-2.5 py-1.5 font-mono text-xs text-foreground select-all">
-          {cmd}
-        </code>
+        <div className="mt-2.5 flex items-center gap-2 border-t border-border-subtle/70 pt-2.5">
+          <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[12px] leading-5 text-foreground select-all">
+            {cmd}
+          </code>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="h-7 shrink-0 gap-1.5 px-2 text-[12px]"
+            onClick={() => copyValue(key, cmd, "已复制 CLI 命令")}
+          >
+            {copiedKey === key ? (
+              <Check size={12} className="text-ok" aria-hidden />
+            ) : (
+              <Copy size={12} className="text-muted-foreground" aria-hidden />
+            )}
+            {copiedKey === key ? "已复制" : "复制"}
+          </Button>
+        </div>
       )}
-      {extraNote && <span className="text-muted-foreground">{extraNote}</span>}
+      {extraNote && (
+        <p className="m-0 mt-2 text-[12px] text-muted-foreground">
+          {extraNote}
+        </p>
+      )}
     </div>
   );
 
   return (
     <Q.QualitySectionShell
       title="跨库共享与拉取"
-      summary="只读预览 DLP 脱敏与拉取范围，实际写入请使用 CLI 或 MCP"
+      summary="预览 DLP 脱敏与拉取 · 写入走 CLI / MCP"
       toggle={[
         expanded,
         () => setExpanded((v) => !v),
@@ -309,24 +327,31 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
           : "bg-ok-dot",
         <ChevronRight
           size={14}
+          aria-hidden
           className={`shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none ${expanded ? "rotate-90" : ""}`}
         />,
       ]}
     >
       {expanded && (
-        <div className="border-t border-border-subtle bg-surface px-4 py-4 min-[860px]:px-6">
+        <div className="border-t border-border-subtle bg-surface px-6 py-4">
           <Tab.Tabs
             value={tab}
             onValueChange={(v) => (v === "share" || v === "pull") && setTab(v)}
             className="gap-4"
           >
             <div className="flex items-center justify-between gap-3">
-              <Tab.TabsList>
-                <Tab.TabsTab value="share">
+              <Tab.TabsList className="h-8 border-border-subtle bg-surface-subtle/80 p-0.5">
+                <Tab.TabsTab
+                  value="share"
+                  className="h-full px-2.5 py-0 text-[12px]"
+                >
                   <Send size={12} aria-hidden />
                   分享预览
                 </Tab.TabsTab>
-                <Tab.TabsTab value="pull">
+                <Tab.TabsTab
+                  value="pull"
+                  className="h-full px-2.5 py-0 text-[12px]"
+                >
                   <Download size={12} aria-hidden />
                   拉取预览
                 </Tab.TabsTab>
@@ -334,7 +359,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
             </div>
 
             <Tab.TabsPanel value="share" className="flex flex-col gap-3.5">
-              <div className="grid min-w-0 grid-cols-1 gap-3 [&>*]:min-w-0 md:grid-cols-3">
+              <div className="grid min-w-0 grid-cols-2 gap-3 [&>*]:min-w-0">
                 <Field name="shareSourcePage">
                   <FieldLabel>源文档</FieldLabel>
                   {Q.filterSelect(
@@ -345,7 +370,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                     },
                     pageOpts,
                     "选择要脱敏共享的文档",
-                    "",
+                    "h-9 w-full",
                     !pageOpts.length || busy,
                   )}
                 </Field>
@@ -359,117 +384,152 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                     },
                     targetKbOpts,
                     "选择目标知识库",
-                    "",
+                    "h-9 w-full",
                     busy,
                   )}
                 </Field>
-                <Field name="shareTargetPath">
-                  <FieldLabel>目标路径（可选）</FieldLabel>
-                  <Input
-                    className="font-mono text-xs"
-                    value={targetPath}
-                    disabled={busy}
-                    onValueChange={(v) => {
-                      setTargetPath(v);
-                      setShareRes(null);
-                    }}
-                    placeholder="默认 patterns/<文件名>.md"
-                  />
-                </Field>
               </div>
 
-              <div className="flex flex-col gap-2 rounded-[10px] border border-border-subtle bg-surface-subtle/60 p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-foreground">
-                    实体匿名化映射（自动覆盖连字符/下划线/品牌变体）
+              <Col.Collapsible
+                open={advRulesOpen}
+                onOpenChange={setAdvRulesOpen}
+                className="border-border-subtle bg-surface-subtle/40"
+              >
+                <Col.CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[13px] font-medium text-foreground">
+                  <span className="flex items-center gap-2">
+                    <ChevronRight
+                      size={14}
+                      className={`shrink-0 text-muted-foreground transition-transform duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none ${advRulesOpen ? "rotate-90" : ""}`}
+                      aria-hidden
+                    />
+                    <span>高级脱敏与路径规则（可选）</span>
                   </span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    className="bg-surface"
-                    disabled={busy}
-                    onClick={addPair}
-                  >
-                    <Plus size={11} aria-hidden />
-                    添加映射
-                  </Button>
-                </div>
-                {pairs.length === 0 ? (
-                  <p className="m-0 text-xs text-muted-foreground">
-                    可添加项目代号、客户名、内部域名等映射（例如 AcmeCorp →
-                    [ORG_A]）。
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-2">
-                    {pairs.map((row) => (
-                      <div
-                        key={row.id}
-                        className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2"
-                      >
-                        <Input
-                          aria-label="原实体名称"
-                          value={row.source}
-                          disabled={busy}
-                          onValueChange={(v) => updatePair(row.id, "source", v)}
-                          placeholder="原实体名称（如 AcmeCorp）"
-                        />
-                        <Input
-                          aria-label="替换占位词"
-                          value={row.replacement}
-                          disabled={busy}
-                          onValueChange={(v) =>
-                            updatePair(row.id, "replacement", v)
-                          }
-                          placeholder="匿名占位词（如 [ORG_A]）"
-                        />
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label="删除映射行"
-                          disabled={busy}
-                          onClick={() => removePair(row.id)}
-                        >
-                          <Trash2 size={12} aria-hidden />
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+                  {advRuleCount > 0 && (
+                    <span className="rounded-full border border-accent-border bg-accent px-2 py-0.5 font-mono text-[12px] font-normal tabular-nums text-accent-foreground">
+                      已配置 {advRuleCount} 项
+                    </span>
+                  )}
+                </Col.CollapsibleTrigger>
+                <Col.CollapsibleContent className="flex flex-col gap-3.5 border-t border-border-subtle bg-surface p-3.5">
+                  <Field name="shareTargetPath">
+                    <FieldLabel>目标路径（可选）</FieldLabel>
+                    <Input
+                      className="h-9 font-mono text-[12px]"
+                      value={targetPath}
+                      disabled={busy}
+                      onValueChange={(v) => {
+                        setTargetPath(v);
+                        setShareRes(null);
+                      }}
+                      placeholder="默认 patterns/<文件名>.md"
+                    />
+                  </Field>
 
-              <div className="grid min-w-0 grid-cols-1 gap-3 [&>*]:min-w-0 md:grid-cols-2">
-                <Field name="shareDenylist">
-                  <FieldLabel>自定义敏感禁用词（逗号分隔，可选）</FieldLabel>
-                  <Input
-                    value={denylist}
-                    disabled={busy}
-                    onValueChange={(v) => {
-                      setDenylist(v);
-                      setShareRes(null);
-                    }}
-                    placeholder="如 internal-prod, secret-project"
-                  />
-                </Field>
-                <Field name="shareAllowedDomains">
-                  <FieldLabel>允许保留的外链域名（逗号分隔，可选）</FieldLabel>
-                  <Input
-                    value={allowedDomains}
-                    disabled={busy}
-                    onValueChange={(v) => {
-                      setAllowedDomains(v);
-                      setShareRes(null);
-                    }}
-                    placeholder="如 docs.example.com, github.com"
-                  />
-                </Field>
-              </div>
+                  <div className="flex flex-col gap-2 border-t border-border-subtle pt-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12px] font-medium text-foreground">
+                        实体匿名化映射（自动覆盖连字符/下划线/品牌变体）
+                      </span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="text-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent"
+                        disabled={busy}
+                        onClick={addPair}
+                      >
+                        <Plus size={11} aria-hidden />
+                        添加映射
+                      </Button>
+                    </div>
+                    {pairs.length === 0 ? (
+                      <p className="m-0 text-[12px] text-muted-foreground">
+                        可添加项目代号、客户名、内部域名等映射（例如 AcmeCorp →
+                        [ORG_A]）。
+                      </p>
+                    ) : (
+                      <div className="flex flex-col gap-2">
+                        {pairs.map((row) => (
+                          <div
+                            key={row.id}
+                            className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2"
+                          >
+                            <Input
+                              aria-label="原实体名称"
+                              className="h-9"
+                              value={row.source}
+                              disabled={busy}
+                              onValueChange={(v) =>
+                                updatePair(row.id, "source", v)
+                              }
+                              placeholder="原实体名称（如 AcmeCorp）"
+                            />
+                            <Input
+                              aria-label="替换占位词"
+                              className="h-9"
+                              value={row.replacement}
+                              disabled={busy}
+                              onValueChange={(v) =>
+                                updatePair(row.id, "replacement", v)
+                              }
+                              placeholder="匿名占位词（如 [ORG_A]）"
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label="删除映射行"
+                              className="text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-err-bg [@media(hover:hover)_and_(pointer:fine)]:hover:text-err"
+                              disabled={busy}
+                              onClick={() => removePair(row.id)}
+                            >
+                              <Trash2 size={12} aria-hidden />
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid min-w-0 grid-cols-2 gap-3 [&>*]:min-w-0">
+                    <Field name="shareDenylist">
+                      <FieldLabel>
+                        自定义敏感禁用词（逗号分隔，可选）
+                      </FieldLabel>
+                      <Input
+                        className="h-9"
+                        value={denylist}
+                        disabled={busy}
+                        onValueChange={(v) => {
+                          setDenylist(v);
+                          setShareRes(null);
+                        }}
+                        placeholder="如 internal-prod, secret-project"
+                      />
+                    </Field>
+                    <Field name="shareAllowedDomains">
+                      <FieldLabel>
+                        允许保留的外链域名（逗号分隔，可选）
+                      </FieldLabel>
+                      <Input
+                        className="h-9"
+                        value={allowedDomains}
+                        disabled={busy}
+                        onValueChange={(v) => {
+                          setAllowedDomains(v);
+                          setShareRes(null);
+                        }}
+                        placeholder="如 docs.example.com, github.com"
+                      />
+                    </Field>
+                  </div>
+                </Col.CollapsibleContent>
+              </Col.Collapsible>
 
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="default"
                   size="sm"
                   disabled={!sharePage || busy}
                   onClick={runSharePreview}
@@ -500,7 +560,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
 
               {shareRes && (
                 <div
-                  className={`flex flex-col gap-3 p-3.5 text-xs ${Q.CLS.box}`}
+                  className={`flex flex-col gap-3 p-3.5 text-[12px] ${Q.CLS.box}`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -520,7 +580,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                         实体替换 {shareRes.replacementsApplied} 处
                       </span>
                       {shareRes.targetPath && (
-                        <code className="font-mono text-xs text-text-secondary">
+                        <code className="font-mono text-[12px] text-text-secondary">
                           → {shareRes.targetPath}
                         </code>
                       )}
@@ -555,14 +615,17 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                         DLP 命中明细 ({shareRes.findings.length})
                       </div>
                       {shareRes.findings.map((f, i) => (
-                        <div key={`${f}-${i}`} className="font-mono text-xs">
+                        <div
+                          key={`${f}-${i}`}
+                          className="font-mono text-[12px]"
+                        >
                           {f}
                         </div>
                       ))}
                     </div>
                   )}
 
-                  <pre className="m-0 max-h-[240px] overflow-auto rounded-[8px] border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+                  <pre className="m-0 max-h-[240px] overflow-auto rounded-[8px] border border-border-subtle bg-surface p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-foreground">
                     {shareRes.sanitizedMarkdown}
                   </pre>
                 </div>
@@ -572,13 +635,13 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
             <Tab.TabsPanel value="pull" className="flex flex-col gap-3.5">
               {peerKbs.length === 0 ? (
                 <div
-                  className={`px-3.5 py-3 text-xs text-muted-foreground ${Q.CLS.box}`}
+                  className={`px-3.5 py-3 text-[12px] text-muted-foreground ${Q.CLS.box}`}
                 >
                   当前工作空间暂无其他知识库可供拉取 Pattern。
                 </div>
               ) : (
                 <>
-                  <div className="grid min-w-0 grid-cols-1 gap-3 [&>*]:min-w-0 md:grid-cols-2">
+                  <div className="grid min-w-0 grid-cols-2 gap-3 [&>*]:min-w-0">
                     <Field name="pullSourceKb">
                       <FieldLabel>源知识库</FieldLabel>
                       {Q.filterSelect(
@@ -589,14 +652,14 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                         },
                         sourceKbOpts,
                         "选择拉取来源知识库",
-                        "",
+                        "h-9 w-full",
                         busy,
                       )}
                     </Field>
                     <Field name="pullPrefix">
                       <FieldLabel>路径前缀（默认 patterns/）</FieldLabel>
                       <Input
-                        className="font-mono text-xs"
+                        className="h-9 font-mono text-[12px]"
                         value={prefix}
                         disabled={busy}
                         onValueChange={(v) => {
@@ -608,7 +671,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                     </Field>
                   </div>
 
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+                  <label className="flex cursor-pointer items-center gap-2 text-[12px] text-text-secondary">
                     <Checkbox
                       checked={overwrite}
                       disabled={busy}
@@ -624,7 +687,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                     {p.canPreviewPull ? (
                       <Button
                         type="button"
-                        variant="outline"
+                        variant="default"
                         size="sm"
                         disabled={!sourceKbId || busy}
                         onClick={runPullPreview}
@@ -641,7 +704,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                         {busyId === "pull-dry" ? "预览中..." : "预览变更"}
                       </Button>
                     ) : (
-                      <span className="text-xs text-muted-foreground">
+                      <span className="text-[12px] text-muted-foreground">
                         需具备 kb:update 权限方可在 Web 预览拉取结果
                       </span>
                     )}
@@ -651,7 +714,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
 
                   {pullRes && (
                     <div
-                      className={`flex flex-col gap-3 p-3.5 text-xs ${Q.CLS.box}`}
+                      className={`flex flex-col gap-3 p-3.5 text-[12px] ${Q.CLS.box}`}
                     >
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge variant="accent">预览变更</Badge>
@@ -673,7 +736,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                           {pullRes.pulled.map((pg) => (
                             <span
                               key={pg}
-                              className="rounded-[6px] border border-border-subtle bg-surface px-2 py-0.5 font-mono text-xs text-text-secondary"
+                              className="rounded-[6px] border border-border-subtle bg-surface px-2 py-0.5 font-mono text-[12px] text-text-secondary"
                             >
                               {pg}
                             </span>
@@ -691,10 +754,10 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                               key={s.page}
                               className="flex items-center justify-between gap-2"
                             >
-                              <code className="font-mono text-xs text-foreground">
+                              <code className="min-w-0 truncate font-mono text-[12px] text-foreground">
                                 {s.page}
                               </code>
-                              <span className="text-xs text-muted-foreground">
+                              <span className="shrink-0 text-[12px] text-muted-foreground">
                                 {s.reason}
                               </span>
                             </div>
@@ -704,9 +767,11 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
 
                       {pullRes.blocked.length > 0 && (
                         <div className="flex flex-col gap-1 rounded-[10px] border border-err-border bg-err-bg/85 px-3 py-2 text-err">
-                          <div className="font-medium">DLP 拦截文档</div>
+                          <div className="font-medium tabular-nums">
+                            DLP 拦截文档 ({pullRes.blocked.length})
+                          </div>
                           {pullRes.blocked.map((b) => (
-                            <div key={b.page} className="text-xs">
+                            <div key={b.page} className="text-[12px]">
                               <code className="font-mono font-semibold">
                                 {b.page}
                               </code>

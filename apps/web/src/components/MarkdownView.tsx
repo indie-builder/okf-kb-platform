@@ -327,7 +327,7 @@ export function MarkdownView({
             ? `${info.name} · ${info.detail}`
             : info.name;
           const style =
-            "mx-0.5 inline-flex items-center rounded-[4px] bg-accent px-1 py-px align-super text-[11px] font-semibold leading-none tabular-nums text-accent-foreground ring-1 ring-inset ring-accent-border transition-[background-color,color] duration-[140ms] ease-[var(--ease-out)] hover:bg-accent-border/45";
+            "mx-0.5 inline-flex items-center rounded-[4px] bg-accent px-1 py-px align-super text-[12px] font-semibold leading-none tabular-nums text-accent-foreground ring-1 ring-inset ring-accent-border transition-[background-color,color] duration-[140ms] ease-[var(--ease-out)] hover:bg-accent-border/45";
           if (info.sourceId && onOpenSource)
             return (
               <button

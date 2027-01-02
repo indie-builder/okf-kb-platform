@@ -99,7 +99,6 @@ export interface EvalsViewProps {
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
-type MobilePane = "list" | "detail";
 type TaskMatrixFilter = "all" | "failed" | "rerun";
 
 const OUTCOME_META = {
@@ -430,7 +429,7 @@ function DivergencePill(p: {
     <Badge variant={meta.variant} title={p.rootCause}>
       <span>{meta.label}</span>
       {p.showCode && (
-        <span className="font-mono text-[11px]">{p.rootCause}</span>
+        <span className="font-mono text-[12px]">{p.rootCause}</span>
       )}
     </Badge>
   );
@@ -455,7 +454,7 @@ function RunSuiteRevisionBadges(p: {
           }
           className={cn(
             "border-border-subtle bg-surface-subtle font-mono font-normal text-text-secondary",
-            p.compact ? "px-1.5 py-0 text-[10.5px]" : "text-[11px]",
+            p.compact ? "px-1.5 py-0 text-[12px]" : "text-[12px]",
           )}
         >
           <I.Layers
@@ -472,7 +471,7 @@ function RunSuiteRevisionBadges(p: {
           title={`评测修订版本：${p.evaluatedRevisionSha}`}
           className={cn(
             "border-border-subtle bg-surface-subtle font-mono font-normal tabular-nums text-text-secondary",
-            p.compact ? "px-1.5 py-0 text-[10.5px]" : "text-[11px]",
+            p.compact ? "px-1.5 py-0 text-[12px]" : "text-[12px]",
           )}
         >
           <I.GitCommitHorizontal
@@ -494,10 +493,10 @@ function RoutingLevelMatrix(p: { levels: T.RoutingLevels }) {
       className="flex flex-col gap-2.5 border-t border-border-subtle pt-4"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="m-0 text-[13.5px] font-semibold tracking-normal text-foreground">
+        <h3 className="m-0 text-[13px] font-semibold tracking-normal text-foreground">
           四层路由评分矩阵
         </h3>
-        <span className="text-xs text-muted-foreground">
+        <span className="text-[12px] text-muted-foreground">
           独立统计业务域 / 场景 / 仓库 / 核心链路的精确率、召回率与 F1
         </span>
       </div>
@@ -596,7 +595,7 @@ function RoutingRunDetail(p: {
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle pb-4">
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="m-0 text-[17px] font-semibold tracking-normal text-foreground wrap-anywhere">
+            <h2 className="m-0 text-[18px] font-semibold tracking-normal text-foreground wrap-anywhere">
               {run.name}
             </h2>
             <Badge
@@ -614,7 +613,7 @@ function RoutingRunDetail(p: {
               }
             />
           </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted-foreground tabular-nums">
             <time dateTime={run.createdAt}>
               {new Date(run.createdAt).toLocaleString("zh-CN")}
             </time>
@@ -626,7 +625,7 @@ function RoutingRunDetail(p: {
             {run.id && (
               <span
                 title={run.id}
-                className="font-mono text-[11px] text-muted-foreground"
+                className="font-mono text-[12px] text-muted-foreground"
               >
                 #{middleTruncate(run.id, 24)}
               </span>
@@ -669,7 +668,7 @@ function RoutingRunDetail(p: {
       {previous && (
         <div
           role="status"
-          className="flex flex-wrap items-center gap-2 rounded-[8px] border border-accent-border bg-accent px-3.5 py-2.5 text-xs text-accent-foreground"
+          className="flex flex-wrap items-center gap-2 rounded-[8px] border border-accent-border bg-accent px-3.5 py-2.5 text-[12px] text-accent-foreground"
         >
           <I.GitBranch size={14} className="shrink-0" aria-hidden />
           <span className="tabular-nums">
@@ -682,72 +681,72 @@ function RoutingRunDetail(p: {
 
       <div
         className={cn(
-          "grid grid-cols-2 gap-px overflow-hidden rounded-[10px] bg-border-subtle",
-          hasAbstentions ? "lg:grid-cols-5" : "lg:grid-cols-4",
+          "grid gap-px overflow-hidden rounded-[10px] bg-border-subtle",
+          hasAbstentions ? "grid-cols-5" : "grid-cols-4",
         )}
       >
         <div className="bg-surface-subtle/65 px-4 py-3.5">
-          <div className="text-[11.5px] font-medium text-muted-foreground">
+          <div className="text-[12px] font-medium text-muted-foreground">
             {hasAbstentions ? "正向场景覆盖 / 可用" : "场景覆盖率 / 可用覆盖"}
           </div>
-          <div className="mt-1 font-mono text-[19px] font-semibold tracking-[-0.02em] tabular-nums text-foreground">
+          <div className="mt-1 font-mono text-[18px] font-semibold tracking-[-0.02em] tabular-nums text-foreground">
             {pct(scores.coverage)}
           </div>
-          <div className="mt-0.5 text-[11.5px] tabular-nums text-muted-foreground">
+          <div className="mt-0.5 text-[12px] tabular-nums text-muted-foreground">
             {hasAbstentions ? "正向可用" : "可用"} {pct(scores.readyCoverage)} (
             {scores.ready}/{scores.positive})
           </div>
         </div>
         <div className="bg-surface-subtle/65 px-4 py-3.5">
-          <div className="text-[11.5px] font-medium text-muted-foreground">
+          <div className="text-[12px] font-medium text-muted-foreground">
             场景定位 F1
           </div>
-          <div className="mt-1 font-mono text-[19px] font-semibold tracking-[-0.02em] tabular-nums text-foreground">
+          <div className="mt-1 font-mono text-[18px] font-semibold tracking-[-0.02em] tabular-nums text-foreground">
             {pct(scores.f1)}
           </div>
-          <div className="mt-0.5 text-[11.5px] tabular-nums text-muted-foreground">
+          <div className="mt-0.5 text-[12px] tabular-nums text-muted-foreground">
             P {pct(scores.precision)} · R {pct(scores.recall)}
           </div>
         </div>
         {hasAbstentions && (
           <div className="bg-surface-subtle/65 px-4 py-3.5">
-            <div className="text-[11.5px] font-medium text-muted-foreground">
+            <div className="text-[12px] font-medium text-muted-foreground">
               拒答准确度
             </div>
-            <div className="mt-1 font-mono text-[19px] font-semibold tracking-[-0.02em] tabular-nums text-foreground">
+            <div className="mt-1 font-mono text-[18px] font-semibold tracking-[-0.02em] tabular-nums text-foreground">
               {pct(abstentionRate)}
             </div>
-            <div className="mt-0.5 text-[11.5px] tabular-nums text-muted-foreground">
+            <div className="mt-0.5 text-[12px] tabular-nums text-muted-foreground">
               {abstentionPassed} / {abstentionTotal} 负例正确拒答
             </div>
           </div>
         )}
         <div className="bg-surface-subtle/65 px-4 py-3.5">
-          <div className="text-[11.5px] font-medium text-muted-foreground">
+          <div className="text-[12px] font-medium text-muted-foreground">
             必需事实命中率
           </div>
-          <div className="mt-1 font-mono text-[19px] font-semibold tracking-[-0.02em] tabular-nums text-foreground">
+          <div className="mt-1 font-mono text-[18px] font-semibold tracking-[-0.02em] tabular-nums text-foreground">
             {pct(scores.factCoverage)}
           </div>
-          <div className="mt-0.5 text-[11.5px] tabular-nums text-muted-foreground">
+          <div className="mt-0.5 text-[12px] tabular-nums text-muted-foreground">
             命中 {scores.matchedFacts} / {scores.requiredFacts}
           </div>
         </div>
         <div className="bg-surface-subtle/65 px-4 py-3.5">
-          <div className="text-[11.5px] font-medium text-muted-foreground">
+          <div className="text-[12px] font-medium text-muted-foreground">
             总 Token 消耗
           </div>
-          <div className="mt-1 font-mono text-[19px] font-semibold tracking-[-0.02em] tabular-nums text-foreground">
+          <div className="mt-1 font-mono text-[18px] font-semibold tracking-[-0.02em] tabular-nums text-foreground">
             {formatTokenCount(scores.tokens)}
           </div>
-          <div className="mt-0.5 text-[11.5px] tabular-nums text-muted-foreground">
+          <div className="mt-0.5 text-[12px] tabular-nums text-muted-foreground">
             单次预算 {formatTokenCount(run.maxTokens)}
           </div>
         </div>
       </div>
 
       {(scores.assessed > 0 || scores.paired > 0) && (
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-[10px] bg-surface-subtle/60 px-4 py-2.5 text-xs tabular-nums text-text-secondary">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-[10px] bg-surface-subtle/60 px-4 py-2.5 text-[12px] tabular-nums text-text-secondary">
           <span>
             回答正确率（{scores.assessed} 次判定）：
             <strong className="ml-1 font-semibold text-foreground">
@@ -767,7 +766,7 @@ function RoutingRunDetail(p: {
 
       {scores.levels && <RoutingLevelMatrix levels={scores.levels} />}
 
-      <p className="m-0 text-xs leading-5 text-muted-foreground">
+      <p className="m-0 text-[12px] leading-5 text-muted-foreground">
         {hasAbstentions
           ? "正向覆盖率与定位 F1 仅统计正向用例，负例拒答准确度独立计分，不与未覆盖正向场景混淆；未覆盖和待复核的任务不计入定位精度；无对应真值或实测记录时显示「—」。"
           : "未覆盖和待复核的任务不计入定位精度；无对应真值或实测记录时显示「—」。"}
@@ -775,7 +774,7 @@ function RoutingRunDetail(p: {
 
       <div className="flex flex-col gap-3 border-t border-border-subtle pt-4">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="m-0 text-[13.5px] font-semibold tracking-normal text-foreground">
+          <h3 className="m-0 text-[13px] font-semibold tracking-normal text-foreground">
             用例路由明细（{run.cases.length}）
           </h3>
         </div>
@@ -804,11 +803,11 @@ function RoutingRunDetail(p: {
             return (
               <article
                 key={`${idx}-${c.query}`}
-                className="flex flex-col gap-2.5 px-1 py-4 text-[13px] transition-[background-color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-subtle/50"
+                className="flex flex-col gap-2.5 px-1 py-4 text-[13px] transition-[background-color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle/50"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="flex min-w-0 flex-1 items-baseline gap-2">
-                    <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                    <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                       #{idx + 1}
                     </span>
                     <strong className="min-w-0 flex-1 font-semibold text-foreground wrap-anywhere">
@@ -816,13 +815,13 @@ function RoutingRunDetail(p: {
                     </strong>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                    <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                       {formatTokenCount(c.tokens)} tok
                     </span>
                     {c.strictLevels && (
                       <Badge
                         variant="outline"
-                        className="border-border-subtle bg-surface-subtle text-[11px] font-normal text-text-secondary"
+                        className="border-border-subtle bg-surface-subtle text-[12px] font-normal text-text-secondary"
                       >
                         严格 4 层匹配
                       </Badge>
@@ -844,7 +843,7 @@ function RoutingRunDetail(p: {
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 gap-2 rounded-[8px] bg-surface-subtle/65 px-3.5 py-2.5 text-xs md:grid-cols-2">
+                <div className="grid grid-cols-2 gap-2 rounded-[8px] bg-surface-subtle/65 px-3.5 py-2.5 text-[12px]">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-medium text-text-secondary">
                       预期场景：
@@ -894,7 +893,7 @@ function RoutingRunDetail(p: {
                 </div>
 
                 {extraLevels.length > 0 && (
-                  <div className="flex flex-col gap-1 rounded-[8px] bg-surface-subtle/50 px-3.5 py-2 text-xs">
+                  <div className="flex flex-col gap-1 rounded-[8px] bg-surface-subtle/50 px-3.5 py-2 text-[12px]">
                     {extraLevels.map(([label, exp, act]) => (
                       <div
                         key={label}
@@ -915,7 +914,7 @@ function RoutingRunDetail(p: {
                 )}
 
                 {(c.missing.length > 0 || c.unavailable.length > 0) && (
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-warn wrap-anywhere">
+                  <div className="flex flex-wrap items-center gap-2 text-[12px] text-warn wrap-anywhere">
                     {c.missing.length > 0 && (
                       <span>缺失场景：{c.missing.join("、")}</span>
                     )}
@@ -926,7 +925,7 @@ function RoutingRunDetail(p: {
                 )}
 
                 {(c.missingPages.length > 0 || c.missingFacts.length > 0) && (
-                  <p className="m-0 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-1.5 text-xs text-warn wrap-anywhere">
+                  <p className="m-0 rounded-[8px] border border-warn-border bg-warn-bg px-3 py-1.5 text-[12px] text-warn wrap-anywhere">
                     未命中依据：
                     {[...c.missingPages, ...c.missingFacts].join("、")}
                   </p>
@@ -982,7 +981,7 @@ function RoutingRunDetail(p: {
                       </span>
                     </CollapsibleTrigger>
                     <CollapsiblePanel>
-                      <div className="space-y-1.5 text-xs text-text-secondary wrap-anywhere">
+                      <div className="space-y-1.5 text-[12px] text-text-secondary wrap-anywhere">
                         {c.retrievedPages.map((path) => (
                           <div
                             key={path}
@@ -1025,7 +1024,7 @@ function RoutingRunDetail(p: {
                 )}
 
                 {c.observation && (
-                  <p className="m-0 text-xs text-muted-foreground wrap-anywhere">
+                  <p className="m-0 text-[12px] text-muted-foreground wrap-anywhere">
                     人工判定：{c.observation.reference} · 无知识库{" "}
                     {yesNoLabel(c.observation.baseline)} · 接入后{" "}
                     {yesNoLabel(c.observation.assisted)} · 回答{" "}
@@ -1080,7 +1079,7 @@ function BenchmarkArmTraceCard(p: {
               type="button"
               variant="link"
               size="xs"
-              className="h-auto p-0 text-[11px]"
+              className="h-auto p-0 text-[12px]"
               title={path}
               onClick={() =>
                 isScenario ? p.onOpenScenario(path) : p.onOpenWiki(path)
@@ -1098,7 +1097,7 @@ function BenchmarkArmTraceCard(p: {
   return (
     <div className="flex min-w-0 flex-col gap-3.5 rounded-[10px] border border-border-subtle bg-surface p-4">
       <div className="flex flex-wrap items-center gap-2 border-b border-border-subtle pb-3">
-        <span className="text-[13.5px] font-semibold tracking-normal text-foreground">
+        <span className="text-[13px] font-semibold tracking-normal text-foreground">
           {ARM_LABELS[armResult.arm]}
         </span>
         <Badge variant={armResult.passed ? "success" : "destructive"}>
@@ -1109,7 +1108,7 @@ function BenchmarkArmTraceCard(p: {
             {parentArmResult.passed ? "通过 → 未通过" : "未通过 → 通过"}
           </Badge>
         )}
-        <span className="inline-flex items-center gap-1 rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-foreground">
+        <span className="inline-flex items-center gap-1 rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-[12px] font-semibold tabular-nums text-foreground">
           <span>综合 {armResult.dimensions.overall}</span>
           {overallDelta !== undefined && overallDelta !== 0 && (
             <span className={deltaTone(overallDelta)}>
@@ -1117,7 +1116,7 @@ function BenchmarkArmTraceCard(p: {
             </span>
           )}
         </span>
-        <div className="ml-auto flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums text-muted-foreground">
+        <div className="ml-auto flex flex-wrap items-center gap-2 font-mono text-[12px] tabular-nums text-muted-foreground">
           <span>功能 {armResult.dimensions.functional}</span>
           <span>实现 {armResult.dimensions.implementation}</span>
           <span>兼容安全 {armResult.dimensions.compatibilitySafety}</span>
@@ -1130,7 +1129,7 @@ function BenchmarkArmTraceCard(p: {
 
       <div
         aria-label={`${ARM_LABELS[armResult.arm]} 7 阶段概览`}
-        className="grid grid-cols-7 gap-1.5 max-[640px]:grid-cols-4"
+        className="grid grid-cols-7 gap-1.5"
       >
         {BENCHMARK_STAGES.map((stage, i) => {
           const st = stageStatus.get(stage);
@@ -1138,7 +1137,7 @@ function BenchmarkArmTraceCard(p: {
             <div
               key={stage}
               className={cn(
-                "relative flex flex-col items-center justify-center gap-0.5 rounded-[7px] px-1.5 py-2 text-center text-[11px] leading-tight",
+                "relative flex flex-col items-center justify-center gap-0.5 rounded-[7px] px-1.5 py-2 text-center text-[12px] leading-tight",
                 st === "divergence"
                   ? "bg-warn-bg font-semibold text-warn shadow-[inset_0_0_0_1.5px_var(--warn-dot)]"
                   : st === "fail"
@@ -1148,7 +1147,7 @@ function BenchmarkArmTraceCard(p: {
                       : "bg-surface-subtle text-muted-foreground",
               )}
             >
-              <span className="inline-flex items-center gap-1 font-mono text-[10px] tabular-nums">
+              <span className="inline-flex items-center gap-1 font-mono text-[12px] tabular-nums">
                 <span
                   aria-hidden
                   className={cn(
@@ -1175,7 +1174,7 @@ function BenchmarkArmTraceCard(p: {
       {fd && (
         <div
           className={cn(
-            "flex flex-col gap-2 rounded-[8px] px-3.5 py-3 text-xs",
+            "flex flex-col gap-2 rounded-[8px] px-3.5 py-3 text-[12px]",
             DIVERGENCE_META[fd.rootCause].variant === "destructive"
               ? "bg-err-bg/60 shadow-[inset_3px_0_0_var(--err-dot)]"
               : "bg-warn-bg/65 shadow-[inset_3px_0_0_var(--warn-dot)]",
@@ -1201,7 +1200,7 @@ function BenchmarkArmTraceCard(p: {
           <p className="m-0 leading-5 text-foreground wrap-anywhere">
             {fd.explanation}
           </p>
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-text-secondary">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-text-secondary">
             <span>建议：{DIVERGENCE_META[fd.rootCause].hint}</span>
             <div className="flex flex-wrap items-center gap-1.5">
               {p.primaryScenario && (
@@ -1240,7 +1239,7 @@ function BenchmarkArmTraceCard(p: {
             <li
               key={`${ev.stepIndex}-${ev.stage}`}
               className={cn(
-                "relative rounded-[8px] px-3.5 py-2.5 text-xs",
+                "relative rounded-[8px] px-3.5 py-2.5 text-[12px]",
                 isDivergence
                   ? "bg-warn-bg/60 shadow-[inset_0_0_0_1px_var(--warn-border)]"
                   : ev.ok
@@ -1259,7 +1258,7 @@ function BenchmarkArmTraceCard(p: {
                 )}
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
+                <span className="font-mono text-[12px] font-medium tabular-nums text-muted-foreground">
                   #{ev.stepIndex + 1}
                 </span>
                 <Badge variant={ev.ok ? "outline" : "destructive"}>
@@ -1269,7 +1268,7 @@ function BenchmarkArmTraceCard(p: {
                   <DivergencePill rootCause={fd.rootCause} />
                 )}
                 {ev.tokens !== undefined && (
-                  <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
+                  <span className="ml-auto font-mono text-[12px] tabular-nums text-muted-foreground">
                     {formatTokenCount(ev.tokens)} tok
                   </span>
                 )}
@@ -1278,7 +1277,7 @@ function BenchmarkArmTraceCard(p: {
                 {ev.summary}
               </p>
               {(ev.expected || ev.actual) && (
-                <div className="mt-2 grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-2">
+                <div className="mt-2 grid grid-cols-2 gap-2 text-[12px]">
                   {ev.expected && (
                     <div className="rounded-[7px] border border-border-subtle bg-surface px-2.5 py-1.5 text-text-secondary wrap-anywhere">
                       <div>
@@ -1501,7 +1500,7 @@ function BenchmarkDetailSection(p: {
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle pb-4">
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="m-0 text-[17px] font-semibold tracking-normal text-foreground wrap-anywhere">
+            <h2 className="m-0 text-[18px] font-semibold tracking-normal text-foreground wrap-anywhere">
               {run.name}
             </h2>
             <Badge variant="outline">
@@ -1509,7 +1508,7 @@ function BenchmarkDetailSection(p: {
             </Badge>
             {run.parentRunId && <Badge variant="accent">复跑记录</Badge>}
           </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] tabular-nums text-muted-foreground">
             <time dateTime={run.createdAt}>
               {new Date(run.createdAt).toLocaleString("zh-CN")}
             </time>
@@ -1583,7 +1582,7 @@ function BenchmarkDetailSection(p: {
       </div>
 
       {run.parentRunId && (
-        <div className="flex flex-col gap-2 rounded-[10px] bg-accent/55 px-4 py-3 text-xs shadow-[inset_2px_0_0_var(--brand-blue)]">
+        <div className="flex flex-col gap-2 rounded-[10px] bg-accent/55 px-4 py-3 text-[12px] shadow-[inset_2px_0_0_var(--brand-blue)]">
           <div className="flex flex-wrap items-center gap-2">
             <I.GitBranch
               size={14}
@@ -1597,7 +1596,7 @@ function BenchmarkDetailSection(p: {
               type="button"
               variant="link"
               size="xs"
-              className="h-auto p-0 font-mono text-xs"
+              className="h-auto p-0 font-mono text-[12px]"
               disabled={p.busy}
               title={run.parentRunId}
               onClick={() => {
@@ -1661,7 +1660,7 @@ function BenchmarkDetailSection(p: {
           {p.parentError && (
             <div
               role="alert"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-warn-border bg-warn-bg px-3 py-1.5 text-xs text-warn"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-warn-border bg-warn-bg px-3 py-1.5 text-[12px] text-warn"
             >
               <span className="min-w-0 flex-1 wrap-anywhere">
                 {matchedParent
@@ -1708,24 +1707,24 @@ function BenchmarkDetailSection(p: {
           className="flex flex-col gap-3.5 rounded-[10px] border border-border-subtle bg-surface-subtle/60 p-4"
         >
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 className="m-0 text-[13.5px] font-semibold tracking-normal text-foreground">
+            <h3 className="m-0 text-[13px] font-semibold tracking-normal text-foreground">
               复跑受影响任务（基于 {run.name}）
             </h3>
-            <span className="text-xs text-muted-foreground">
+            <span className="text-[12px] text-muted-foreground">
               沿用父运行的对照组与版本配置（{run.datasetVersion} /{" "}
               {run.sutVersion}），仅重跑命中筛选或受知识变更影响的任务
             </span>
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-text-secondary">
+            <span className="text-[12px] font-medium text-text-secondary">
               按首次分叉根因筛选
             </span>
             <div className="flex flex-wrap gap-3">
               {FIRST_DIVERGENCE_KINDS.map((kind) => (
                 <label
                   key={kind}
-                  className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-foreground"
+                  className="inline-flex cursor-pointer select-none items-center gap-1.5 text-[12px] text-foreground"
                 >
                   <Checkbox
                     aria-label={`根因筛选 ${DIVERGENCE_META[kind].label}`}
@@ -1734,7 +1733,7 @@ function BenchmarkDetailSection(p: {
                     onCheckedChange={(v) => toggleRootCause(kind, Boolean(v))}
                   />
                   <span>{DIVERGENCE_META[kind].label}</span>
-                  <span className="font-mono text-[11px] text-muted-foreground">
+                  <span className="font-mono text-[12px] text-muted-foreground">
                     ({kind})
                   </span>
                   <span className="font-mono tabular-nums text-muted-foreground">
@@ -1747,7 +1746,7 @@ function BenchmarkDetailSection(p: {
 
           <div className="flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-medium text-text-secondary">
+              <span className="text-[12px] font-medium text-text-secondary">
                 按指定任务筛选（选填）
               </span>
               {failedTasks.length > 0 && (
@@ -1781,7 +1780,7 @@ function BenchmarkDetailSection(p: {
                 return (
                   <label
                     key={task.taskId}
-                    className="flex cursor-pointer flex-wrap items-center gap-2 px-3 py-2 text-xs transition-[background-color] duration-[160ms] ease-[var(--ease-out)] hover:bg-surface-hover"
+                    className="flex cursor-pointer flex-wrap items-center gap-2 px-3 py-2 text-[12px] transition-[background-color] duration-[160ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover"
                   >
                     <Checkbox
                       aria-label={`选择复跑任务 ${task.taskId}`}
@@ -1791,7 +1790,7 @@ function BenchmarkDetailSection(p: {
                         toggleTaskId(task.taskId, Boolean(v))
                       }
                     />
-                    <span className="font-mono text-[11px] text-muted-foreground">
+                    <span className="font-mono text-[12px] text-muted-foreground">
                       {task.taskId}
                     </span>
                     <span className="font-medium text-foreground">
@@ -1822,14 +1821,14 @@ function BenchmarkDetailSection(p: {
           {rerunError && (
             <p
               role="alert"
-              className="m-0 rounded-[8px] border border-err-border bg-err-bg px-3 py-2 text-xs text-err"
+              className="m-0 rounded-[8px] border border-err-border bg-err-bg px-3 py-2 text-[12px] text-err"
             >
               {rerunError}
             </p>
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-xs">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-[12px]">
               {hasExplicitRerunFilter ? (
                 <Badge variant="accent" className="tabular-nums">
                   预计复跑 {previewAffectedCount} / {run.totalTasks}{" "}
@@ -1876,10 +1875,10 @@ function BenchmarkDetailSection(p: {
         className="flex flex-col gap-2.5 border-t border-border-subtle pt-4"
       >
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h3 className="m-0 text-[13.5px] font-semibold tracking-normal text-foreground">
+          <h3 className="m-0 text-[13px] font-semibold tracking-normal text-foreground">
             三臂对照总览
           </h3>
-          <span className="text-xs text-muted-foreground">
+          <span className="text-[12px] text-muted-foreground">
             对比无知识库 / RAG / 场景知识库在四项质量维度、通过率与 Token
             成本上的差异
           </span>
@@ -1912,7 +1911,7 @@ function BenchmarkDetailSection(p: {
                       key={summary.arm}
                       className={
                         summary.arm === "scenario-kb"
-                          ? "bg-accent/60 hover:bg-accent"
+                          ? "bg-accent/60 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent"
                           : ""
                       }
                     >
@@ -1944,7 +1943,7 @@ function BenchmarkDetailSection(p: {
                         {passRateDelta !== undefined && (
                           <div
                             className={cn(
-                              "mt-0.5 inline-flex rounded-[4px] px-1.5 py-0.5 text-[11px] font-medium",
+                              "mt-0.5 inline-flex rounded-[4px] px-1.5 py-0.5 text-[12px] font-medium",
                               passRateDelta > 0
                                 ? "bg-ok-bg text-ok"
                                 : passRateDelta < 0
@@ -1975,7 +1974,7 @@ function BenchmarkDetailSection(p: {
                         {overallDelta !== undefined && (
                           <div
                             className={cn(
-                              "mt-0.5 inline-flex rounded-[4px] px-1.5 py-0.5 text-[11px] font-medium",
+                              "mt-0.5 inline-flex rounded-[4px] px-1.5 py-0.5 text-[12px] font-medium",
                               overallDelta > 0
                                 ? "bg-ok-bg text-ok"
                                 : overallDelta < 0
@@ -1987,7 +1986,7 @@ function BenchmarkDetailSection(p: {
                           </div>
                         )}
                       </TableCell>
-                      <TableCell className="pr-4 text-right font-mono text-xs tabular-nums text-muted-foreground">
+                      <TableCell className="pr-4 text-right font-mono text-[12px] tabular-nums text-muted-foreground">
                         {formatTokenCount(summary.totalTokens)} /{" "}
                         {formatMs(summary.avgLatencyMs)}
                       </TableCell>
@@ -2006,10 +2005,10 @@ function BenchmarkDetailSection(p: {
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="m-0 text-[13.5px] font-semibold tracking-normal text-foreground">
+            <h3 className="m-0 text-[13px] font-semibold tracking-normal text-foreground">
               任务对照矩阵（{filteredTasks.length} / {run.tasks.length}）
             </h3>
-            <span className="text-xs text-muted-foreground">
+            <span className="text-[12px] text-muted-foreground">
               点击任务或指定对照组查看 7 阶段轨迹与首次分叉归因
             </span>
           </div>
@@ -2044,7 +2043,7 @@ function BenchmarkDetailSection(p: {
           </div>
         </div>
 
-        <div className="hidden overflow-x-auto overscroll-x-contain rounded-[10px] border border-border-subtle bg-surface lg:block">
+        <div className="overflow-x-auto overscroll-x-contain rounded-[10px] border border-border-subtle bg-surface">
           <table className="w-full min-w-[760px] border-collapse text-[13px]">
             <thead>
               <tr className="border-b border-border-subtle bg-surface-subtle/70">
@@ -2079,7 +2078,9 @@ function BenchmarkDetailSection(p: {
                     key={task.taskId}
                     className={cn(
                       "group transition-[background-color] duration-[160ms] ease-[var(--ease-out)]",
-                      isSelected ? "bg-accent/65" : "hover:bg-surface-subtle",
+                      isSelected
+                        ? "bg-accent/65"
+                        : "[@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-subtle",
                     )}
                   >
                     <td
@@ -2087,7 +2088,7 @@ function BenchmarkDetailSection(p: {
                         "sticky left-0 z-10 min-w-[240px] max-w-[300px] border-r border-border-subtle px-2.5 py-2 align-top transition-[background-color,box-shadow] duration-[160ms] ease-[var(--ease-out)]",
                         isSelected
                           ? "bg-accent shadow-[inset_2px_0_0_var(--brand-blue)]"
-                          : "bg-surface group-hover:bg-surface-subtle",
+                          : "bg-surface [@media(hover:hover)_and_(pointer:fine)]:group-hover:bg-surface-subtle",
                       )}
                     >
                       <Button
@@ -2098,7 +2099,7 @@ function BenchmarkDetailSection(p: {
                         className="flex h-auto w-full flex-col items-start gap-1 whitespace-normal rounded-[6px] px-2 py-1.5 text-left font-normal active:scale-100"
                       >
                         <div className="flex w-full flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-[11px] text-muted-foreground">
+                          <span className="font-mono text-[12px] text-muted-foreground">
                             {task.taskId}
                           </span>
                           {run.parentRunId && (
@@ -2120,7 +2121,7 @@ function BenchmarkDetailSection(p: {
                           {task.title}
                         </span>
                         <span
-                          className="line-clamp-1 text-xs text-muted-foreground"
+                          className="line-clamp-1 text-[12px] text-muted-foreground"
                           title={task.query}
                         >
                           {task.query}
@@ -2134,7 +2135,7 @@ function BenchmarkDetailSection(p: {
                         return (
                           <td
                             key={arm}
-                            className="px-3 py-2.5 align-middle text-xs text-muted-foreground"
+                            className="px-3 py-2.5 align-middle text-[12px] text-muted-foreground"
                           >
                             —
                           </td>
@@ -2162,14 +2163,14 @@ function BenchmarkDetailSection(p: {
                             className={cn(
                               "flex h-auto w-full flex-col items-start gap-1 whitespace-normal rounded-[6px] border px-2.5 py-2 text-left font-normal active:scale-100 motion-reduce:transition-none",
                               cellSelected
-                                ? "border-accent-border bg-accent text-foreground shadow-[inset_0_0_0_1.5px_var(--brand-blue)] hover:bg-accent"
-                                : "border-transparent hover:border-border-subtle hover:bg-surface",
+                                ? "border-accent-border bg-accent text-foreground shadow-[inset_0_0_0_1.5px_var(--brand-blue)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent"
+                                : "border-transparent [@media(hover:hover)_and_(pointer:fine)]:hover:border-border-subtle [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface",
                             )}
                           >
                             <div className="flex w-full items-center justify-between gap-1.5 tabular-nums">
                               <span
                                 className={cn(
-                                  "font-mono text-xs font-semibold",
+                                  "font-mono text-[12px] font-semibold",
                                   armRes.passed ? "text-ok" : "text-err",
                                 )}
                               >
@@ -2178,7 +2179,7 @@ function BenchmarkDetailSection(p: {
                               </span>
                               {scoreDiff !== undefined && scoreDiff !== 0 && (
                                 <span
-                                  className={`font-mono text-[11px] ${deltaTone(scoreDiff)}`}
+                                  className={`font-mono text-[12px] ${deltaTone(scoreDiff)}`}
                                 >
                                   {formatScoreDelta(scoreDiff)}
                                 </span>
@@ -2187,7 +2188,7 @@ function BenchmarkDetailSection(p: {
                                 <Badge variant="success">修复</Badge>
                               )}
                             </div>
-                            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                            <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                               {formatTokenCount(armRes.tokens)} tok ·{" "}
                               {formatMs(armRes.latencyMs)}
                             </span>
@@ -2226,120 +2227,12 @@ function BenchmarkDetailSection(p: {
             </tbody>
           </table>
         </div>
-
-        <div className="flex flex-col gap-2.5 lg:hidden">
-          {filteredTasks.map((task) => {
-            const isSelected = p.selectedTaskId === task.taskId;
-            const parentTask = matchedParent?.tasks.find(
-              (pt) => pt.taskId === task.taskId,
-            );
-            return (
-              <div
-                key={task.taskId}
-                className={cn(
-                  "flex flex-col gap-2.5 rounded-[10px] border p-3.5",
-                  isSelected
-                    ? "border-accent-border/75 bg-accent/55 shadow-[inset_2px_0_0_var(--brand-blue)]"
-                    : "border-border-subtle bg-surface-subtle/40",
-                )}
-              >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    onClick={() => p.onSelectTask(task.taskId)}
-                    className="flex h-auto min-w-0 flex-1 flex-col items-start gap-1 whitespace-normal p-0 text-left font-normal hover:bg-transparent active:scale-100"
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        {task.taskId}
-                      </span>
-                      {run.parentRunId && (
-                        <Badge
-                          variant={
-                            task.reusedFromParent ? "secondary" : "accent"
-                          }
-                        >
-                          {task.reusedFromParent ? "沿用父运行" : "本次复跑"}
-                        </Badge>
-                      )}
-                    </div>
-                    <span className="text-[13.5px] font-semibold text-foreground wrap-anywhere">
-                      {task.title}
-                    </span>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={isSelected ? "secondary" : "outline"}
-                    onClick={() => p.onSelectTask(task.taskId)}
-                  >
-                    {isSelected ? "当前检查" : "检查轨迹"}
-                  </Button>
-                </div>
-                <p className="m-0 text-xs text-muted-foreground wrap-anywhere">
-                  {task.query}
-                </p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  {task.arms.map((armRes) => {
-                    const prevArm = parentTask?.arms.find(
-                      (a) => a.arm === armRes.arm,
-                    );
-                    const improved = Boolean(
-                      armRes.passed && prevArm && !prevArm.passed,
-                    );
-                    const cellSelected =
-                      isSelected && p.selectedArm === armRes.arm;
-                    return (
-                      <Button
-                        key={armRes.arm}
-                        type="button"
-                        variant="outline"
-                        aria-label={`查看 ${task.title} ${ARM_LABELS[armRes.arm]} 轨迹`}
-                        onClick={() => p.onSelectTask(task.taskId, armRes.arm)}
-                        className={cn(
-                          "flex h-auto w-full flex-col items-start gap-1 whitespace-normal rounded-[6px] px-2.5 py-2 text-left font-normal active:scale-100",
-                          cellSelected &&
-                            "border-accent-border bg-accent text-foreground shadow-[inset_0_0_0_1.5px_var(--brand-blue)] hover:bg-accent",
-                        )}
-                      >
-                        <div className="flex w-full items-center justify-between gap-1 text-xs">
-                          <span className="font-medium text-foreground">
-                            {ARM_LABELS[armRes.arm]}
-                          </span>
-                          <span
-                            className={cn(
-                              "font-mono font-semibold tabular-nums",
-                              armRes.passed ? "text-ok" : "text-err",
-                            )}
-                          >
-                            {armRes.passed ? "✓" : "✗"}{" "}
-                            {armRes.dimensions.overall}
-                          </span>
-                        </div>
-                        <div className="flex w-full flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
-                          <span>{formatTokenCount(armRes.tokens)} tok</span>
-                          {improved && <Badge variant="success">修复</Badge>}
-                        </div>
-                        {armRes.firstDivergence && (
-                          <DivergencePill
-                            rootCause={armRes.firstDivergence.rootCause}
-                          />
-                        )}
-                      </Button>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-        </div>
       </section>
 
       {p.selectedTaskId && !activeTask ? (
         <div
           role="status"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-warn-border bg-warn-bg px-4 py-3 text-xs text-warn"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-warn-border bg-warn-bg px-4 py-3 text-[12px] text-warn"
         >
           <span>
             当前基准运行中未找到任务「{middleTruncate(p.selectedTaskId, 32)}」。
@@ -2374,7 +2267,7 @@ function BenchmarkDetailSection(p: {
             <div className="flex min-w-0 flex-1 flex-col gap-1">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="accent">7 阶段轨迹对照</Badge>
-                <span className="font-mono text-xs text-muted-foreground">
+                <span className="font-mono text-[12px] text-muted-foreground">
                   {activeTask.taskId}
                 </span>
                 <h3 className="m-0 text-[15px] font-semibold tracking-normal text-foreground wrap-anywhere">
@@ -2390,7 +2283,7 @@ function BenchmarkDetailSection(p: {
                   </Badge>
                 )}
               </div>
-              <p className="m-0 text-xs text-text-secondary wrap-anywhere">
+              <p className="m-0 text-[12px] text-text-secondary wrap-anywhere">
                 {activeTask.query}
               </p>
             </div>
@@ -2408,7 +2301,7 @@ function BenchmarkDetailSection(p: {
 
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs font-medium text-muted-foreground">
+              <span className="text-[12px] font-medium text-muted-foreground">
                 对照臂视图：
               </span>
               <Button
@@ -2435,7 +2328,7 @@ function BenchmarkDetailSection(p: {
             {(activeTaskLinks.scenarios.length > 0 ||
               activeTaskLinks.docs.length > 0) && (
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-xs font-medium text-muted-foreground">
+                <span className="text-[12px] font-medium text-muted-foreground">
                   闭环修复入口：
                 </span>
                 {activeTaskLinks.scenarios.map((path) => (
@@ -2476,8 +2369,8 @@ function BenchmarkDetailSection(p: {
 
           <div
             className={cn(
-              "grid grid-cols-1 gap-3",
-              visibleInspectorArms.length >= 2 && "xl:grid-cols-2",
+              "grid gap-3",
+              visibleInspectorArms.length >= 2 ? "grid-cols-2" : "grid-cols-1",
             )}
           >
             {visibleInspectorArms.map((armRes) => (
@@ -2498,7 +2391,7 @@ function BenchmarkDetailSection(p: {
         </section>
       ) : (
         run.tasks.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-surface-subtle/60 px-4 py-3 text-xs text-text-secondary">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-surface-subtle/60 px-4 py-3 text-[12px] text-text-secondary">
             <span>
               点击上方任务矩阵中的任意任务或对照组，展开 7
               阶段执行轨迹、首次分叉归因与闭环修复入口。
@@ -2537,7 +2430,7 @@ function BenchmarkSummaryOnlySection(p: {
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle pb-4">
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="m-0 text-[17px] font-semibold tracking-normal text-foreground wrap-anywhere">
+            <h2 className="m-0 text-[18px] font-semibold tracking-normal text-foreground wrap-anywhere">
               {summary.name}
             </h2>
             <Badge variant="outline">
@@ -2549,7 +2442,7 @@ function BenchmarkSummaryOnlySection(p: {
               <span>仅摘要</span>
             </Badge>
           </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] tabular-nums text-muted-foreground">
             <time dateTime={summary.createdAt}>
               {new Date(summary.createdAt).toLocaleString("zh-CN")}
             </time>
@@ -2598,7 +2491,7 @@ function BenchmarkSummaryOnlySection(p: {
       </div>
 
       {summary.parentRunId && (
-        <div className="flex flex-wrap items-center gap-2 rounded-[8px] border border-accent-border bg-accent px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2 rounded-[8px] border border-accent-border bg-accent px-4 py-2.5 text-[12px]">
           <I.GitBranch
             size={14}
             className="shrink-0 text-accent-foreground"
@@ -2612,7 +2505,7 @@ function BenchmarkSummaryOnlySection(p: {
               type="button"
               variant="link"
               size="xs"
-              className="h-auto p-0 font-mono text-xs"
+              className="h-auto p-0 font-mono text-[12px]"
               title={summary.parentRunId}
               onClick={p.onSelectParent}
             >
@@ -2645,7 +2538,7 @@ function BenchmarkSummaryOnlySection(p: {
           <div className="font-semibold text-foreground">
             受保护评测套件 · 只读汇总视图
           </div>
-          <p className="m-0 mt-0.5 text-xs leading-5 text-muted-foreground">
+          <p className="m-0 mt-0.5 text-[12px] leading-5 text-muted-foreground">
             该评测关联受保护的评测套件，仅具写入权限的维护者可查看原始任务真值与完整轨迹
           </p>
         </div>
@@ -2656,16 +2549,16 @@ function BenchmarkSummaryOnlySection(p: {
         className="flex flex-col gap-3 border-t border-border-subtle pt-4"
       >
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h3 className="m-0 text-[13.5px] font-semibold tracking-normal text-foreground">
+          <h3 className="m-0 text-[13px] font-semibold tracking-normal text-foreground">
             三臂对照汇总
           </h3>
-          <span className="text-xs text-muted-foreground">
+          <span className="text-[12px] text-muted-foreground">
             对比各对照组在综合得分、通过率、四项质量维度与 Token
             成本上的汇总表现
           </span>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+        <div className="grid grid-cols-3 gap-3">
           {summary.armSummaries.map((armSummary) => {
             const divergences = FIRST_DIVERGENCE_KINDS.map(
               (kind) => [kind, armSummary.divergenceCounts[kind] ?? 0] as const,
@@ -2683,10 +2576,10 @@ function BenchmarkSummaryOnlySection(p: {
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex flex-col gap-0.5">
-                    <span className="text-[13.5px] font-semibold text-foreground">
+                    <span className="text-[13px] font-semibold text-foreground">
                       {ARM_LABELS[armSummary.arm]}
                     </span>
-                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                    <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                       通过 {armSummary.passedTasks}/{armSummary.totalTasks} (
                       {pct(armSummary.passRate)})
                       {armSummary.passRateDelta !== undefined && (
@@ -2699,16 +2592,16 @@ function BenchmarkSummaryOnlySection(p: {
                     </span>
                   </div>
                   <div className="text-right tabular-nums">
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-[12px] text-muted-foreground">
                       综合
                     </div>
                     <div className="flex items-baseline justify-end gap-1">
-                      <span className="font-mono text-[22px] font-semibold leading-tight tracking-[-0.02em] text-foreground">
+                      <span className="font-mono text-[18px] font-semibold leading-tight tracking-[-0.02em] text-foreground">
                         {armSummary.avgDimensions.overall}
                       </span>
                       {armSummary.overallDelta !== undefined && (
                         <span
-                          className={`font-mono text-xs font-medium ${deltaTone(armSummary.overallDelta)}`}
+                          className={`font-mono text-[12px] font-medium ${deltaTone(armSummary.overallDelta)}`}
                         >
                           {formatScoreDelta(armSummary.overallDelta)}
                         </span>
@@ -2717,7 +2610,7 @@ function BenchmarkSummaryOnlySection(p: {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border-subtle pt-3 text-xs tabular-nums">
+                <div className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border-subtle pt-3 text-[12px] tabular-nums">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-muted-foreground">功能正确性</span>
                     <span className="font-mono font-medium text-foreground">
@@ -2745,7 +2638,7 @@ function BenchmarkSummaryOnlySection(p: {
                 </div>
 
                 <div className="flex flex-col gap-2 border-t border-border-subtle pt-2.5">
-                  <div className="flex items-center justify-between gap-2 font-mono text-[11.5px] tabular-nums text-muted-foreground">
+                  <div className="flex items-center justify-between gap-2 font-mono text-[12px] tabular-nums text-muted-foreground">
                     <span>
                       Token {formatTokenCount(armSummary.totalTokens)}
                     </span>
@@ -2805,12 +2698,6 @@ export function EvalsView({
   const [routingRetryError, setRoutingRetryError] = useState("");
   const [activeTab, setActiveTab] = useState<EvalTabKey>(
     initialTab ?? "routing",
-  );
-  const [routingMobilePane, setRoutingMobilePane] = useState<MobilePane>(
-    initialTab !== "benchmark" && selectedRunId ? "detail" : "list",
-  );
-  const [benchMobilePane, setBenchMobilePane] = useState<MobilePane>(
-    initialTab === "benchmark" && selectedRunId ? "detail" : "list",
   );
 
   const [evalSuitesPage, setEvalSuitesPage] = useState(1);
@@ -2934,9 +2821,6 @@ export function EvalsView({
     setLocalRoutingRunId(nextTab === "routing" ? selectedRunId : undefined);
     setPreviousRoutingRun(undefined);
     setRoutingReplaying(false);
-    setRoutingMobilePane(
-      nextTab === "routing" && selectedRunId ? "detail" : "list",
-    );
     setLocalKbDeniedScope(null);
     setLocalRoutingDeniedScope(
       isKbPageWriteDenied(config, kb.id) ? kbScope : null,
@@ -2955,9 +2839,6 @@ export function EvalsView({
     );
     setCachedBenchSummary(null);
     setBenchRerunning(false);
-    setBenchMobilePane(
-      nextTab === "benchmark" && selectedRunId ? "detail" : "list",
-    );
   }, [
     kb.id,
     kbScope,
@@ -2984,12 +2865,10 @@ export function EvalsView({
     if (nextTab === "routing") {
       if (runChanged || tabChanged) {
         setLocalRoutingRunId(selectedRunId);
-        if (selectedRunId) setRoutingMobilePane("detail");
       }
     } else {
       if (runChanged || tabChanged) {
         setLocalBenchRunId(selectedRunId);
-        if (selectedRunId) setBenchMobilePane("detail");
       }
       if (taskChanged || tabChanged) setLocalBenchTaskId(selectedTaskId);
       if (armChanged || tabChanged) setLocalBenchArm(normalizeArm(selectedArm));
@@ -4257,7 +4136,6 @@ export function EvalsView({
   const selectRoutingRun = (runId?: string, replace?: boolean) => {
     setLocalRoutingRunId(runId);
     setPreviousRoutingRun(undefined);
-    setRoutingMobilePane(runId ? "detail" : "list");
     onSyncRoute?.({ evalTab: "routing", runId }, replace);
   };
 
@@ -4269,7 +4147,6 @@ export function EvalsView({
     setLocalBenchRunId(runId);
     setLocalBenchTaskId(undefined);
     setLocalBenchArm(undefined);
-    setBenchMobilePane(runId ? "detail" : "list");
     onSyncRoute?.(
       {
         evalTab: "benchmark",
@@ -4469,7 +4346,6 @@ export function EvalsView({
 
     setActiveTab(targetTab);
     if (targetTab === "benchmark") {
-      setBenchMobilePane("detail");
       onSyncRoute?.({
         evalTab: "benchmark",
         runId: benchmarkId,
@@ -4477,7 +4353,6 @@ export function EvalsView({
         arm: undefined,
       });
     } else {
-      setRoutingMobilePane("detail");
       onSyncRoute?.({
         evalTab: "routing",
         runId: routingId,
@@ -4798,10 +4673,13 @@ export function EvalsView({
   const headerCount = effectiveKbDenied
     ? undefined
     : activeTab === "routing"
-      ? canWrite && !routingAccessDeniedEffective && routingHistLoaded
+      ? canWrite &&
+        !routingAccessDeniedEffective &&
+        routingHistLoaded &&
+        routingTotal > 0
         ? routingTotal
         : undefined
-      : benchHistLoaded
+      : benchHistLoaded && benchTotal > 0
         ? benchTotal
         : undefined;
 
@@ -4868,420 +4746,520 @@ export function EvalsView({
     );
   }
 
+  const routingEmptyState = (
+    <PageState
+      icon={<I.Compass size={20} />}
+      title="尚未产生四层路由评测"
+      description="在上方快速评测栏运行冒烟评测或选择已保存评测集。"
+    >
+      {effectiveCanWrite && (
+        <Button
+          type="button"
+          size="sm"
+          disabled={Boolean(suiteActionBusy)}
+          data-agent-confirm="自动生成路由冒烟评测集并立即执行评测"
+          onClick={() => handleQuickGenerate("routing")}
+        >
+          {suiteActionBusy === "generate-routing" ? (
+            <I.Loader2 size={13} className="animate-spin" aria-hidden />
+          ) : (
+            <I.Zap size={13} aria-hidden />
+          )}
+          <span>
+            {suiteActionBusy === "generate-routing"
+              ? "生成并运行路由冒烟中…"
+              : "运行路由冒烟评测"}
+          </span>
+        </Button>
+      )}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={routingHistLoading || routingHistRefreshing}
+        onClick={refreshRoutingHistory}
+      >
+        <I.RefreshCw
+          size={13}
+          className={cn(
+            (routingHistLoading || routingHistRefreshing) && "animate-spin",
+          )}
+          aria-hidden
+        />
+        <span>刷新记录</span>
+      </Button>
+    </PageState>
+  );
+  const benchmarkEmptyState = (
+    <PageState
+      icon={<I.FlaskConical size={20} />}
+      title="尚未产生交付基准对照"
+      description={
+        effectiveCanWrite
+          ? "在上方快速评测栏运行基准评测或选择已保存评测集。"
+          : "当前知识库尚无历史交付基准对照记录。"
+      }
+    >
+      {effectiveCanWrite && (
+        <Button
+          type="button"
+          size="sm"
+          disabled={Boolean(suiteActionBusy)}
+          title="上下文与规划评测 · 确定性仿真"
+          data-agent-confirm="自动生成上下文与规划基准评测集并以确定性仿真模式立即运行"
+          onClick={() => handleQuickGenerate("benchmark")}
+        >
+          {suiteActionBusy === "generate-benchmark" ? (
+            <I.Loader2 size={13} className="animate-spin" aria-hidden />
+          ) : (
+            <I.FlaskConical size={13} aria-hidden />
+          )}
+          <span>
+            {suiteActionBusy === "generate-benchmark"
+              ? "运行基准评测中…"
+              : "运行基准评测"}
+          </span>
+        </Button>
+      )}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={benchHistLoading || benchHistRefreshing}
+        onClick={refreshBenchHistory}
+      >
+        <I.RefreshCw
+          size={13}
+          className={cn(
+            (benchHistLoading || benchHistRefreshing) && "animate-spin",
+          )}
+          aria-hidden
+        />
+        <span>刷新记录</span>
+      </Button>
+    </PageState>
+  );
+
   return (
     <PageShell>
-      <PageHeader
-        icon={<I.ListChecks size={17} />}
-        title="评测与基准"
-        count={headerCount}
-        meta={
-          <span className="truncate text-[12px] text-muted-foreground">
-            {kb.name}
-          </span>
-        }
-      />
-
-      <section
-        aria-label="快速评测与已保存评测集"
-        className="shrink-0 border-b border-border-subtle bg-surface-subtle/60"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2.5 px-6 py-2.5 max-[860px]:px-4">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-accent text-accent-foreground">
-              <I.Sparkles size={13} aria-hidden />
-            </span>
-            <span className="text-[13px] font-semibold tracking-normal text-foreground">
-              快速评测与评测集
-            </span>
-            {evalSuitesLoaded && (
-              <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
-                共 {evalSuitesTotalCount} 套
-              </span>
-            )}
-            <span className="rounded-[5px] bg-surface-muted px-2 py-0.5 text-[11px] text-muted-foreground">
-              上下文与规划评测 · 确定性仿真
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {effectiveCanWrite ? (
-              <>
-                <Button
-                  type="button"
-                  size="xs"
-                  disabled={Boolean(suiteActionBusy)}
-                  data-agent-confirm="自动生成路由冒烟评测集并立即执行评测"
-                  onClick={() => handleQuickGenerate("routing")}
-                >
-                  {suiteActionBusy === "generate-routing" ? (
-                    <I.Loader2 size={12} className="animate-spin" aria-hidden />
-                  ) : (
-                    <I.Zap size={12} aria-hidden />
-                  )}
-                  <span>
-                    {suiteActionBusy === "generate-routing"
-                      ? "生成并运行路由冒烟中…"
-                      : "一键生成并运行路由冒烟评测"}
-                  </span>
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={Boolean(suiteActionBusy)}
-                  title="上下文与规划评测 · 确定性仿真"
-                  data-agent-confirm="自动生成上下文与规划基准评测集并以确定性仿真模式立即运行"
-                  onClick={() => handleQuickGenerate("benchmark")}
-                >
-                  {suiteActionBusy === "generate-benchmark" ? (
-                    <I.Loader2 size={12} className="animate-spin" aria-hidden />
-                  ) : (
-                    <I.FlaskConical
-                      size={12}
-                      className="text-accent-foreground"
-                      aria-hidden
-                    />
-                  )}
-                  <span>
-                    {suiteActionBusy === "generate-benchmark"
-                      ? "运行上下文与规划基准中…"
-                      : "按需运行上下文与规划基准评测"}
-                  </span>
-                </Button>
-              </>
-            ) : (
-              <span className="inline-flex items-center gap-1 text-[11.5px] text-muted-foreground">
-                <I.Lock size={11} aria-hidden />
-                <span>只读模式 · 可浏览已保存评测集</span>
-              </span>
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="刷新已保存评测集"
-              disabled={evalSuitesLoading || evalSuitesRefreshing}
-              onClick={refreshEvalSuites}
-            >
-              <I.RefreshCw
-                size={12}
-                className={cn(
-                  (evalSuitesLoading || evalSuitesRefreshing) && "animate-spin",
-                )}
-                aria-hidden
-              />
-            </Button>
-          </div>
-        </div>
-
-        {quickEvalError && (
-          <div
-            role="alert"
-            className="flex items-center justify-between gap-2 border-t border-err-border bg-err-bg px-6 py-2 text-xs text-err max-[860px]:px-4"
-          >
-            <span className="min-w-0 flex-1 wrap-anywhere">
-              {quickEvalError}
-            </span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="关闭快速评测错误提示"
-              className="size-6 text-err hover:bg-err-bg hover:text-err"
-              onClick={() => setQuickEvalError("")}
-            >
-              <I.X size={12} aria-hidden />
-            </Button>
-          </div>
-        )}
-
-        <div className="border-t border-border-subtle bg-surface">
-          {evalSuitesLoading && !evalSuites.length ? (
-            <div className="flex items-center gap-2 px-6 py-2 text-xs text-muted-foreground max-[860px]:px-4">
-              <I.Loader2 size={12} className="animate-spin" aria-hidden />
-              <span>正在加载已保存评测集…</span>
-            </div>
-          ) : evalSuitesError && !evalSuites.length ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-2 text-xs text-err max-[860px]:px-4">
-              <span className="min-w-0 flex-1">{evalSuitesError}</span>
-              <div className="flex shrink-0 items-center gap-2">
-                {evalSuitesPage > 1 &&
-                  evalSuitesQuery.isError &&
-                  !evalSuitesQuery.data &&
-                  !evalSuitesTerminalError && (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      className="h-6"
-                      disabled={Boolean(suiteActionBusy)}
-                      onClick={() =>
-                        setEvalSuitesPage((p) => Math.max(1, p - 1))
-                      }
-                    >
-                      上一页
-                    </Button>
-                  )}
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  className="h-6"
-                  onClick={() => void evalSuitesQuery.refetch()}
-                >
-                  重试
-                </Button>
-              </div>
-            </div>
-          ) : !evalSuites.length ? (
-            <div className="px-6 py-2 text-xs text-muted-foreground max-[860px]:px-4">
-              {effectiveCanWrite
-                ? "尚无已保存评测集；点击上方一键操作可按当前知识库版本自动生成并保存，或通过 CLI / MCP（okfkb eval / kb_eval_*）管理自定义评测集。"
-                : "当前知识库尚无已保存评测集。"}
-            </div>
-          ) : (
-            <>
-              {evalSuitesRefreshError && (
-                <div
-                  role="alert"
-                  className="flex flex-wrap items-center justify-between gap-2 border-b border-err-border bg-err-bg px-6 py-2 text-xs text-err max-[860px]:px-4"
-                >
-                  <span className="min-w-0 flex-1 wrap-anywhere">
-                    {evalSuitesRefreshError}
-                  </span>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    className="h-6 border-err-border bg-surface text-err hover:bg-err-bg"
-                    onClick={() => void evalSuitesQuery.refetch()}
-                  >
-                    重试
-                  </Button>
-                </div>
-              )}
-              <div
-                aria-label="已保存评测集列表"
-                className="max-h-[140px] divide-y divide-border-subtle overflow-y-auto overscroll-contain"
-              >
-                {evalSuites.map((suite) => {
-                  const isActiveSuite =
-                    (activeTab === "routing" &&
-                      displayedRoutingRun?.suiteId === suite.id) ||
-                    (activeTab === "benchmark" &&
-                      (displayedBenchRun?.suiteId ??
-                        displayedSuiteBackedSummary?.suiteId) === suite.id);
-                  const runningThis = suiteActionBusy === `run:${suite.id}`;
-                  return (
-                    <div
-                      key={suite.id}
-                      className={cn(
-                        "flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-6 py-2 text-xs transition-[background-color,box-shadow] duration-[160ms] ease-[var(--ease-out)] max-[860px]:px-4",
-                        isActiveSuite
-                          ? "bg-accent/60 shadow-[inset_2px_0_0_var(--brand-blue)]"
-                          : "bg-surface hover:bg-surface-hover",
-                      )}
-                    >
-                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                        <span
-                          className="max-w-[240px] truncate font-medium text-foreground"
-                          title={suite.name}
-                        >
-                          {suite.name}
-                        </span>
-                        <Badge
-                          variant="outline"
-                          className="border-border-subtle bg-surface-subtle text-[11px] font-normal text-text-secondary"
-                        >
-                          {EVAL_SUITE_KIND_LABELS[suite.kind]}
-                        </Badge>
-                        <span className="font-mono text-[11px] text-muted-foreground">
-                          {suite.datasetVersion}
-                        </span>
-                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                          正向 {suite.positiveCount} / 拒答{" "}
-                          {suite.abstentionCount}
-                        </span>
-                        <Badge
-                          variant={
-                            suite.leakagePassed ? "success" : "destructive"
-                          }
-                          title={
-                            suite.leakagePassed
-                              ? "防泄露检查通过"
-                              : `检测到 ${suite.leakageErrorCount} 处泄露违规`
-                          }
-                          className="text-[11px]"
-                        >
-                          {suite.leakagePassed ? (
-                            <I.ShieldCheck size={11} aria-hidden />
-                          ) : (
-                            <I.ShieldAlert size={11} aria-hidden />
-                          )}
-                          <span>
-                            {suite.leakagePassed ? "无泄露" : "存在泄露"}
-                          </span>
-                        </Badge>
-                        <span
-                          title={`生成基线修订：${suite.generatedFromRevisionSha}`}
-                          className="inline-flex items-center gap-1 rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground"
-                        >
-                          <I.GitCommitHorizontal size={10} aria-hidden />
-                          <span>
-                            {suite.generatedFromRevisionSha.slice(0, 8)}
-                          </span>
-                        </span>
-                      </div>
-
-                      {effectiveCanWrite && (
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="outline"
-                            disabled={Boolean(suiteActionBusy)}
-                            className="h-6 px-2 text-[11.5px] hover:border-accent-border hover:text-accent-foreground"
-                            aria-label={`运行评测集 ${suite.name}`}
-                            data-agent-confirm={`运行已保存评测集「${suite.name}」`}
-                            onClick={() => handleRunEvalSuite(suite)}
-                          >
-                            {runningThis ? (
-                              <I.Loader2
-                                size={11}
-                                className="animate-spin"
-                                aria-hidden
-                              />
-                            ) : (
-                              <I.Play size={11} aria-hidden />
-                            )}
-                            <span>{runningThis ? "运行中…" : "运行"}</span>
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-              {showEvalSuitesPagination && (
-                <div
-                  aria-label="已保存评测集分页"
-                  className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle/50 px-6 py-1.5 text-xs tabular-nums text-muted-foreground max-[860px]:px-4"
-                >
-                  <span>
-                    第{" "}
-                    {evalSuitesRangeStart === evalSuitesRangeEnd
-                      ? evalSuitesRangeStart
-                      : `${evalSuitesRangeStart}–${evalSuitesRangeEnd}`}{" "}
-                    套 · 共 {evalSuitesTotalCount} 套
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      className="h-6 px-2 text-[11.5px]"
-                      disabled={
-                        evalSuitesLoading ||
-                        evalSuitesRefreshing ||
-                        Boolean(suiteActionBusy) ||
-                        !evalSuitesHasPrev
-                      }
-                      onClick={() => {
-                        setEvalSuitesPage(
-                          Math.max(1, evalSuitesDisplayedPage - 1),
-                        );
-                      }}
-                    >
-                      上一页
-                    </Button>
-                    <span className="font-mono text-[11.5px]">
-                      {evalSuitesDisplayedPage} / {evalSuitesTotalPages}
-                    </span>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      className="h-6 px-2 text-[11.5px]"
-                      disabled={
-                        evalSuitesLoading ||
-                        evalSuitesRefreshing ||
-                        Boolean(suiteActionBusy) ||
-                        !evalSuitesHasNext
-                      }
-                      onClick={() => {
-                        setEvalSuitesPage(
-                          Math.min(
-                            evalSuitesTotalPages,
-                            evalSuitesDisplayedPage + 1,
-                          ),
-                        );
-                      }}
-                    >
-                      下一页
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      </section>
-
       <Tabs
         value={activeTab}
         onValueChange={handleTopTabChange}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
-        <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface px-6 max-[860px]:px-4">
-          <TabsList
-            variant="underline"
-            aria-label="评测与基准工作台视图"
-            className="gap-1"
-          >
-            <TabsTab variant="underline" value="routing">
-              <I.Compass size={14} aria-hidden />
-              <span>四层路由评测</span>
-              {canWrite && routingHistLoaded && routingTotal > 0 && (
-                <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums text-muted-foreground">
-                  {routingTotal}
+        <PageHeader
+          icon={<I.ListChecks size={17} />}
+          title="评测与基准"
+          count={headerCount}
+          meta={
+            <span className="truncate text-[12px] text-muted-foreground">
+              {kb.name}
+            </span>
+          }
+          actions={
+            <TabsList
+              aria-label="评测与基准工作台视图"
+              className="h-8 border-border-subtle bg-surface-subtle/80 p-0.5"
+            >
+              <TabsTab
+                value="routing"
+                className="h-full px-2.5 py-0 text-[12px]"
+              >
+                <I.Compass size={13} aria-hidden />
+                <span>四层路由评测</span>
+                {canWrite && routingHistLoaded && routingTotal > 0 && (
+                  <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[12px] leading-none tabular-nums text-muted-foreground">
+                    {routingTotal}
+                  </span>
+                )}
+              </TabsTab>
+              <TabsTab
+                value="benchmark"
+                className="h-full px-2.5 py-0 text-[12px]"
+              >
+                <I.FlaskConical size={13} aria-hidden />
+                <span>交付基准对照</span>
+                {benchHistLoaded && benchTotal > 0 && (
+                  <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[12px] leading-none tabular-nums text-muted-foreground">
+                    {benchTotal}
+                  </span>
+                )}
+              </TabsTab>
+            </TabsList>
+          }
+        />
+
+        <section
+          aria-label="快速评测与已保存评测集"
+          className="shrink-0 border-b border-border-subtle bg-surface px-6 py-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <I.SlidersHorizontal
+                size={14}
+                className="shrink-0 text-muted-foreground"
+                aria-hidden
+              />
+              <span className="text-[13px] font-semibold tracking-normal text-foreground">
+                快速评测与评测集
+              </span>
+              {evalSuitesLoaded &&
+                (evalSuitesTotalCount > 0 ? (
+                  <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[12px] font-medium tabular-nums text-muted-foreground">
+                    共 {evalSuitesTotalCount} 套
+                  </span>
+                ) : (
+                  <span className="text-[12px] text-muted-foreground">
+                    尚无已保存评测集
+                  </span>
+                ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {effectiveCanWrite ? (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={activeTab === "routing" ? "default" : "outline"}
+                    disabled={Boolean(suiteActionBusy)}
+                    data-agent-confirm="自动生成路由冒烟评测集并立即执行评测"
+                    onClick={() => handleQuickGenerate("routing")}
+                  >
+                    {suiteActionBusy === "generate-routing" ? (
+                      <I.Loader2
+                        size={13}
+                        className="animate-spin"
+                        aria-hidden
+                      />
+                    ) : (
+                      <I.Zap
+                        size={13}
+                        className={
+                          activeTab === "routing"
+                            ? undefined
+                            : "text-accent-foreground"
+                        }
+                        aria-hidden
+                      />
+                    )}
+                    <span>
+                      {suiteActionBusy === "generate-routing"
+                        ? "生成并运行路由冒烟中…"
+                        : "一键生成并运行路由冒烟评测"}
+                    </span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={activeTab === "benchmark" ? "default" : "outline"}
+                    disabled={Boolean(suiteActionBusy)}
+                    title="上下文与规划评测 · 确定性仿真"
+                    data-agent-confirm="自动生成上下文与规划基准评测集并以确定性仿真模式立即运行"
+                    onClick={() => handleQuickGenerate("benchmark")}
+                  >
+                    {suiteActionBusy === "generate-benchmark" ? (
+                      <I.Loader2
+                        size={13}
+                        className="animate-spin"
+                        aria-hidden
+                      />
+                    ) : (
+                      <I.FlaskConical
+                        size={13}
+                        className={
+                          activeTab === "benchmark"
+                            ? undefined
+                            : "text-accent-foreground"
+                        }
+                        aria-hidden
+                      />
+                    )}
+                    <span>
+                      {suiteActionBusy === "generate-benchmark"
+                        ? "运行上下文与规划基准中…"
+                        : "按需运行上下文与规划基准评测"}
+                    </span>
+                  </Button>
+                </>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-[12px] text-muted-foreground">
+                  <I.Lock size={12} aria-hidden />
+                  <span>
+                    {activeTab === "routing"
+                      ? "只读模式 · 可浏览已保存评测集，查看路由评测历史需要编辑权限"
+                      : "只读模式 · 可浏览已保存评测集、非套件基准完整轨迹及套件评测汇总"}
+                  </span>
                 </span>
               )}
-            </TabsTab>
-            <TabsTab variant="underline" value="benchmark">
-              <I.FlaskConical size={14} aria-hidden />
-              <span>交付基准对照</span>
-              {benchHistLoaded && benchTotal > 0 && (
-                <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums text-muted-foreground">
-                  {benchTotal}
-                </span>
-              )}
-            </TabsTab>
-          </TabsList>
-          {effectiveCanWrite ? (
-            <span className="hidden items-center gap-1.5 text-[11.5px] text-muted-foreground lg:inline-flex">
-              <I.Terminal size={12} aria-hidden />
-              <span>
-                自定义评测集维护请使用{" "}
-                <code className="font-mono text-[11px] text-text-secondary">
-                  okfkb eval
-                </code>{" "}
-                /{" "}
-                <code className="font-mono text-[11px] text-text-secondary">
-                  kb_eval_*
-                </code>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="刷新已保存评测集"
+                disabled={evalSuitesLoading || evalSuitesRefreshing}
+                onClick={refreshEvalSuites}
+              >
+                <I.RefreshCw
+                  size={13}
+                  className={cn(
+                    (evalSuitesLoading || evalSuitesRefreshing) &&
+                      "animate-spin",
+                  )}
+                  aria-hidden
+                />
+              </Button>
+            </div>
+          </div>
+
+          {quickEvalError && (
+            <div
+              role="alert"
+              className="mt-2.5 flex items-center justify-between gap-2 rounded-[8px] border border-err-border bg-err-bg px-3 py-2 text-[12px] text-err"
+            >
+              <span className="min-w-0 flex-1 wrap-anywhere">
+                {quickEvalError}
               </span>
-            </span>
-          ) : (
-            <span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
-              <I.Lock size={12} aria-hidden />
-              <span>
-                {activeTab === "routing"
-                  ? "只读模式：查看路由评测历史需要编辑权限"
-                  : "只读模式：可查阅非套件基准完整轨迹及套件评测汇总"}
-              </span>
-            </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="关闭快速评测错误提示"
+                className="size-6 text-err [@media(hover:hover)_and_(pointer:fine)]:hover:bg-err-bg [@media(hover:hover)_and_(pointer:fine)]:hover:text-err"
+                onClick={() => setQuickEvalError("")}
+              >
+                <I.X size={12} aria-hidden />
+              </Button>
+            </div>
           )}
-        </div>
+
+          {(evalSuitesLoading || evalSuitesError || evalSuites.length > 0) && (
+            <div className="mt-2.5 overflow-hidden rounded-[8px] border border-border-subtle bg-surface">
+              {evalSuitesLoading && !evalSuites.length ? (
+                <div className="flex items-center gap-2 px-3 py-2 text-[12px] text-muted-foreground">
+                  <I.Loader2 size={12} className="animate-spin" aria-hidden />
+                  <span>正在加载已保存评测集…</span>
+                </div>
+              ) : evalSuitesError && !evalSuites.length ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12px] text-err">
+                  <span className="min-w-0 flex-1">{evalSuitesError}</span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {evalSuitesPage > 1 &&
+                      evalSuitesQuery.isError &&
+                      !evalSuitesQuery.data &&
+                      !evalSuitesTerminalError && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="h-6"
+                          disabled={Boolean(suiteActionBusy)}
+                          onClick={() =>
+                            setEvalSuitesPage((p) => Math.max(1, p - 1))
+                          }
+                        >
+                          上一页
+                        </Button>
+                      )}
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="h-6"
+                      onClick={() => void evalSuitesQuery.refetch()}
+                    >
+                      重试
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {evalSuitesRefreshError && (
+                    <div
+                      role="alert"
+                      className="flex flex-wrap items-center justify-between gap-2 border-b border-err-border bg-err-bg px-3 py-2 text-[12px] text-err"
+                    >
+                      <span className="min-w-0 flex-1 wrap-anywhere">
+                        {evalSuitesRefreshError}
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className="h-6 border-err-border bg-surface text-err [@media(hover:hover)_and_(pointer:fine)]:hover:bg-err-bg"
+                        onClick={() => void evalSuitesQuery.refetch()}
+                      >
+                        重试
+                      </Button>
+                    </div>
+                  )}
+                  <div
+                    aria-label="已保存评测集列表"
+                    className="max-h-[140px] divide-y divide-border-subtle overflow-y-auto overscroll-contain"
+                  >
+                    {evalSuites.map((suite) => {
+                      const isActiveSuite =
+                        (activeTab === "routing" &&
+                          displayedRoutingRun?.suiteId === suite.id) ||
+                        (activeTab === "benchmark" &&
+                          (displayedBenchRun?.suiteId ??
+                            displayedSuiteBackedSummary?.suiteId) === suite.id);
+                      const runningThis = suiteActionBusy === `run:${suite.id}`;
+                      return (
+                        <div
+                          key={suite.id}
+                          className={cn(
+                            "flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3 py-2 text-[12px] transition-[background-color,box-shadow] duration-[160ms] ease-[var(--ease-out)]",
+                            isActiveSuite
+                              ? "bg-accent/60 shadow-[inset_2px_0_0_var(--brand-blue)]"
+                              : "bg-surface [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover",
+                          )}
+                        >
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                            <span
+                              className="max-w-[240px] truncate font-medium text-foreground"
+                              title={suite.name}
+                            >
+                              {suite.name}
+                            </span>
+                            <Badge
+                              variant="outline"
+                              className="border-border-subtle bg-surface-subtle text-[12px] font-normal text-text-secondary"
+                            >
+                              {EVAL_SUITE_KIND_LABELS[suite.kind]}
+                            </Badge>
+                            <span className="font-mono text-[12px] text-muted-foreground">
+                              {suite.datasetVersion}
+                            </span>
+                            <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
+                              正向 {suite.positiveCount} / 拒答{" "}
+                              {suite.abstentionCount}
+                            </span>
+                            <Badge
+                              variant={
+                                suite.leakagePassed ? "success" : "destructive"
+                              }
+                              title={
+                                suite.leakagePassed
+                                  ? "防泄露检查通过"
+                                  : `检测到 ${suite.leakageErrorCount} 处泄露违规`
+                              }
+                              className="text-[12px]"
+                            >
+                              {suite.leakagePassed ? (
+                                <I.ShieldCheck size={11} aria-hidden />
+                              ) : (
+                                <I.ShieldAlert size={11} aria-hidden />
+                              )}
+                              <span>
+                                {suite.leakagePassed ? "无泄露" : "存在泄露"}
+                              </span>
+                            </Badge>
+                            <span
+                              title={`生成基线修订：${suite.generatedFromRevisionSha}`}
+                              className="inline-flex items-center gap-1 rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[12px] tabular-nums text-muted-foreground"
+                            >
+                              <I.GitCommitHorizontal size={10} aria-hidden />
+                              <span>
+                                {suite.generatedFromRevisionSha.slice(0, 8)}
+                              </span>
+                            </span>
+                          </div>
+
+                          {effectiveCanWrite && (
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                disabled={Boolean(suiteActionBusy)}
+                                className="h-6 px-2 text-[12px] [@media(hover:hover)_and_(pointer:fine)]:hover:border-accent-border [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground"
+                                aria-label={`运行评测集 ${suite.name}`}
+                                data-agent-confirm={`运行已保存评测集「${suite.name}」`}
+                                onClick={() => handleRunEvalSuite(suite)}
+                              >
+                                {runningThis ? (
+                                  <I.Loader2
+                                    size={11}
+                                    className="animate-spin"
+                                    aria-hidden
+                                  />
+                                ) : (
+                                  <I.Play size={11} aria-hidden />
+                                )}
+                                <span>{runningThis ? "运行中…" : "运行"}</span>
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {showEvalSuitesPagination && (
+                    <div
+                      aria-label="已保存评测集分页"
+                      className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle/50 px-3 py-1.5 text-[12px] tabular-nums text-muted-foreground"
+                    >
+                      <span>
+                        第{" "}
+                        {evalSuitesRangeStart === evalSuitesRangeEnd
+                          ? evalSuitesRangeStart
+                          : `${evalSuitesRangeStart}–${evalSuitesRangeEnd}`}{" "}
+                        套 · 共 {evalSuitesTotalCount} 套
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="h-6 px-2 text-[12px]"
+                          disabled={
+                            evalSuitesLoading ||
+                            evalSuitesRefreshing ||
+                            Boolean(suiteActionBusy) ||
+                            !evalSuitesHasPrev
+                          }
+                          onClick={() => {
+                            setEvalSuitesPage(
+                              Math.max(1, evalSuitesDisplayedPage - 1),
+                            );
+                          }}
+                        >
+                          上一页
+                        </Button>
+                        <span className="font-mono text-[12px]">
+                          {evalSuitesDisplayedPage} / {evalSuitesTotalPages}
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="h-6 px-2 text-[12px]"
+                          disabled={
+                            evalSuitesLoading ||
+                            evalSuitesRefreshing ||
+                            Boolean(suiteActionBusy) ||
+                            !evalSuitesHasNext
+                          }
+                          onClick={() => {
+                            setEvalSuitesPage(
+                              Math.min(
+                                evalSuitesTotalPages,
+                                evalSuitesDisplayedPage + 1,
+                              ),
+                            );
+                          }}
+                        >
+                          下一页
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </section>
 
         <TabsPanel
           value="routing"
@@ -5347,25 +5325,25 @@ export function EvalsView({
                 </Button>
               )}
             </PageState>
+          ) : !routingItems.length &&
+            routingTotal === 0 &&
+            !routingHistError &&
+            !displayedRoutingRun &&
+            !routingDetailBlockingError &&
+            !routingDetailPending ? (
+            routingEmptyState
           ) : (
             <div className="flex min-h-0 flex-1 overflow-hidden">
               <aside
                 aria-label="四层路由评测历史列表"
-                className={cn(
-                  "flex min-h-0 w-[280px] shrink-0 flex-col border-r border-border-subtle bg-surface-subtle/40 max-md:w-full max-md:border-r-0 xl:w-[320px]",
-                  routingMobilePane === "detail" &&
-                    (displayedRoutingRun ||
-                      routingDetailBlockingError ||
-                      routingDetailPending) &&
-                    "max-md:hidden",
-                )}
+                className="flex min-h-0 w-[320px] shrink-0 flex-col border-r border-border-subtle bg-surface-subtle/40"
               >
                 <div className="flex h-10 shrink-0 items-center justify-between border-b border-border-subtle px-4">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-text-secondary">
+                    <span className="text-[12px] font-semibold text-text-secondary">
                       历史记录
                     </span>
-                    <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
+                    <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[12px] font-medium tabular-nums text-muted-foreground">
                       {routingTotal}
                     </span>
                   </div>
@@ -5391,7 +5369,7 @@ export function EvalsView({
                 {routingHistRefreshError && (
                   <div
                     role="alert"
-                    className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+                    className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn"
                   >
                     <span
                       className="min-w-0 truncate"
@@ -5423,7 +5401,7 @@ export function EvalsView({
                       <p className="m-0 text-[13px] font-medium text-foreground">
                         未能加载第 {routingPage} 页路由评测历史
                       </p>
-                      <p className="m-0 wrap-anywhere text-xs leading-5 text-muted-foreground">
+                      <p className="m-0 wrap-anywhere text-[12px] leading-5 text-muted-foreground">
                         {routingHistError}
                       </p>
                       <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -5451,29 +5429,9 @@ export function EvalsView({
                       </div>
                     </div>
                   ) : !routingItems.length ? (
-                    <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
-                      <div className="flex size-10 items-center justify-center rounded-[10px] bg-surface-muted text-muted-foreground">
-                        <I.Compass size={18} aria-hidden />
-                      </div>
-                      <p className="m-0 text-[13px] font-medium text-foreground">
-                        尚无已保存的路由评测
-                      </p>
-                      <p className="m-0 text-xs leading-5 text-muted-foreground">
-                        运行一键路由冒烟评测、选择已保存评测集，或通过 CLI / MCP
-                        沉淀版本回归记录。
-                      </p>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        disabled={Boolean(suiteActionBusy)}
-                        data-agent-confirm="自动生成路由冒烟评测集并立即执行评测"
-                        onClick={() => handleQuickGenerate("routing")}
-                      >
-                        <I.Zap size={12} aria-hidden />
-                        <span>一键运行路由冒烟评测</span>
-                      </Button>
-                    </div>
+                    <p className="m-0 px-4 py-10 text-center text-[12px] text-muted-foreground">
+                      尚无已保存的路由评测
+                    </p>
                   ) : (
                     <div className="divide-y divide-border-subtle">
                       {routingItems.map((item) => {
@@ -5493,8 +5451,8 @@ export function EvalsView({
                             className={cn(
                               "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 whitespace-normal rounded-none border-0 px-4 py-3 text-left font-normal transition-[background-color,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] active:scale-100 motion-reduce:transition-none",
                               isSelected
-                                ? "bg-accent/65 text-foreground shadow-[inset_2px_0_0_var(--brand-blue)] hover:bg-accent/80"
-                                : "bg-transparent text-foreground hover:bg-surface-hover",
+                                ? "bg-accent/65 text-foreground shadow-[inset_2px_0_0_var(--primary)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent/80"
+                                : "bg-transparent text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover",
                             )}
                           >
                             <div className="flex w-full items-center justify-between gap-2">
@@ -5515,7 +5473,7 @@ export function EvalsView({
                                 {item.scores.passed}/{item.scores.total}
                               </Badge>
                             </div>
-                            <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+                            <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[12px] tabular-nums text-muted-foreground">
                               <span>F1 {pct(item.scores.f1)}</span>
                               {(item.scores.abstentionTotal ?? 0) > 0 && (
                                 <span>
@@ -5536,7 +5494,7 @@ export function EvalsView({
                                 {formatRelativeTime(item.createdAt)}
                               </time>
                             </div>
-                            <div className="truncate text-[11px] text-muted-foreground">
+                            <div className="truncate text-[12px] text-muted-foreground">
                               {item.actor} · 版本 {item.revision.slice(0, 8)}
                             </div>
                             {(item.suiteId || item.evaluatedRevisionSha) && (
@@ -5563,7 +5521,7 @@ export function EvalsView({
                 </div>
 
                 {routingHistory && routingHistory.pagination.totalPages > 1 && (
-                  <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border-subtle px-3 py-2 text-xs tabular-nums text-muted-foreground">
+                  <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border-subtle px-3 py-2 text-[12px] tabular-nums text-muted-foreground">
                     <Button
                       type="button"
                       size="xs"
@@ -5600,98 +5558,41 @@ export function EvalsView({
 
               <section
                 aria-label="四层路由评测详情面板"
-                className={cn(
-                  "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-surface",
-                  routingMobilePane === "list" &&
-                    routingItems.length > 0 &&
-                    "max-md:hidden",
-                )}
+                className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-surface"
               >
                 {routingDetailBlockingError ? (
-                  <div className="flex min-h-0 flex-1 flex-col">
-                    <div className="flex items-center border-b border-border-subtle px-4 py-2.5 md:hidden">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => setRoutingMobilePane("list")}
-                      >
-                        <I.ArrowLeft size={13} aria-hidden />
-                        <span>返回历史列表</span>
-                      </Button>
-                    </div>
-                    <PageState
-                      icon={<I.AlertTriangle size={20} />}
-                      title="无法打开该路由评测记录"
-                      description={
-                        effectiveRoutingRunId
-                          ? `${routingDetailBlockingError}（记录标识：${middleTruncate(effectiveRoutingRunId, 32)}）`
-                          : routingDetailBlockingError
-                      }
-                      retry={() => void routingDetailQuery.refetch()}
-                    >
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() =>
-                          selectRoutingRun(routingItems[0]?.id, true)
-                        }
-                      >
-                        {routingItems.length > 0
-                          ? "查看最新评测"
-                          : "返回历史列表"}
-                      </Button>
-                    </PageState>
-                  </div>
-                ) : routingDetailPending ? (
-                  <PageLoading variant="list" label="正在加载路由评测详情" />
-                ) : !displayedRoutingRun ? (
                   <PageState
-                    icon={<I.Compass size={20} />}
-                    title="尚未产生四层路由评测"
-                    description="使用上方一键路由冒烟评测或已保存评测集，验证业务域、场景、仓库与核心链路四层路由精度与必需事实命中率。"
+                    icon={<I.AlertTriangle size={20} />}
+                    title="无法打开该路由评测记录"
+                    description={
+                      effectiveRoutingRunId
+                        ? `${routingDetailBlockingError}（记录标识：${middleTruncate(effectiveRoutingRunId, 32)}）`
+                        : routingDetailBlockingError
+                    }
+                    retry={() => void routingDetailQuery.refetch()}
                   >
                     <Button
                       type="button"
                       size="sm"
-                      disabled={Boolean(suiteActionBusy)}
-                      data-agent-confirm="自动生成路由冒烟评测集并立即执行评测"
-                      onClick={() => handleQuickGenerate("routing")}
+                      onClick={() =>
+                        selectRoutingRun(routingItems[0]?.id, true)
+                      }
                     >
-                      {suiteActionBusy === "generate-routing" ? (
-                        <I.Loader2
-                          size={14}
-                          className="animate-spin"
-                          aria-hidden
-                        />
-                      ) : (
-                        <I.Zap size={14} aria-hidden />
-                      )}
-                      <span>
-                        {suiteActionBusy === "generate-routing"
-                          ? "生成并运行路由冒烟中…"
-                          : "一键生成并运行路由冒烟评测"}
-                      </span>
+                      {routingItems.length > 0
+                        ? "查看最新评测"
+                        : "返回历史列表"}
                     </Button>
                   </PageState>
+                ) : routingDetailPending ? (
+                  <PageLoading variant="list" label="正在加载路由评测详情" />
+                ) : !displayedRoutingRun ? (
+                  routingEmptyState
                 ) : (
-                  <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-4 px-6 py-5 max-[860px]:px-4">
-                    <div className="flex items-center md:hidden">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        className="-ml-2"
-                        onClick={() => setRoutingMobilePane("list")}
-                      >
-                        <I.ArrowLeft size={13} aria-hidden />
-                        <span>返回历史列表</span>
-                      </Button>
-                    </div>
+                  <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-4 px-6 py-5">
                     {routingDetailRefreshError && (
                       <div
                         role="alert"
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3.5 py-2 text-xs text-warn"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3.5 py-2 text-[12px] text-warn"
                       >
                         <span className="min-w-0 flex-1 wrap-anywhere">
                           刷新失败，当前保留上次内容：
@@ -5760,27 +5661,27 @@ export function EvalsView({
                 </Button>
               )}
             </PageState>
+          ) : !benchItems.length &&
+            benchTotal === 0 &&
+            !benchHistError &&
+            !displayedBenchRun &&
+            !displayedSuiteBackedSummary &&
+            !benchDetailForbidden &&
+            !benchDetailBlockingError &&
+            !benchDetailPending ? (
+            benchmarkEmptyState
           ) : (
             <div className="flex min-h-0 flex-1 overflow-hidden">
               <aside
                 aria-label="交付基准历史列表"
-                className={cn(
-                  "flex min-h-0 w-[280px] shrink-0 flex-col border-r border-border-subtle bg-surface-subtle/40 max-md:w-full max-md:border-r-0 xl:w-[320px]",
-                  benchMobilePane === "detail" &&
-                    (displayedBenchRun ||
-                      displayedSuiteBackedSummary ||
-                      benchDetailForbidden ||
-                      benchDetailBlockingError ||
-                      benchDetailPending) &&
-                    "max-md:hidden",
-                )}
+                className="flex min-h-0 w-[320px] shrink-0 flex-col border-r border-border-subtle bg-surface-subtle/40"
               >
                 <div className="flex h-10 shrink-0 items-center justify-between border-b border-border-subtle px-4">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-text-secondary">
+                    <span className="text-[12px] font-semibold text-text-secondary">
                       基准历史
                     </span>
-                    <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
+                    <span className="rounded-[5px] bg-surface-muted px-1.5 py-0.5 font-mono text-[12px] font-medium tabular-nums text-muted-foreground">
                       {benchTotal}
                     </span>
                   </div>
@@ -5806,7 +5707,7 @@ export function EvalsView({
                 {benchHistRefreshError && (
                   <div
                     role="alert"
-                    className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+                    className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn"
                   >
                     <span
                       className="min-w-0 truncate"
@@ -5838,7 +5739,7 @@ export function EvalsView({
                       <p className="m-0 text-[13px] font-medium text-foreground">
                         未能加载第 {benchPage} 页交付基准历史
                       </p>
-                      <p className="m-0 wrap-anywhere text-xs leading-5 text-muted-foreground">
+                      <p className="m-0 wrap-anywhere text-[12px] leading-5 text-muted-foreground">
                         {benchHistError}
                       </p>
                       <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -5866,32 +5767,9 @@ export function EvalsView({
                       </div>
                     </div>
                   ) : !benchItems.length ? (
-                    <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
-                      <div className="flex size-10 items-center justify-center rounded-[10px] bg-surface-muted text-muted-foreground">
-                        <I.FlaskConical size={18} aria-hidden />
-                      </div>
-                      <p className="m-0 text-[13px] font-medium text-foreground">
-                        尚无交付基准对照记录
-                      </p>
-                      <p className="m-0 text-xs leading-5 text-muted-foreground">
-                        {effectiveCanWrite
-                          ? "运行一键上下文与规划基准或已保存评测集，量化三臂交付质量差异与首次分叉根因。"
-                          : "当前知识库尚无已保存的交付基准对照记录。"}
-                      </p>
-                      {effectiveCanWrite && (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          disabled={Boolean(suiteActionBusy)}
-                          data-agent-confirm="自动生成上下文与规划基准评测集并以确定性仿真模式立即运行"
-                          onClick={() => handleQuickGenerate("benchmark")}
-                        >
-                          <I.FlaskConical size={12} aria-hidden />
-                          <span>按需运行基准评测</span>
-                        </Button>
-                      )}
-                    </div>
+                    <p className="m-0 px-4 py-10 text-center text-[12px] text-muted-foreground">
+                      尚无交付基准记录
+                    </p>
                   ) : (
                     <div className="divide-y divide-border-subtle">
                       {benchItems.map((item) => {
@@ -5907,8 +5785,8 @@ export function EvalsView({
                             className={cn(
                               "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 whitespace-normal rounded-none border-0 px-4 py-3 text-left font-normal transition-[background-color,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] active:scale-100 motion-reduce:transition-none",
                               isSelected
-                                ? "bg-accent/65 text-foreground shadow-[inset_2px_0_0_var(--brand-blue)] hover:bg-accent/80"
-                                : "bg-transparent text-foreground hover:bg-surface-hover",
+                                ? "bg-accent/65 text-foreground shadow-[inset_2px_0_0_var(--primary)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent/80"
+                                : "bg-transparent text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-surface-hover",
                             )}
                           >
                             <div className="flex w-full items-center gap-1.5">
@@ -5924,14 +5802,14 @@ export function EvalsView({
                               {!effectiveCanWrite && suiteBacked && (
                                 <Badge
                                   variant="outline"
-                                  className="shrink-0 border-border-subtle bg-surface-subtle px-1.5 py-0 text-[10.5px] font-normal text-muted-foreground"
+                                  className="shrink-0 border-border-subtle bg-surface-subtle px-1.5 py-0 text-[12px] font-normal text-muted-foreground"
                                 >
                                   <I.Lock size={10} aria-hidden />
                                   <span>仅摘要</span>
                                 </Badge>
                               )}
                             </div>
-                            <div className="flex w-full flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                            <div className="flex w-full flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground">
                               <span>{item.datasetVersion}</span>
                               <span>·</span>
                               <span>{item.sutVersion}</span>
@@ -5945,7 +5823,7 @@ export function EvalsView({
                                 {formatRelativeTime(item.createdAt)}
                               </time>
                             </div>
-                            <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+                            <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[12px] tabular-nums text-muted-foreground">
                               {item.armSummaries.map((s) => (
                                 <span key={s.arm}>
                                   {ARM_LABELS[s.arm]}{" "}
@@ -5987,7 +5865,7 @@ export function EvalsView({
                 </div>
 
                 {benchHistory && benchHistory.pagination.totalPages > 1 && (
-                  <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border-subtle px-3 py-2 text-xs tabular-nums text-muted-foreground">
+                  <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border-subtle px-3 py-2 text-[12px] tabular-nums text-muted-foreground">
                     <Button
                       type="button"
                       size="xs"
@@ -6024,112 +5902,65 @@ export function EvalsView({
 
               <section
                 aria-label="交付基准详情面板"
-                className={cn(
-                  "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-surface",
-                  benchMobilePane === "list" &&
-                    benchItems.length > 0 &&
-                    "max-md:hidden",
-                )}
+                className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-surface"
               >
                 {benchDetailRestriction ? (
-                  <div className="flex min-h-0 flex-1 flex-col">
-                    <div className="flex items-center border-b border-border-subtle px-4 py-2.5 md:hidden">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => setBenchMobilePane("list")}
-                      >
-                        <I.ArrowLeft size={13} aria-hidden />
-                        <span>返回基准列表</span>
-                      </Button>
-                    </div>
-                    <PageState
-                      icon={<I.Lock size={20} />}
-                      title={
-                        benchDetailRestriction.reason === "scan_limit"
-                          ? "超出近期历史摘要范围 · 只读限制"
-                          : "受保护评测套件 · 只读限制"
+                  <PageState
+                    icon={<I.Lock size={20} />}
+                    title={
+                      benchDetailRestriction.reason === "scan_limit"
+                        ? "超出近期历史摘要范围 · 只读限制"
+                        : "受保护评测套件 · 只读限制"
+                    }
+                    description={`${
+                      benchDetailRestriction.reason === "scan_limit"
+                        ? `该记录超出最近 ${benchDetailRestriction.scannedCount.toLocaleString("zh-CN")} 条历史摘要范围，或仅限具写入权限的维护者（page:write）直接查看，请在左侧历史列表中翻页查找`
+                        : "该评测关联受保护的评测套件，仅具写入权限的维护者可查看原始任务真值与完整轨迹"
+                    }${
+                      effectiveBenchRunId
+                        ? `（记录标识：${middleTruncate(effectiveBenchRunId, 32)}）`
+                        : ""
+                    }`}
+                  >
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() =>
+                        selectBenchmarkRun(defaultBenchRunId, true)
                       }
-                      description={`${
-                        benchDetailRestriction.reason === "scan_limit"
-                          ? `该记录超出最近 ${benchDetailRestriction.scannedCount.toLocaleString("zh-CN")} 条历史摘要范围，或仅限具写入权限的维护者（page:write）直接查看，请在左侧历史列表中翻页查找`
-                          : "该评测关联受保护的评测套件，仅具写入权限的维护者可查看原始任务真值与完整轨迹"
-                      }${
-                        effectiveBenchRunId
-                          ? `（记录标识：${middleTruncate(effectiveBenchRunId, 32)}）`
-                          : ""
-                      }`}
                     >
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() =>
-                          selectBenchmarkRun(defaultBenchRunId, true)
-                        }
-                      >
-                        {benchItems.length > 0
-                          ? "查看最新基准"
-                          : "返回基准列表"}
-                      </Button>
-                    </PageState>
-                  </div>
+                      {benchItems.length > 0 ? "查看最新基准" : "返回基准列表"}
+                    </Button>
+                  </PageState>
                 ) : benchDetailBlockingError ? (
-                  <div className="flex min-h-0 flex-1 flex-col">
-                    <div className="flex items-center border-b border-border-subtle px-4 py-2.5 md:hidden">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => setBenchMobilePane("list")}
-                      >
-                        <I.ArrowLeft size={13} aria-hidden />
-                        <span>返回基准列表</span>
-                      </Button>
-                    </div>
-                    <PageState
-                      icon={<I.AlertTriangle size={20} />}
-                      title="无法打开该交付基准记录"
-                      description={
-                        effectiveBenchRunId
-                          ? `${benchDetailBlockingError}（记录标识：${middleTruncate(effectiveBenchRunId, 32)}）`
-                          : benchDetailBlockingError
+                  <PageState
+                    icon={<I.AlertTriangle size={20} />}
+                    title="无法打开该交付基准记录"
+                    description={
+                      effectiveBenchRunId
+                        ? `${benchDetailBlockingError}（记录标识：${middleTruncate(effectiveBenchRunId, 32)}）`
+                        : benchDetailBlockingError
+                    }
+                    retry={retryBenchDetail}
+                  >
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() =>
+                        selectBenchmarkRun(defaultBenchRunId, true)
                       }
-                      retry={retryBenchDetail}
                     >
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() =>
-                          selectBenchmarkRun(defaultBenchRunId, true)
-                        }
-                      >
-                        {benchItems.length > 0
-                          ? "查看最新基准"
-                          : "返回基准列表"}
-                      </Button>
-                    </PageState>
-                  </div>
+                      {benchItems.length > 0 ? "查看最新基准" : "返回基准列表"}
+                    </Button>
+                  </PageState>
                 ) : benchDetailPending ? (
                   <PageLoading variant="list" label="正在加载交付基准详情" />
                 ) : displayedSuiteBackedSummary ? (
-                  <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-4 px-6 py-5 max-[860px]:px-4">
-                    <div className="flex items-center md:hidden">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        className="-ml-2"
-                        onClick={() => setBenchMobilePane("list")}
-                      >
-                        <I.ArrowLeft size={13} aria-hidden />
-                        <span>返回基准列表</span>
-                      </Button>
-                    </div>
+                  <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-4 px-6 py-5">
                     {benchSummaryScanRefreshError && (
                       <div
                         role="alert"
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3.5 py-2 text-xs text-warn"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3.5 py-2 text-[12px] text-warn"
                       >
                         <span className="min-w-0 flex-1 wrap-anywhere">
                           基准摘要刷新失败，当前保留上次内容：
@@ -6169,58 +6000,13 @@ export function EvalsView({
                     />
                   </div>
                 ) : !displayedBenchRun ? (
-                  <PageState
-                    icon={<I.FlaskConical size={20} />}
-                    title="尚未产生交付基准对照"
-                    description={
-                      effectiveCanWrite
-                        ? "通过无知识库、RAG 与场景知识库三组对照，量化功能正确性、实现完整度、兼容安全与工程质量，并定位 7 阶段首次分叉。"
-                        : "当前知识库尚无历史交付基准对照记录。"
-                    }
-                  >
-                    {effectiveCanWrite && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={Boolean(suiteActionBusy)}
-                        data-agent-confirm="自动生成上下文与规划基准评测集并以确定性仿真模式立即运行"
-                        onClick={() => handleQuickGenerate("benchmark")}
-                      >
-                        {suiteActionBusy === "generate-benchmark" ? (
-                          <I.Loader2
-                            size={14}
-                            className="animate-spin"
-                            aria-hidden
-                          />
-                        ) : (
-                          <I.FlaskConical size={14} aria-hidden />
-                        )}
-                        <span>
-                          {suiteActionBusy === "generate-benchmark"
-                            ? "运行上下文与规划基准中…"
-                            : "按需运行上下文与规划基准评测"}
-                        </span>
-                      </Button>
-                    )}
-                  </PageState>
+                  benchmarkEmptyState
                 ) : (
-                  <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-4 px-6 py-5 max-[860px]:px-4">
-                    <div className="flex items-center md:hidden">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        className="-ml-2"
-                        onClick={() => setBenchMobilePane("list")}
-                      >
-                        <I.ArrowLeft size={13} aria-hidden />
-                        <span>返回基准列表</span>
-                      </Button>
-                    </div>
+                  <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-4 px-6 py-5">
                     {benchSummaryScanRefreshError && (
                       <div
                         role="alert"
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3.5 py-2 text-xs text-warn"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3.5 py-2 text-[12px] text-warn"
                       >
                         <span className="min-w-0 flex-1 wrap-anywhere">
                           基准摘要刷新失败，当前保留上次内容：
@@ -6240,7 +6026,7 @@ export function EvalsView({
                     {benchDetailRefreshError && (
                       <div
                         role="alert"
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3.5 py-2 text-xs text-warn"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-warn-border bg-warn-bg px-3.5 py-2 text-[12px] text-warn"
                       >
                         <span className="min-w-0 flex-1 wrap-anywhere">
                           刷新失败，当前保留上次内容：{benchDetailRefreshError}
