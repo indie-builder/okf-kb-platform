@@ -1463,6 +1463,7 @@ function QaWorkbenchInner(p: InnerProps) {
       ? runAction(async () => {
           const res = await api.createChatShare(config, sessionId, {});
           patchSession(sessionId, {
+            hasShareLink: true,
             shareToken: res.shareToken,
             shareExpiresAt: res.shareExpiresAt,
           });
@@ -1475,7 +1476,11 @@ function QaWorkbenchInner(p: InnerProps) {
     runVoid(async () => {
       if (!sessionId) return;
       await api.revokeChatShare(config, sessionId);
-      patchSession(sessionId, { shareToken: null, shareExpiresAt: null });
+      patchSession(sessionId, {
+        hasShareLink: false,
+        shareToken: null,
+        shareExpiresAt: null,
+      });
       onNotify("已吊销只读分享链接", "info");
     }, "吊销分享链接失败");
 

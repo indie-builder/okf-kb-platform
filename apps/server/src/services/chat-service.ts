@@ -124,6 +124,7 @@ export class ChatService {
       actorKeyId: p.apiKeyId ?? null,
       actorUserId: p.userId ?? null,
       pinned: false,
+      hasShareLink: false,
       shareToken: null,
       shareExpiresAt: null,
       messageCount: 0,
@@ -378,7 +379,7 @@ export class ChatService {
     }
     const shareToken = `okf_shr_${randomBytes(18).toString("hex")}`;
     await this.d.db.updateChatSession(sessionId, {
-      shareToken,
+      shareTokenHash: this.d.authService.hashToken(shareToken),
       shareExpiresAt,
       updatedAt: nowIso(),
     });
@@ -387,7 +388,7 @@ export class ChatService {
   async revokeSessionShare(a: AuthActor, id: string) {
     await this.reqSession(a, id, "page:write");
     const patch = {
-      shareToken: null,
+      shareTokenHash: null,
       shareExpiresAt: null,
       updatedAt: nowIso(),
     };
@@ -397,7 +398,9 @@ export class ChatService {
     a: AuthActor,
     token: string,
   ): Promise<{ session: S.SharedChatSession; messages: S.ChatMessage[] }> {
-    const s = await this.d.db.getChatSessionByShareToken(token);
+    const s = await this.d.db.getChatSessionByShareTokenHash(
+      this.d.authService.hashToken(token),
+    );
     if (!s) throw notFound("Shared chat session not found.");
     if (s.shareExpiresAt && Date.parse(s.shareExpiresAt) <= Date.now())
       throw notFound("Shared chat session link has expired.");

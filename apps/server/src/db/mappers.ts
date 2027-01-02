@@ -379,11 +379,13 @@ export const mapChatSession = (r: DbRow): S.ChatSession =>
     r,
     {
       str: "id workspaceId title createdAt updatedAt",
-      nulStr: "actorKeyId actorUserId shareToken shareExpiresAt lastMessageAt",
+      nulStr: "actorKeyId actorUserId shareExpiresAt lastMessageAt",
       num: "messageCount",
       bool: "pinned",
     },
     {
+      hasShareLink: Boolean(ns(r, "share_token_hash")),
+      shareToken: null,
       kbIds: asStringArray(r.kb_ids_json),
       activeProfile: toProfile(ns(r, "active_profile")) ?? "cross-kb",
     },

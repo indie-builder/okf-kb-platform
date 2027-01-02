@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "database-deslop": {
+      "commit": "d79d5ceb0a00e710ef14632f2f11011355267879",
+      "computedHash": "b3813e4864d63ca92e9ccf12f29f50b79faf8f9707d6d34277d7bc22188208a8",
+      "skillPath": "skills/database-deslop/SKILL.md",
+      "source": "reylosql/database-deslop",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

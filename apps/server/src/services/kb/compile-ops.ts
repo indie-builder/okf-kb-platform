@@ -711,6 +711,7 @@ export async function executeCompileJobInner(
   kb: S.KnowledgeBase,
   params: TriggerCompileParams,
   jobStart: number,
+  claimToken?: string,
 ) {
   const { db, jobQueue: jq, claimsService: cs } = s;
   let job: S.CompileJob = {
@@ -719,12 +720,23 @@ export async function executeCompileJobInner(
     progress: 5,
     currentStep: "planning",
     message: "Preparing knowledge base compilation",
-    startedAt: new Date().toISOString(),
+    startedAt: initJob.startedAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
   const saveJob = async (patch: Partial<S.CompileJob>) => {
     job = { ...job, ...patch, updatedAt: new Date().toISOString() };
-    await db.upsertCompileJob(job);
+    if (claimToken) {
+      const fenced = await db.updateCompileJobFenced(
+        job,
+        claimToken,
+        s.config.compileJobStaleSec,
+      );
+      if (!fenced) {
+        throw new Error(`Compile job "${job.id}" lost execution lease.`);
+      }
+    } else {
+      await db.upsertCompileJob(job);
+    }
     await jq.publishEvent({
       jobId: job.id,
       kbId: kb.id,
@@ -1476,6 +1488,7 @@ export async function executeCompileJobInner(
       kb.workspaceId,
       opId,
       terminalOpMutator,
+      claimToken,
     );
     if (
       finalizedOp &&
@@ -1616,6 +1629,7 @@ export async function executeCompileJobInner(
       kb.workspaceId,
       opId,
       opId ? failedOpMutator : undefined,
+      claimToken,
     );
     if (failedOp) {
       finishedOpConnectionId = failedOp.connectionId;

@@ -1016,12 +1016,15 @@ export async function tickScheduledScenarioAudits(
       kb.workspaceId,
       "okf-kb/scenario-audit",
     );
-    void runScenarioSelfAuditImpl(s, sp, kb.id, {
-      mode: "full_self_audit",
-      autoPropose: true,
-      escalateGaps: true,
-      trigger: "scheduled",
-    })
+    void s.db
+      .tryWithAdvisoryLock(`audit:kb:${kb.id}`, () =>
+        runScenarioSelfAuditImpl(s, sp, kb.id, {
+          mode: "full_self_audit",
+          autoPropose: true,
+          escalateGaps: true,
+          trigger: "scheduled",
+        }),
+      )
       .catch((err: unknown) => {
         s._warn("scheduled_scenario_audit_failed", {
           kbId: kb.id,

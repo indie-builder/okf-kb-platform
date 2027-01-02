@@ -42,6 +42,7 @@ export interface ServerConfig {
   s3AccessKeyId?: string;
   s3SecretAccessKey?: string;
   databaseUrl: string;
+  migrationDatabaseUrl?: string;
   redisUrl?: string;
   docreaderUrl?: string;
   docreaderAuthToken?: string;
@@ -169,6 +170,11 @@ const EnvSchema = z
     S3_ACCESS_KEY_ID: optionalNonEmpty,
     S3_SECRET_ACCESS_KEY: optionalNonEmpty,
     DATABASE_URL: postgresUrl,
+    MIGRATION_DATABASE_URL: z.preprocess((value) => {
+      if (typeof value !== "string") return undefined;
+      const trimmed = value.trim();
+      return trimmed.length > 0 ? trimmed : undefined;
+    }, postgresUrl.optional()),
     REDIS_URL: optionalUrl,
     DOCREADER_URL: optionalUrl,
     DOCREADER_AUTH_TOKEN: optionalNonEmpty,
@@ -325,6 +331,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     s3AccessKeyId: data.S3_ACCESS_KEY_ID,
     s3SecretAccessKey: data.S3_SECRET_ACCESS_KEY,
     databaseUrl: data.DATABASE_URL,
+    migrationDatabaseUrl: data.MIGRATION_DATABASE_URL,
     redisUrl: data.REDIS_URL,
     docreaderUrl: data.DOCREADER_URL,
     docreaderAuthToken: data.DOCREADER_AUTH_TOKEN,
